@@ -1,0 +1,9 @@
+[submodule "forks/stratum"]
+	path = forks/stratum
+	url = https://github.com/PioneerHash/stratum.git
+[submodule "forks/cdk"]
+	path = forks/cdk
+	url = https://github.com/PioneerHash/cdk.git
+[submodule "forks/sv2-apps"]
+	path = forks/sv2-apps
+	url = https://github.com/PioneerHash/sv2-apps.git

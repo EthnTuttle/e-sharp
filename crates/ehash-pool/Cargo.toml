@@ -1,0 +1,14 @@
+[package]
+name = "ehash-pool"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ecash-enabled mining pool application"
+
+[dependencies]
+ehash-core = { workspace = true }
+ehash-utils = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+serde = { workspace = true }
+anyhow = { workspace = true }

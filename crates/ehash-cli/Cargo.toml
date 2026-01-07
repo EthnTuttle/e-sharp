@@ -1,0 +1,20 @@
+[package]
+name = "ehash-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CLI for managing ehash setups (extends cdk-cli)"
+
+[[bin]]
+name = "ehash"
+path = "src/main.rs"
+
+[dependencies]
+ehash-core = { workspace = true }
+ehash-utils = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+serde = { workspace = true }
+anyhow = { workspace = true }
+clap = { version = "4", features = ["derive"] }

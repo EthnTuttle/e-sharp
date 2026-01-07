@@ -1,0 +1,19 @@
+[package]
+name = "ehash-dev"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Devimint-like crate: Spins up local env for dev/testing"
+
+[[bin]]
+name = "ehash-dev"
+path = "src/main.rs"
+
+[dependencies]
+ehash-utils = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+serde = { workspace = true }
+anyhow = { workspace = true }
+clap = { version = "4", features = ["derive"] }

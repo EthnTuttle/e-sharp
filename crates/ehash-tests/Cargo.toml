@@ -1,0 +1,16 @@
+[package]
+name = "ehash-tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared integration tests (uses ehash-dev for env setup)"
+
+[dependencies]
+ehash-core = { workspace = true }
+ehash-dev = { workspace = true }
+ehash-utils = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio-test = "0.4"

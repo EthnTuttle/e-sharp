@@ -1,0 +1,14 @@
+[package]
+name = "ehash-translator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Sv1 to Sv2 translator that uses ehash mining"
+
+[dependencies]
+ehash-core = { workspace = true }
+ehash-utils = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+serde = { workspace = true }
+anyhow = { workspace = true }

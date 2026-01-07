@@ -1,0 +1,44 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ehash-core",
+    "crates/ehash-pool",
+    "crates/ehash-jdc",
+    "crates/ehash-translator",
+    "crates/ehash-cli",
+    "crates/ehash-dev",
+    "crates/ehash-tests",
+    "crates/ehash-utils",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/PioneerHash/e-sharp"
+
+[workspace.dependencies]
+# Internal crates
+ehash-core = { path = "crates/ehash-core" }
+ehash-pool = { path = "crates/ehash-pool" }
+ehash-jdc = { path = "crates/ehash-jdc" }
+ehash-translator = { path = "crates/ehash-translator" }
+ehash-cli = { path = "crates/ehash-cli" }
+ehash-dev = { path = "crates/ehash-dev" }
+ehash-tests = { path = "crates/ehash-tests" }
+ehash-utils = { path = "crates/ehash-utils" }
+
+# Stratum V2 dependencies (from PioneerHash fork)
+# stratum-common = { git = "https://github.com/PioneerHash/stratum.git", branch = "ehash-dev" }
+
+# CDK dependencies (from PioneerHash fork)
+# cdk = { git = "https://github.com/PioneerHash/cdk.git", branch = "ehash-dev" }
+
+# Common dependencies
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
