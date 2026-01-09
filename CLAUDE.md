@@ -6,25 +6,25 @@ The implementation involves forking three upstream repositories (`stratum-mining
 
 ## Forked Repositories
 
-Maintain three forks under `ehash-org` (name TBD) for modifications. Each fork includes:
+Maintain three forks under `PioneerHash` (name TBD) for modifications. Each fork includes:
 - Remotes for upstream syncing.
 - Branching: `main` mirrors upstream; `ehash-dev` for ehash changes; feature branches for specific work.
 - Minimal, isolated changes (e.g., via Cargo features) to facilitate future upstream PRs.
 - Weekly sync via GitHub Actions or other automation
 
-### 1. ehash-org/stratum-fork (from stratum-mining/stratum)
+### 1. PioneerHash/stratum (from stratum-mining/stratum)
 - **Focus**: Extend low-level SV2 crates for ecash-related messages 
 - **Extensions**: New crate `ehash-extensions` depending on CDK's `cashu` for handlers.
 
-### 2. ehash-org/sv2-apps-fork (from stratum-mining/sv2-apps)
+### 2. PioneerHash/sv2-apps(from stratum-mining/sv2-apps)
 - **Focus**: Modify apps like `pool` and `jdc` to integrate ecash minting allowing downstream sv2 ehash mining channels. Modify `tproxy` and `jdc` to have upstream ehash mining channels.
 - **Extensions**: New app crate `ehash-mint` wrapping `pool` and `jdc` with CDK's `cdk-axum` for ecash API.
 
-### 3. ehash-org/cdk-fork (from cashubtc/cdk)
+### 3. PioneerHash/cdk (from cashubtc/cdk)
 - **Focus**: Add mining-specific ecash features 
 - **Extensions**: New backend crate `cdk-sv2` for Stratum compatibility.
 
-## Main Integration Repository: ehash-org/e#
+## Main Integration Repository: PioneerHash/e#
 
 A Rust workspace that orchestrates the ehash system using git dependencies on the forks. Avoids monorepo bloat by treating forks as external deps.
 
@@ -61,7 +61,7 @@ e#/
 
 ### Key Components
 
-- **Cargo.toml**: Git dependencies on forks (e.g., `stratum-core = { git = "https://github.com/ehash-org/stratum-fork", branch = "ehash-dev" }`).
+- **Cargo.toml**: Git dependencies on forks (e.g., `stratum-core = { git = "https://github.com/PioneerHash/stratum-fork", branch = "ehash-dev" }`).
 - **ehash-dev Crate**: Inspired by Fedimint's devimint. Handles local environment orchestration:
   - Async process management for regtest Bitcoin, Lightning (e.g., CLN/LDK), ehash-pool, miner, and CDK mint.
   - CLI commands: `ehash-dev up`, `down`, `logs`, `fund`.
