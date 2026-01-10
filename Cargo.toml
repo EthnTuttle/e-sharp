@@ -28,8 +28,9 @@ ehash-dev = { path = "crates/ehash-dev" }
 ehash-tests = { path = "crates/ehash-tests" }
 ehash-utils = { path = "crates/ehash-utils" }
 
-# Stratum V2 dependencies (from PioneerHash fork)
-# stratum-common = { git = "https://github.com/PioneerHash/stratum.git", branch = "ehash-dev" }
+# Stratum V2 dependencies (local path submodules)
+parsers_sv2 = { path = "forks/stratum/sv2/parsers-sv2" }
+binary_sv2 = { path = "forks/stratum/sv2/binary-sv2" }
 
 # CDK dependencies (from PioneerHash fork)
 # cdk = { git = "https://github.com/PioneerHash/cdk.git", branch = "ehash-dev" }
