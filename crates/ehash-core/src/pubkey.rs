@@ -109,6 +109,38 @@ impl EhashPubkey {
 
         Self::new(pubkey)
     }
+
+    /// Creates an EhashPubkey from a bech32-encoded "hpub" string.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let pubkey = EhashPubkey::from_bech32("hpub1q...")?;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    /// - The string is not valid bech32
+    /// - The HRP is not "hpub"
+    /// - The decoded data is not exactly 33 bytes
+    /// - The pubkey prefix byte is invalid
+    pub fn from_bech32(s: &str) -> Result<Self, crate::error::EhashPubkeyError> {
+        crate::bech32::decode_hpub(s)
+    }
+
+    /// Returns the bech32 "hpub" representation of the public key.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let pubkey = EhashPubkey::new([0x02; 33])?;
+    /// let bech32 = pubkey.to_bech32();
+    /// assert!(bech32.starts_with("hpub1"));
+    /// ```
+    pub fn to_bech32(&self) -> String {
+        crate::bech32::encode_hpub(self)
+    }
 }
 
 impl fmt::Display for EhashPubkey {
@@ -242,5 +274,23 @@ mod tests {
         assert_eq!(EXTENSION_TYPE_EHASH, 0x0003);
         assert_eq!(TLV_FIELD_TYPE_EHASH_PUBKEY, 0x01);
         assert_eq!(EHASH_PUBKEY_LENGTH, 33);
+    }
+
+    #[test]
+    fn test_bech32_roundtrip() {
+        let pubkey = EhashPubkey::new(VALID_PUBKEY_02).unwrap();
+        let bech32 = pubkey.to_bech32();
+        assert!(bech32.starts_with("hpub1"));
+
+        let restored = EhashPubkey::from_bech32(&bech32).unwrap();
+        assert_eq!(pubkey, restored);
+    }
+
+    #[test]
+    fn test_bech32_03_prefix() {
+        let pubkey = EhashPubkey::new(VALID_PUBKEY_03).unwrap();
+        let bech32 = pubkey.to_bech32();
+        let restored = EhashPubkey::from_bech32(&bech32).unwrap();
+        assert_eq!(pubkey, restored);
     }
 }

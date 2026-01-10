@@ -22,6 +22,13 @@ pub enum EhashPubkeyError {
 
     /// Invalid pubkey format (bad prefix or invalid format).
     InvalidPubkey(String),
+
+    /// Invalid bech32 encoding.
+    InvalidBech32(String),
+
+    /// Wrong human-readable part (HRP) in bech32 string.
+    /// Expected "hpub", got something else.
+    WrongHrp(String),
 }
 
 impl fmt::Display for EhashPubkeyError {
@@ -43,6 +50,10 @@ impl fmt::Display for EhashPubkeyError {
                 field_type
             ),
             EhashPubkeyError::InvalidPubkey(msg) => write!(f, "Invalid pubkey: {}", msg),
+            EhashPubkeyError::InvalidBech32(msg) => write!(f, "Invalid bech32 encoding: {}", msg),
+            EhashPubkeyError::WrongHrp(hrp) => {
+                write!(f, "Wrong HRP '{}', expected 'hpub'", hrp)
+            }
         }
     }
 }
