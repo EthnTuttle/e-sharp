@@ -5,10 +5,29 @@ edition.workspace = true
 license.workspace = true
 description = "Sv1 to Sv2 translator that uses ehash mining"
 
+[lib]
+name = "ehash_translator"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ehash-translator"
+path = "src/main.rs"
+
 [dependencies]
 ehash-core = { workspace = true }
 ehash-utils = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 serde = { workspace = true }
 anyhow = { workspace = true }
+
+# Translator dependency from sv2-apps fork
+translator_sv2 = { path = "../../forks/sv2-apps/miner-apps/translator" }
+
+# Re-export stratum-apps for access to types
+stratum-apps = { path = "../../forks/sv2-apps/stratum-apps", features = ["translator"] }
+
+# Config file parsing
+toml = "0.8"
+clap = { version = "4.5", features = ["derive"] }
