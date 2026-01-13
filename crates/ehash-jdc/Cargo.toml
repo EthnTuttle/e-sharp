@@ -3,12 +3,34 @@ name = "ehash-jdc"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Ecash mint or proxy as a Sv2 JDC"
+description = "Ehash-enabled Job Declarator Client"
+
+[lib]
+name = "ehash_jdc"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ehash-jdc"
+path = "src/main.rs"
 
 [dependencies]
 ehash-core = { workspace = true }
 ehash-utils = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 serde = { workspace = true }
 anyhow = { workspace = true }
+
+# JDC dependency from sv2-apps fork
+jd_client_sv2 = { path = "../../forks/sv2-apps/miner-apps/jd-client" }
+
+# Re-export stratum-apps for access to types
+stratum-apps = { path = "../../forks/sv2-apps/stratum-apps", features = ["jd_client"] }
+
+# Config file parsing
+toml = "0.8"
+clap = { version = "4.5", features = ["derive"] }
+
+# For the pubkey store
+parking_lot = "0.12"
