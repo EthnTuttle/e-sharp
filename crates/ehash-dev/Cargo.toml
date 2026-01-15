@@ -3,17 +3,46 @@ name = "ehash-dev"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Devimint-like crate: Spins up local env for dev/testing"
+description = "Development environment manager for ehash (devimint-style)"
+
+[lib]
+name = "ehash_dev"
+path = "src/lib.rs"
 
 [[bin]]
 name = "ehash-dev"
 path = "src/main.rs"
 
 [dependencies]
+ehash-core = { workspace = true }
 ehash-utils = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 serde = { workspace = true }
 anyhow = { workspace = true }
-clap = { version = "4", features = ["derive"] }
+
+# CLI
+clap = { version = "4.5", features = ["derive"] }
+
+# Process management
+nix = { version = "0.29", features = ["signal", "process"] }
+
+# Config file parsing
+toml = "0.8"
+
+# Async utilities
+async-trait = "0.1"
+futures = "0.3"
+
+# For polling/retries
+tokio-retry = "0.3"
+
+# For port management
+portpicker = "0.1"
+
+# For temporary directories
+tempfile = "3"
+
+# For finding binaries in PATH
+which = "7"

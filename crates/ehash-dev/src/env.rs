@@ -1,0 +1,189 @@
+//! Development environment orchestrator.
+
+use std::time::Duration;
+
+use tracing::{error, info};
+
+use crate::config::DevConfig;
+use crate::process::ProcessManager;
+use crate::services::{
+    bitcoind::{generate_blocks, BitcoindService},
+    jdc::JdcService,
+    jds::JdsService,
+    pool::PoolService,
+    template_provider::TemplateProviderService,
+    translator::TranslatorService,
+    Service,
+};
+
+/// Default timeout for services to become ready.
+const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Development environment managing all services.
+pub struct DevEnvironment {
+    config: DevConfig,
+    manager: ProcessManager,
+}
+
+impl DevEnvironment {
+    /// Creates a new development environment.
+    pub fn new(config: DevConfig) -> Self {
+        let manager = ProcessManager::new(config.logs_dir());
+        Self { config, manager }
+    }
+
+    /// Starts all services in the correct order.
+    pub async fn start(&mut self) -> anyhow::Result<()> {
+        info!("Starting ehash development environment...");
+
+        // Ensure data directory exists
+        tokio::fs::create_dir_all(&self.config.data_dir).await?;
+
+        // 1. Start bitcoind
+        let bitcoind = BitcoindService::new(
+            self.config.bitcoind.clone(),
+            self.config.bitcoind_data_dir(),
+        );
+        self.start_service(&bitcoind).await?;
+
+        // Generate initial blocks (101 for maturity)
+        info!("Generating initial blocks...");
+        generate_blocks(
+            &self.config.bitcoind,
+            &self.config.bitcoind_data_dir(),
+            101,
+        )
+        .await?;
+
+        // 2. Start template provider
+        let template_provider = TemplateProviderService::new(
+            self.config.template_provider.clone(),
+            self.config.bitcoind.clone(),
+            self.config.data_dir.clone(),
+        );
+        self.start_service(&template_provider).await?;
+
+        // 3. Start pool
+        let pool = PoolService::new(
+            self.config.pool.clone(),
+            self.config.data_dir.clone(),
+            self.config.template_provider.port,
+        );
+        self.start_service(&pool).await?;
+
+        // 4. Start JDS
+        let jds = JdsService::new(
+            self.config.jds.clone(),
+            self.config.data_dir.clone(),
+            self.config.template_provider.port,
+        );
+        self.start_service(&jds).await?;
+
+        // 5. Start ehash-jdc
+        let jdc = JdcService::new(
+            self.config.jdc.clone(),
+            self.config.data_dir.clone(),
+            self.config.pool.port,
+            self.config.jds.port,
+            self.config.template_provider.port,
+        );
+        self.start_service(&jdc).await?;
+
+        // 6. Start ehash-translator
+        let translator = TranslatorService::new(
+            self.config.translator.clone(),
+            self.config.data_dir.clone(),
+            self.config.jdc.port, // Connect translator to JDC
+        );
+        self.start_service(&translator).await?;
+
+        info!("All services started successfully!");
+        self.print_status();
+
+        Ok(())
+    }
+
+    /// Starts a single service and waits for it to be ready.
+    async fn start_service(&mut self, service: &dyn Service) -> anyhow::Result<()> {
+        info!("Starting {}...", service.name());
+
+        service.start(&mut self.manager).await?;
+
+        info!("Waiting for {} to be ready...", service.name());
+        match service.wait_ready(DEFAULT_READY_TIMEOUT).await {
+            Ok(()) => {
+                info!("{} is ready", service.name());
+                Ok(())
+            }
+            Err(e) => {
+                error!("{} failed to become ready: {}", service.name(), e);
+                Err(e)
+            }
+        }
+    }
+
+    /// Stops all services.
+    pub async fn stop(&mut self) -> anyhow::Result<()> {
+        info!("Stopping ehash development environment...");
+        self.manager.stop_all().await?;
+        info!("All services stopped");
+        Ok(())
+    }
+
+    /// Returns the process manager for direct access.
+    pub fn manager(&self) -> &ProcessManager {
+        &self.manager
+    }
+
+    /// Returns a mutable reference to the process manager.
+    pub fn manager_mut(&mut self) -> &mut ProcessManager {
+        &mut self.manager
+    }
+
+    /// Prints the status of all services.
+    pub fn print_status(&mut self) {
+        println!("\n=== ehash-dev Status ===\n");
+
+        for name in self.manager.names().to_vec() {
+            let running = self.manager.is_running(&name);
+            let status = if running { "RUNNING" } else { "STOPPED" };
+            let log_file = self
+                .manager
+                .log_file(&name)
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "N/A".to_string());
+
+            println!("{:20} {:10} {}", name, status, log_file);
+        }
+
+        println!("\n=== Ports ===\n");
+        println!("Bitcoin RPC:        127.0.0.1:{}", self.config.bitcoind.rpc_port);
+        println!("Template Provider:  127.0.0.1:{}", self.config.template_provider.port);
+        println!("Pool:               127.0.0.1:{}", self.config.pool.port);
+        println!("JDS:                127.0.0.1:{}", self.config.jds.port);
+        println!("ehash-jdc:          127.0.0.1:{}", self.config.jdc.port);
+        println!("ehash-translator:   127.0.0.1:{} (SV1)", self.config.translator.port);
+        println!();
+    }
+
+    /// Generates additional blocks.
+    pub async fn generate_blocks(&self, count: u32) -> anyhow::Result<()> {
+        generate_blocks(
+            &self.config.bitcoind,
+            &self.config.bitcoind_data_dir(),
+            count,
+        )
+        .await
+    }
+
+    /// Returns the config.
+    pub fn config(&self) -> &DevConfig {
+        &self.config
+    }
+}
+
+impl Drop for DevEnvironment {
+    fn drop(&mut self) {
+        // ProcessManager's drop will handle killing processes
+    }
+}
