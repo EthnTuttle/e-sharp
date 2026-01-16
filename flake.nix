@@ -48,10 +48,7 @@
           nativeBuildInputs = commonNativeBuildInputs;
           buildInputs = commonBuildInputs;
 
-          # Build in release mode
           buildType = "release";
-
-          # Skip tests for now (they may require network)
           doCheck = false;
 
           meta = with pkgs.lib; {
@@ -61,7 +58,6 @@
         };
 
         # Build sv2-apps pool-apps (pool_sv2)
-        # Note: jd-server is excluded from the workspace in pool-apps
         sv2PoolApps = pkgs.rustPlatform.buildRustPackage {
           pname = "sv2-pool-apps";
           version = "0.2.0";
@@ -85,46 +81,44 @@
         };
 
         # Download sv2-tp (Template Provider) binary
-        # This is a pre-built binary from stratum-mining/sv2-tp releases
+        sv2TpVersion = "1.0.3";
         sv2Tp = let
-          version = "1.0.3";
           platformInfo = {
             "x86_64-linux" = {
               suffix = "x86_64-linux-gnu";
-              sha256 = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="; # TODO: update
+              hash = "sha256-NkLVTev2DnN88oKzRuXlU5wuEgkz/U2GTFWmkOeJzXg=";
             };
             "aarch64-linux" = {
               suffix = "aarch64-linux-gnu";
-              sha256 = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="; # TODO: update
+              hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="; # TODO: get real hash
             };
             "x86_64-darwin" = {
               suffix = "x86_64-apple-darwin";
-              sha256 = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="; # TODO: update
+              hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="; # TODO: get real hash
             };
             "aarch64-darwin" = {
               suffix = "arm64-apple-darwin";
-              sha256 = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="; # TODO: update
+              hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="; # TODO: get real hash
             };
           };
-          info = platformInfo.${system} or platformInfo."x86_64-linux";
+          info = platformInfo.${system} or (throw "Unsupported system: ${system}");
         in pkgs.stdenv.mkDerivation {
           pname = "sv2-tp";
-          inherit version;
+          version = sv2TpVersion;
 
           src = pkgs.fetchurl {
-            url = "https://github.com/stratum-mining/sv2-tp/releases/download/v${version}/sv2-tp-${version}-${info.suffix}.tar.gz";
-            sha256 = info.sha256;
+            url = "https://github.com/stratum-mining/sv2-tp/releases/download/v${sv2TpVersion}/sv2-tp-${sv2TpVersion}-${info.suffix}.tar.gz";
+            hash = info.hash;
           };
 
-          # Skip for now - we'll use manual download in dev shell
-          # This is a placeholder for when we have proper hashes
           dontBuild = true;
           dontFixup = true;
 
-          installPhase = ''
+          unpackPhase = ''
             mkdir -p $out/bin
-            tar -xzf $src -C $out
-            mv $out/sv2-tp-${version}/bin/sv2-tp $out/bin/ || true
+            tar -xzf $src
+            cp sv2-tp-${sv2TpVersion}/bin/sv2-tp $out/bin/
+            chmod +x $out/bin/sv2-tp
           '';
 
           meta = with pkgs.lib; {
@@ -151,7 +145,6 @@
           buildType = "release";
           doCheck = false;
 
-          # Only build the ehash-dev binary for now
           cargoBuildFlags = [ "-p" "ehash-dev" ];
 
           meta = with pkgs.lib; {
@@ -160,15 +153,39 @@
           };
         };
 
+        # Script to check sv2-tp hash (for development)
+        getSv2TpHash = pkgs.writeShellScriptBin "get-sv2tp-hash" ''
+          VERSION="${sv2TpVersion}"
+          OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+          ARCH=$(uname -m)
+
+          case "$OS-$ARCH" in
+            linux-x86_64)  SUFFIX="x86_64-linux-gnu" ;;
+            linux-aarch64) SUFFIX="aarch64-linux-gnu" ;;
+            darwin-x86_64) SUFFIX="x86_64-apple-darwin" ;;
+            darwin-arm64)  SUFFIX="arm64-apple-darwin" ;;
+          esac
+
+          URL="https://github.com/stratum-mining/sv2-tp/releases/download/v$VERSION/sv2-tp-$VERSION-$SUFFIX.tar.gz"
+          echo "Fetching hash for: $URL"
+          nix-prefetch-url --type sha256 "$URL" 2>/dev/null | xargs nix hash to-sri --type sha256
+        '';
+
       in
       {
-        # Packages that can be built
+        # Packages that can be built with `nix build`
         packages = {
-          inherit sv2MinerApps sv2PoolApps ehash;
+          inherit sv2MinerApps sv2PoolApps sv2Tp ehash;
           default = ehash;
+
+          # Combined package with all SV2 binaries
+          sv2-all = pkgs.symlinkJoin {
+            name = "sv2-all";
+            paths = [ sv2MinerApps sv2PoolApps sv2Tp ];
+          };
         };
 
-        # Development shell
+        # Development shell - enter with `nix develop`
         devShells.default = pkgs.mkShell {
           buildInputs = with pkgs; [
             # Rust toolchain
@@ -183,97 +200,75 @@
             just
             git
             jq
+            curl
 
             # Bitcoin Core (for regtest)
             bitcoind
 
+            # SV2 binaries (pre-built)
+            sv2MinerApps
+            sv2PoolApps
+            sv2Tp
+
             # Process management
             procps
             which
 
-            # Optional: for integration tests
+            # Testing
             netcat-gnu
+
+            # Helper scripts
+            getSv2TpHash
           ];
 
-          # Set environment variables for finding dependencies
+          # Environment variables
           PKG_CONFIG_PATH = "${pkgs.openssl.dev}/lib/pkgconfig";
           OPENSSL_DIR = "${pkgs.openssl.dev}";
           OPENSSL_LIB_DIR = "${pkgs.openssl.out}/lib";
           OPENSSL_INCLUDE_DIR = "${pkgs.openssl.dev}/include";
 
+          # Disable incremental compilation for faster clean builds
+          CARGO_INCREMENTAL = "0";
+
           shellHook = ''
             echo ""
-            echo "=== e# (ehash) Development Environment ==="
+            echo "╔══════════════════════════════════════════════════════════════╗"
+            echo "║           e# (ehash) Development Environment                 ║"
+            echo "╚══════════════════════════════════════════════════════════════╝"
             echo ""
-            echo "Rust: $(rustc --version)"
-            echo "Bitcoin Core: $(bitcoind --version | head -1)"
+            echo "Rust:     $(rustc --version)"
+            echo "Bitcoin:  $(bitcoind --version 2>&1 | head -1)"
             echo ""
-            echo "Available commands:"
-            echo "  cargo build             - Build all crates"
-            echo "  cargo test              - Run tests"
-            echo "  cargo run -p ehash-dev  - Run the dev environment manager"
+            echo "SV2 binaries available:"
+            echo "  ✓ translator_sv2  - SV1→SV2 translation proxy"
+            echo "  ✓ jd_client_sv2   - Job Declarator Client"
+            echo "  ✓ pool_sv2        - SV2 Mining Pool"
+            echo "  ✓ sv2-tp          - Template Provider"
             echo ""
-            echo "To start the dev environment:"
-            echo "  1. Build sv2-apps: cd forks/sv2-apps/miner-apps && cargo build --release"
-            echo "  2. Build sv2-apps: cd forks/sv2-apps/pool-apps && cargo build --release"
-            echo "  3. Add to PATH: export PATH=\"\$PWD/forks/sv2-apps/miner-apps/target/release:\$PWD/forks/sv2-apps/pool-apps/target/release:\$PATH\""
-            echo "  4. Download sv2-tp from: https://github.com/stratum-mining/sv2-tp/releases"
-            echo "  5. Run: cargo run -p ehash-dev -- up"
-            echo ""
-            echo "Note: sv2-tp (Template Provider) must be downloaded separately."
-            echo "      See: https://github.com/stratum-mining/sv2-tp/releases"
+            echo "Quick commands:"
+            echo "  just              - Show all available commands"
+            echo "  just dev-up       - Start dev environment"
+            echo "  just test         - Run tests"
+            echo "  just build        - Build ehash crates"
             echo ""
           '';
         };
 
-        # Development shell with all binaries pre-built
-        devShells.full = pkgs.mkShell {
+        # Minimal shell for CI (no pre-built sv2 binaries)
+        devShells.ci = pkgs.mkShell {
           buildInputs = with pkgs; [
-            # Rust toolchain
             rustToolchain
-
-            # Build dependencies
             pkg-config
             openssl
             openssl.dev
-
-            # Development tools
             just
             git
-            jq
-
-            # Bitcoin Core
-            bitcoind
-
-            # SV2 apps (from our builds)
-            sv2MinerApps
-            sv2PoolApps
-
-            # Process management
-            procps
-            which
-            netcat-gnu
           ];
 
           PKG_CONFIG_PATH = "${pkgs.openssl.dev}/lib/pkgconfig";
           OPENSSL_DIR = "${pkgs.openssl.dev}";
           OPENSSL_LIB_DIR = "${pkgs.openssl.out}/lib";
           OPENSSL_INCLUDE_DIR = "${pkgs.openssl.dev}/include";
-
-          shellHook = ''
-            echo ""
-            echo "=== e# (ehash) Full Development Environment ==="
-            echo ""
-            echo "All SV2 binaries are available:"
-            echo "  - bitcoind: $(which bitcoind)"
-            echo "  - translator_sv2: $(which translator_sv2 2>/dev/null || echo 'not found')"
-            echo "  - jd_client_sv2: $(which jd_client_sv2 2>/dev/null || echo 'not found')"
-            echo "  - pool_sv2: $(which pool_sv2 2>/dev/null || echo 'not found')"
-            echo ""
-            echo "Note: sv2-tp (Template Provider) must be downloaded separately."
-            echo "      See: https://github.com/stratum-mining/sv2-tp/releases"
-            echo ""
-          '';
         };
       }
     );

@@ -1,1 +1,21 @@
-target
+# Build artifacts
+target/
+bin/
+
+# Nix/direnv
+.direnv/
+result
+result-*
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Dev environment
+.ehash-dev/
+
+# OS
+.DS_Store
+Thumbs.db
