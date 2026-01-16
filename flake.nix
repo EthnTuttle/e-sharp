@@ -8,9 +8,15 @@
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+
+    # SV2 apps from our fork
+    sv2-apps = {
+      url = "github:PioneerHash/sv2-apps/ehash-dev";
+      flake = false;
+    };
   };
 
-  outputs = { self, nixpkgs, flake-utils, rust-overlay }:
+  outputs = { self, nixpkgs, flake-utils, rust-overlay, sv2-apps }:
     flake-utils.lib.eachDefaultSystem (system:
       let
         overlays = [ (import rust-overlay) ];
@@ -38,10 +44,10 @@
         sv2MinerApps = pkgs.rustPlatform.buildRustPackage {
           pname = "sv2-miner-apps";
           version = "2.0.0";
-          src = ./forks/sv2-apps/miner-apps;
+          src = "${sv2-apps}/miner-apps";
 
           cargoLock = {
-            lockFile = ./forks/sv2-apps/miner-apps/Cargo.lock;
+            lockFile = "${sv2-apps}/miner-apps/Cargo.lock";
             allowBuiltinFetchGit = true;
           };
 
@@ -61,10 +67,10 @@
         sv2PoolApps = pkgs.rustPlatform.buildRustPackage {
           pname = "sv2-pool-apps";
           version = "0.2.0";
-          src = ./forks/sv2-apps/pool-apps;
+          src = "${sv2-apps}/pool-apps";
 
           cargoLock = {
-            lockFile = ./forks/sv2-apps/pool-apps/Cargo.lock;
+            lockFile = "${sv2-apps}/pool-apps/Cargo.lock";
             allowBuiltinFetchGit = true;
           };
 
