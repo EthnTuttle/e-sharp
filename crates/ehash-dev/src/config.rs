@@ -153,7 +153,7 @@ impl Default for PoolConfig {
 }
 
 fn default_pool_bin() -> String {
-    "pool".to_string()
+    "pool_sv2".to_string()
 }
 
 fn default_pool_port() -> u16 {
@@ -182,7 +182,7 @@ impl Default for JdsConfig {
 }
 
 fn default_jds_bin() -> String {
-    "jds".to_string()
+    "jd_server".to_string()
 }
 
 fn default_jds_port() -> u16 {
@@ -211,7 +211,7 @@ impl Default for TemplateProviderConfig {
 }
 
 fn default_tp_bin() -> String {
-    "template-provider".to_string()
+    "sv2-tp".to_string()
 }
 
 fn default_tp_port() -> u16 {
@@ -245,7 +245,7 @@ impl Default for JdcConfig {
 }
 
 fn default_jdc_bin() -> String {
-    "ehash-jdc".to_string()
+    "jd_client_sv2".to_string()
 }
 
 fn default_jdc_port() -> u16 {
@@ -279,7 +279,7 @@ impl Default for TranslatorConfig {
 }
 
 fn default_translator_bin() -> String {
-    "ehash-translator".to_string()
+    "translator_sv2".to_string()
 }
 
 fn default_translator_port() -> u16 {
