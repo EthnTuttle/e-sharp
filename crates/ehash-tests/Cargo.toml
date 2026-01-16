@@ -3,14 +3,43 @@ name = "ehash-tests"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Shared integration tests (uses ehash-dev for env setup)"
+description = "Integration tests for ehash"
+
+[lib]
+name = "ehash_tests"
+path = "src/lib.rs"
 
 [dependencies]
+# Internal crates
 ehash-core = { workspace = true }
-ehash-dev = { workspace = true }
-ehash-utils = { workspace = true }
+ehash-dev = { path = "../ehash-dev" }
+ehash-jdc = { path = "../ehash-jdc" }
+ehash-translator = { path = "../ehash-translator" }
+
+# Async runtime
 tokio = { workspace = true }
+
+# Logging - comprehensive for debugging
 tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+# Error handling
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+
+# Serialization for structured output
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+# Test utilities
+tempfile = "3"
+
+# For colored output in test reports
+colored = "2"
+
+# Time utilities
+chrono = "0.4"
 
 [dev-dependencies]
-tokio-test = "0.4"
+# Test framework enhancements
+test-log = { version = "0.2", features = ["trace"] }
