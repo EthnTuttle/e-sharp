@@ -19,9 +19,27 @@ build:
 build-release:
     cargo build --workspace --release
 
-# Build everything (including sv2 apps from source, if needed)
-build-all: build-release
-    @echo "All ehash binaries built"
+# Build everything (including sv2 apps from forks)
+build-all:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    
+    echo "Building ehash workspace..."
+    cargo build --workspace --release
+    
+    echo ""
+    echo "Building pool-apps (pool_sv2)..."
+    cargo build --release --manifest-path forks/sv2-apps/pool-apps/Cargo.toml
+    cp -f forks/sv2-apps/pool-apps/target/release/pool_sv2 target/release/
+    
+    echo ""
+    echo "Building jd-server..."
+    cargo build --release --manifest-path forks/sv2-apps/pool-apps/jd-server/Cargo.toml
+    cp -f forks/sv2-apps/pool-apps/jd-server/target/release/jd_server target/release/
+    
+    echo ""
+    echo "All binaries built successfully!"
+    ls -la target/release/{ehash-jdc,ehash-translator,pool_sv2,jd_server} 2>/dev/null || true
 
 # ============================================================================
 # Development Environment Commands
@@ -29,12 +47,45 @@ build-all: build-release
 
 # Start local dev environment
 dev-up:
-    @echo "Checking for required binaries..."
-    @which bitcoind >/dev/null || (echo "ERROR: bitcoind not found. Run inside 'nix develop' shell." && exit 1)
-    @which translator_sv2 >/dev/null || (echo "ERROR: translator_sv2 not found. Run inside 'nix develop' shell." && exit 1)
-    @which pool_sv2 >/dev/null || (echo "ERROR: pool_sv2 not found. Run inside 'nix develop' shell." && exit 1)
-    @which sv2-tp >/dev/null || (echo "ERROR: sv2-tp not found. Run inside 'nix develop' shell." && exit 1)
-    @echo "All binaries found. Starting dev environment..."
+    #!/usr/bin/env bash
+    set -euo pipefail
+    
+    echo "Checking for required binaries..."
+    MISSING=0
+    
+    check_bin() {
+        if command -v "$1" &> /dev/null; then
+            echo "  ✓ $1"
+        else
+            echo "  ✗ $1: NOT FOUND"
+            MISSING=1
+        fi
+    }
+    
+    echo ""
+    echo "System binaries:"
+    check_bin bitcoin-node
+    check_bin bitcoin-cli
+    
+    echo ""
+    echo "SV2 binaries (from forks):"
+    check_bin pool_sv2
+    check_bin jd_server
+    check_bin sv2-tp
+    
+    echo ""
+    echo "ehash binaries:"
+    check_bin ehash-jdc
+    check_bin ehash-translator
+    
+    echo ""
+    
+    if [ $MISSING -eq 1 ]; then
+        echo "ERROR: Missing binaries. Run 'just build-all' first, or re-enter 'nix develop'."
+        exit 1
+    fi
+    
+    echo "All binaries found. Starting dev environment..."
     cargo run -p ehash-dev --release -- up
 
 # Stop local dev environment

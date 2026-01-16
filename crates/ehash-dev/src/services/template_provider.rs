@@ -11,7 +11,10 @@ use crate::config::{BitcoindConfig, TemplateProviderConfig};
 use crate::polling::poll_tcp_port;
 use crate::process::ProcessManager;
 
-/// Template Provider service from sv2-apps.
+/// Template Provider service using sv2-tp.
+/// 
+/// Note: sv2-tp requires Bitcoin Core v30+ with IPC support (bitcoin-node binary).
+/// It connects to Bitcoin Core via Unix socket, not RPC.
 pub struct TemplateProviderService {
     config: TemplateProviderConfig,
     bitcoind_config: BitcoindConfig,
@@ -32,26 +35,9 @@ impl TemplateProviderService {
         }
     }
 
-    async fn write_tp_config(&self) -> anyhow::Result<PathBuf> {
-        let config_content = format!(
-            r#"# Template Provider configuration for ehash-dev
-listening_address = "0.0.0.0:{}"
-authority_public_key = "9bDuixKmZqAJnrmP746n8zU1wyAQRrus7th9dxnkPg6RzQvCnan"
-authority_secret_key = "8YVLDk97jmSWTNHzQBE3bEKU6BPfJz2xJfJxfZ3WJHCi"
-cert_validity_sec = 3600
-
-[bitcoin_rpc]
-url = "http://127.0.0.1:{}"
-user = "{}"
-password = "{}"
-"#,
-            self.config.port,
-            self.bitcoind_config.rpc_port,
-            self.bitcoind_config.rpc_user,
-            self.bitcoind_config.rpc_password,
-        );
-
-        write_config_file(&self.data_dir, "template-provider", &config_content).await
+    /// Returns the Bitcoin Core data directory for IPC socket path.
+    fn bitcoind_datadir(&self) -> PathBuf {
+        self.data_dir.parent().unwrap_or(&self.data_dir).join("bitcoind")
     }
 }
 
@@ -63,14 +49,28 @@ impl Service for TemplateProviderService {
 
     async fn start(&self, manager: &mut ProcessManager) -> anyhow::Result<()> {
         let bin = find_binary("template-provider", &self.config.bin);
-        let config_path = self.write_tp_config().await?;
-        let config_path_str = config_path.to_string_lossy().to_string();
+        let bitcoind_datadir = self.bitcoind_datadir();
+        
+        // sv2-tp uses command-line args, not a config file
+        // It connects to Bitcoin Core via IPC (Unix socket)
+        let datadir_arg = format!("-datadir={}", bitcoind_datadir.display());
+        let port_arg = format!("-sv2port={}", self.config.port);
+        
+        let args: &[&str] = &[
+            "-regtest",
+            &datadir_arg,
+            &port_arg,
+            "-sv2interval=5",
+            "-sv2feedelta=0",
+            "-debug=sv2",
+            "-printtoconsole",
+        ];
 
         manager
             .spawn(
                 self.name(),
                 &bin,
-                &["-c", &config_path_str],
+                args,
                 &[],
                 None,
             )

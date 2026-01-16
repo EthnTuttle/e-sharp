@@ -10,6 +10,9 @@ members = [
     "crates/ehash-tests",
     "crates/ehash-utils",
 ]
+exclude = [
+    "forks/sv2-apps/pool-apps/jd-server",
+]
 
 [workspace.package]
 version = "0.1.0"

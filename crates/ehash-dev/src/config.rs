@@ -245,7 +245,7 @@ impl Default for JdcConfig {
 }
 
 fn default_jdc_bin() -> String {
-    "jd_client_sv2".to_string()
+    "ehash-jdc".to_string()
 }
 
 fn default_jdc_port() -> u16 {
@@ -279,7 +279,7 @@ impl Default for TranslatorConfig {
 }
 
 fn default_translator_bin() -> String {
-    "translator_sv2".to_string()
+    "ehash-translator".to_string()
 }
 
 fn default_translator_port() -> u16 {

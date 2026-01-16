@@ -32,7 +32,7 @@ pub mod config;
 pub mod handler;
 pub mod pubkey_store;
 
-pub use config::{EhashJdcConfig, EhashJdcFullConfig};
+pub use config::{EhashJdcConfig, EhashJdcFullConfig, TemplateProviderConfig};
 pub use handler::EhashTlvHandler;
 pub use pubkey_store::EhashPubkeyStore;
 

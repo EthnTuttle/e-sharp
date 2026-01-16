@@ -3,12 +3,29 @@
 //! Ehash-enabled Job Declarator Client that extracts ehash pubkeys from
 //! downstream channel setup TLVs.
 
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::str::FromStr;
 use std::sync::Arc;
 
 use clap::Parser;
-use ehash_jdc::{EhashJdcFullConfig, EhashPubkeyStore, EhashTlvHandler};
-use std::path::PathBuf;
+use ehash_jdc::{EhashJdcFullConfig, EhashPubkeyStore, EhashTlvHandler, TemplateProviderConfig};
+use jd_client_sv2::{
+    config::{JobDeclaratorClientConfig, PoolConfig, ProtocolConfig, Upstream},
+    JobDeclaratorClient,
+};
+use stratum_apps::{
+    config_helpers::CoinbaseRewardScript,
+    key_utils::{Secp256k1PublicKey, Secp256k1SecretKey},
+    tp_type::TemplateProviderType,
+};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
+
+// Pre-baked test keypair for noise encryption (used in dev/test environments)
+// These are safe to use since they're only for noise protocol encryption, not funds.
+// Generated from a known test seed for reproducibility.
+const TEST_SECRET_KEY: &str = "9bDGWc9F5JHrsxhGFoLbmVfTjYSn4mLbVkfT31SqvryF";
+const TEST_PUBLIC_KEY: &str = "9bDuixKmZqAJnrmP746n8zU1wyAQRrus7th9dxnkPg6RzQvCnan";
 
 /// Ehash-enabled Job Declarator Client.
 #[derive(Parser, Debug)]
@@ -18,6 +35,114 @@ struct Args {
     /// Path to configuration file
     #[arg(short, long, default_value = "ehash-jdc.toml")]
     config: PathBuf,
+}
+
+/// Converts EhashJdcFullConfig to JobDeclaratorClientConfig.
+fn convert_config(config: &EhashJdcFullConfig) -> anyhow::Result<JobDeclaratorClientConfig> {
+    // Parse listening address
+    let listen_addr = format!("{}:{}", config.listen_address, config.listen_port);
+    let listening_address: SocketAddr = listen_addr.parse()?;
+
+    // Convert upstreams
+    let upstreams: Vec<Upstream> = config
+        .upstreams
+        .iter()
+        .map(|u| {
+            let authority_pubkey =
+                Secp256k1PublicKey::from_str(&u.authority_pubkey).expect("Invalid authority pubkey");
+            Upstream::new(
+                authority_pubkey,
+                u.pool_address.clone(),
+                u.pool_port,
+                u.jds_address.clone(),
+                u.jds_port,
+            )
+        })
+        .collect();
+
+    // Convert template provider
+    let template_provider_type = match &config.template_provider {
+        TemplateProviderConfig::Sv2Tp {
+            address,
+            port,
+            public_key,
+        } => {
+            let addr = format!("{}:{}", address, port);
+            let pk = Secp256k1PublicKey::from_str(public_key).ok();
+            TemplateProviderType::Sv2Tp {
+                address: addr.parse()?,
+                public_key: pk,
+            }
+        }
+        TemplateProviderConfig::BitcoinCore {
+            socket_path,
+            fee_threshold,
+            min_interval_ms,
+        } => TemplateProviderType::BitcoinCoreIpc {
+            unix_socket_path: PathBuf::from(socket_path),
+            fee_threshold: fee_threshold.map(|f| f as u64).unwrap_or(0),
+            min_interval: min_interval_ms.map(|m| m as u8).unwrap_or(10),
+        },
+    };
+
+    // Parse coinbase reward script from first output using descriptor format
+    let coinbase_output = config
+        .coinbase_outputs
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("No coinbase output configured"))?;
+
+    // Convert output type and data to a descriptor string
+    let descriptor = match coinbase_output.output_type.to_uppercase().as_str() {
+        "P2PKH" | "P2SH" | "P2WPKH" | "P2WSH" | "P2TR" => {
+            // Assume the data is an address, wrap in addr() descriptor
+            format!("addr({})", coinbase_output.data)
+        }
+        "RAW" => {
+            // Raw hex script
+            format!("raw({})", coinbase_output.data)
+        }
+        _ => anyhow::bail!(
+            "Unsupported coinbase output type: {}",
+            coinbase_output.output_type
+        ),
+    };
+
+    let coinbase_reward_script = CoinbaseRewardScript::from_descriptor(&descriptor)
+        .map_err(|e| anyhow::anyhow!("Invalid coinbase descriptor: {}", e))?;
+
+    // Create protocol config
+    let protocol_config = ProtocolConfig::new(
+        config.max_supported_version,
+        config.min_supported_version,
+        coinbase_reward_script,
+    );
+
+    // Use pre-baked test keypair for noise encryption
+    let authority_secret_key = Secp256k1SecretKey::from_str(TEST_SECRET_KEY)
+        .expect("Invalid pre-baked secret key");
+    let authority_public_key = Secp256k1PublicKey::from_str(TEST_PUBLIC_KEY)
+        .expect("Invalid pre-baked public key");
+
+    let pool_config = PoolConfig::new(authority_public_key, authority_secret_key);
+
+    // Build the JDC config
+    let jdc_config = JobDeclaratorClientConfig::new(
+        listening_address,
+        protocol_config,
+        config.user_identity.clone(),
+        6.0_f32,  // SharesPerMinute: 6 shares per minute
+        5_usize,  // SharesBatchSize: batch size 5
+        pool_config,
+        config.cert_validity_sec,
+        template_provider_type,
+        upstreams,
+        "ehash-jdc".to_string(), // JDC signature
+        None,                    // JDC mode (default: FullTemplate)
+        config.supported_extensions.clone(),
+        config.required_extensions.clone(),
+    );
+
+    Ok(jdc_config)
 }
 
 #[tokio::main]
@@ -59,38 +184,23 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!("Ehash optional for downstream miners (channels without ehash will be allowed)");
     }
 
-    // TODO: Full JDC integration requires converting EhashJdcFullConfig to
-    // jd_client_sv2::config::JobDeclaratorClientConfig and starting the JDC.
-    //
-    // Example usage pattern (once config conversion is implemented):
-    //
-    // ```
-    // use jd_client_sv2::JobDeclaratorClient;
-    //
-    // let jdc_config = convert_config(&config)?;
-    // let mut jdc = JobDeclaratorClient::new(jdc_config);
-    // jdc.set_tlv_handler(tlv_handler);
-    // jdc.start().await;
-    // ```
-    //
-    // The EhashTlvHandler will be called for each OpenExtendedMiningChannel
-    // message from downstream miners, extracting any ehash pubkeys from TLVs
-    // and storing them in the pubkey_store.
-
-    tracing::warn!(
-        "Full JDC integration pending - config conversion not yet implemented. \
-        The TlvHandler hook is ready in jd_client_sv2."
-    );
-
-    // Show handler configuration
     tracing::info!(
         "EhashTlvHandler configured: require_ehash={}",
         config.ehash.require_ehash_downstream
     );
-    tracing::info!("Pubkey store has {} entries", pubkey_store.len());
 
-    // Keep the handler reference alive to show it's created
-    drop(tlv_handler);
+    // Convert our config to JDC config
+    let jdc_config = convert_config(&config)?;
+    tracing::info!("JDC configuration converted successfully");
+
+    // Create and configure the JDC
+    let mut jdc = JobDeclaratorClient::new(jdc_config);
+    jdc.set_tlv_handler(tlv_handler);
+
+    tracing::info!("Starting ehash-jdc...");
+
+    // Start the JDC - this runs the main loop
+    jdc.start().await;
 
     Ok(())
 }

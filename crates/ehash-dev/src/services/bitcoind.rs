@@ -41,7 +41,12 @@ impl Service for BitcoindService {
     }
 
     async fn start(&self, manager: &mut ProcessManager) -> anyhow::Result<()> {
-        let bin = find_binary("bitcoind", &self.config.bin);
+        // Try bitcoin-node first (for IPC support), fall back to bitcoind
+        let bin = if which::which("bitcoin-node").is_ok() {
+            find_binary("bitcoin-node", &self.config.bin)
+        } else {
+            find_binary("bitcoind", &self.config.bin)
+        };
 
         // Ensure data directory exists
         tokio::fs::create_dir_all(&self.data_dir).await?;
@@ -67,6 +72,7 @@ impl Service for BitcoindService {
             &rpc_password_arg,
             "-rpcallowip=127.0.0.1",
             "-rpcbind=127.0.0.1",
+            "-ipcbind=unix",  // Enable IPC for sv2-tp
         ];
 
         manager
@@ -91,6 +97,69 @@ impl Service for BitcoindService {
     }
 }
 
+/// Ensures a wallet is loaded (creates if needed, loads if exists).
+async fn ensure_wallet(
+    data_dir_arg: &str,
+    rpc_port_arg: &str,
+    rpc_user_arg: &str,
+    rpc_password_arg: &str,
+) -> anyhow::Result<()> {
+    use tokio::process::Command;
+
+    // Try to create wallet first
+    let output = Command::new("bitcoin-cli")
+        .args([
+            "-regtest",
+            data_dir_arg,
+            rpc_port_arg,
+            rpc_user_arg,
+            rpc_password_arg,
+            "createwallet",
+            "default",
+        ])
+        .output()
+        .await?;
+
+    if output.status.success() {
+        info!("Created wallet 'default'");
+        return Ok(());
+    }
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    
+    // If wallet already exists, try to load it
+    if stderr.contains("already exists") {
+        let output = Command::new("bitcoin-cli")
+            .args([
+                "-regtest",
+                data_dir_arg,
+                rpc_port_arg,
+                rpc_user_arg,
+                rpc_password_arg,
+                "loadwallet",
+                "default",
+            ])
+            .output()
+            .await?;
+
+        if output.status.success() {
+            info!("Loaded existing wallet 'default'");
+            return Ok(());
+        }
+
+        let load_stderr = String::from_utf8_lossy(&output.stderr);
+        // Already loaded is fine
+        if load_stderr.contains("already loaded") {
+            return Ok(());
+        }
+        tracing::warn!("loadwallet: {}", load_stderr);
+    } else {
+        tracing::warn!("createwallet: {}", stderr);
+    }
+
+    Ok(())
+}
+
 /// Generates initial blocks using bitcoin-cli.
 pub async fn generate_blocks(
     bitcoind_config: &BitcoindConfig,
@@ -104,27 +173,8 @@ pub async fn generate_blocks(
     let rpc_user_arg = format!("-rpcuser={}", bitcoind_config.rpc_user);
     let rpc_password_arg = format!("-rpcpassword={}", bitcoind_config.rpc_password);
 
-    // First create a wallet if it doesn't exist
-    let output = Command::new("bitcoin-cli")
-        .args([
-            "-regtest",
-            &data_dir_arg,
-            &rpc_port_arg,
-            &rpc_user_arg,
-            &rpc_password_arg,
-            "createwallet",
-            "default",
-        ])
-        .output()
-        .await?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        // Ignore "wallet already exists" error
-        if !stderr.contains("already exists") {
-            tracing::warn!("createwallet: {}", stderr);
-        }
-    }
+    // Ensure wallet exists and is loaded
+    ensure_wallet(&data_dir_arg, &rpc_port_arg, &rpc_user_arg, &rpc_password_arg).await?;
 
     // Get a new address
     let output = Command::new("bitcoin-cli")
