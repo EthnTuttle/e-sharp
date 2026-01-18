@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use tracing::info;
 
 /// Development environment configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,6 +35,10 @@ pub struct DevConfig {
     /// ehash-translator configuration
     #[serde(default)]
     pub translator: TranslatorConfig,
+
+    /// Mujina miner configuration
+    #[serde(default)]
+    pub mujina: MujinaConfig,
 }
 
 impl Default for DevConfig {
@@ -46,6 +51,7 @@ impl Default for DevConfig {
             template_provider: TemplateProviderConfig::default(),
             jdc: JdcConfig::default(),
             translator: TranslatorConfig::default(),
+            mujina: MujinaConfig::default(),
         }
     }
 }
@@ -66,6 +72,60 @@ impl DevConfig {
     /// Returns the bitcoind data directory.
     pub fn bitcoind_data_dir(&self) -> PathBuf {
         self.data_dir.join("bitcoind")
+    }
+
+    /// Allocates dynamic ports for all services that have port=0 configured.
+    ///
+    /// This uses the portalloc crate to cooperatively allocate ports between
+    /// multiple running instances, preventing conflicts.
+    ///
+    /// Note: Pool and JDC connect to bitcoin-node via IPC socket, so no
+    /// template_provider port is needed.
+    pub fn allocate_ports(&mut self) -> anyhow::Result<()> {
+        // Count how many ports we need
+        // bitcoind: rpc + p2p + p2p_localhost = 3 (bitcoin-node auto-binds p2p+1 for localhost)
+        // pool: 1
+        // jds: 1
+        // jdc: 1
+        // translator: 1
+        // Total: 7 ports (+ 1 reserved)
+
+        let base_port = portalloc::port_alloc(8)?;
+        info!("Allocated port range starting at {}", base_port);
+
+        // Assign ports if they're set to 0 (dynamic) or if using defaults
+        if self.bitcoind.rpc_port == 0 || self.bitcoind.rpc_port == default_bitcoind_rpc_port() {
+            self.bitcoind.rpc_port = base_port;
+        }
+        if self.bitcoind.p2p_port == 0 || self.bitcoind.p2p_port == default_bitcoind_p2p_port() {
+            self.bitcoind.p2p_port = base_port + 1;
+        }
+        // base_port + 2 is reserved for bitcoin-node's automatic localhost P2P bind (p2p_port + 1)
+        if self.pool.port == 0 || self.pool.port == default_pool_port() {
+            self.pool.port = base_port + 3;
+        }
+        if self.jds.port == 0 || self.jds.port == default_jds_port() {
+            self.jds.port = base_port + 4;
+        }
+        if self.jdc.port == 0 || self.jdc.port == default_jdc_port() {
+            self.jdc.port = base_port + 5;
+        }
+        if self.translator.port == 0 || self.translator.port == default_translator_port() {
+            self.translator.port = base_port + 6;
+        }
+        // Port 7 reserved for future use
+
+        info!(
+            "Ports allocated: bitcoind_rpc={}, bitcoind_p2p={}, pool={}, jds={}, jdc={}, translator={}",
+            self.bitcoind.rpc_port,
+            self.bitcoind.p2p_port,
+            self.pool.port,
+            self.jds.port,
+            self.jdc.port,
+            self.translator.port
+        );
+
+        Ok(())
     }
 }
 
@@ -284,6 +344,44 @@ fn default_translator_bin() -> String {
 
 fn default_translator_port() -> u16 {
     3333
+}
+
+/// Mujina miner configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MujinaConfig {
+    /// Path to mujina-minerd binary
+    #[serde(default = "default_mujina_bin")]
+    pub bin: String,
+
+    /// Number of CPU mining threads
+    #[serde(default = "default_mujina_threads")]
+    pub threads: u32,
+
+    /// Target share rate (shares per minute) for testing
+    #[serde(default = "default_mujina_forced_rate")]
+    pub forced_rate: u32,
+}
+
+impl Default for MujinaConfig {
+    fn default() -> Self {
+        Self {
+            bin: default_mujina_bin(),
+            threads: default_mujina_threads(),
+            forced_rate: default_mujina_forced_rate(),
+        }
+    }
+}
+
+fn default_mujina_bin() -> String {
+    "mujina-minerd".to_string()
+}
+
+fn default_mujina_threads() -> u32 {
+    2
+}
+
+fn default_mujina_forced_rate() -> u32 {
+    6
 }
 
 #[cfg(test)]

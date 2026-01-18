@@ -1,0 +1,49 @@
+# mprocs configuration for ehash development environment
+# Run with: just dev (or mprocs directly)
+#
+# Architecture:
+#   - 'user' pane: Interactive fish shell inside nix develop
+#   - 'ehash-dev' pane: Orchestrator that starts/manages all services
+#   - Other panes: Tail individual service log files
+#
+# The ehash-dev process handles all dependency ordering and health checks.
+# mprocs just provides a TUI for viewing logs and running commands.
+#
+# Shutdown: Press 'q' to quit - sends SIGTERM to ehash-dev which gracefully
+# stops all child processes. Use 'just dev-kill' if processes get stuck.
+
+procs:
+  # Interactive fish shell inside nix develop for dev commands
+  user:
+    shell: "nix develop --command fish"
+    stop: SIGTERM
+
+  # Orchestrator - runs ehash-dev up inside nix develop
+  ehash-dev:
+    shell: "nix develop --command ehash-dev up"
+    stop: SIGTERM
+
+  # Log tailers for each service (wait for log files to exist)
+  bitcoind:
+    shell: "while [ ! -f .ehash-dev/logs/bitcoind.log ]; do sleep 0.5; done; tail -n 100 -F .ehash-dev/logs/bitcoind.log"
+    stop: SIGTERM
+
+  pool:
+    shell: "while [ ! -f .ehash-dev/logs/pool.log ]; do sleep 0.5; done; tail -n 100 -F .ehash-dev/logs/pool.log"
+    stop: SIGTERM
+
+  jds:
+    shell: "while [ ! -f .ehash-dev/logs/jds.log ]; do sleep 0.5; done; tail -n 100 -F .ehash-dev/logs/jds.log"
+    stop: SIGTERM
+
+  ehash-jdc:
+    shell: "while [ ! -f .ehash-dev/logs/ehash-jdc.log ]; do sleep 0.5; done; tail -n 100 -F .ehash-dev/logs/ehash-jdc.log"
+    stop: SIGTERM
+
+  ehash-translator:
+    shell: "while [ ! -f .ehash-dev/logs/ehash-translator.log ]; do sleep 0.5; done; tail -n 100 -F .ehash-dev/logs/ehash-translator.log"
+    stop: SIGTERM
+
+  mujina:
+    shell: "while [ ! -f .ehash-dev/logs/mujina.log ]; do sleep 0.5; done; tail -n 100 -F .ehash-dev/logs/mujina.log"
+    stop: SIGTERM

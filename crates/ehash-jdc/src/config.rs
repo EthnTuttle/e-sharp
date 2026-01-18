@@ -98,8 +98,10 @@ pub enum TemplateProviderConfig {
         address: String,
         /// Template provider port
         port: u16,
-        /// Template provider public key (base58-encoded)
-        public_key: String,
+        /// Template provider public key (base58-encoded).
+        /// If not provided, certificate verification is skipped (dev only).
+        #[serde(default)]
+        public_key: Option<String>,
     },
     /// Bitcoin Core IPC
     #[serde(rename = "bitcoin_core")]

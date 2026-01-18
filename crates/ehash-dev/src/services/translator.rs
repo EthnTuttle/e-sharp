@@ -6,10 +6,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tracing::info;
 
-use super::{find_binary, write_config_file, Service};
+use super::{Service, find_binary, write_config_file};
 use crate::config::TranslatorConfig;
 use crate::polling::poll_tcp_port;
 use crate::process::ProcessManager;
+use crate::test_keys::{TEST_AUTHORITY_PUBLIC_KEY, TEST_EHASH_HPUB};
 
 /// ehash-translator service.
 pub struct TranslatorService {
@@ -34,31 +35,28 @@ impl TranslatorService {
             .config
             .default_hpub
             .clone()
-            .unwrap_or_else(|| {
-                // Generator point in hpub format (for testing)
-                "hpub1qy79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798".to_string()
-            });
+            .unwrap_or_else(|| TEST_EHASH_HPUB.to_string());
 
         let config_content = format!(
             r#"# ehash-translator configuration for ehash-dev
-[ehash]
-default_hpub = "{}"
-
-[translator]
 downstream_address = "0.0.0.0"
-downstream_port = {}
-upstream_address = "127.0.0.1"
-upstream_port = {}
-upstream_authority_pubkey = "9bDuixKmZqAJnrmP746n8zU1wyAQRrus7th9dxnkPg6RzQvCnan"
+downstream_port = {port}
+user_identity = ""
+aggregate_channels = true
+enable_vardiff = false
 
-min_supported_version = 2
-max_supported_version = 2
-supported_extensions = [3]
-required_extensions = []
+[ehash]
+default_hpub = "{hpub}"
+
+[[upstreams]]
+address = "127.0.0.1"
+port = {upstream_port}
+authority_pubkey = "{pub_key}"
 "#,
-            default_hpub,
-            self.config.port,
-            self.upstream_port,
+            port = self.config.port,
+            hpub = default_hpub,
+            upstream_port = self.upstream_port,
+            pub_key = TEST_AUTHORITY_PUBLIC_KEY,
         );
 
         write_config_file(&self.data_dir, "ehash-translator", &config_content).await
@@ -76,14 +74,9 @@ impl Service for TranslatorService {
         let config_path = self.write_translator_config().await?;
         let config_path_str = config_path.to_string_lossy().to_string();
 
+        let env = &[("RUST_LOG", "debug,h2=warn,hyper=warn,tower=warn")];
         manager
-            .spawn(
-                self.name(),
-                &bin,
-                &["-c", &config_path_str],
-                &[],
-                None,
-            )
+            .spawn(self.name(), &bin, &["-c", &config_path_str], env, None)
             .await?;
 
         info!(

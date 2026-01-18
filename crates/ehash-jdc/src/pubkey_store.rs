@@ -25,7 +25,11 @@ impl EhashPubkeyStore {
     /// Inserts an ehash pubkey for a channel.
     ///
     /// Returns the previous pubkey if one was set.
-    pub fn insert(&self, channel_id: u32, pubkey: Option<EhashPubkey>) -> Option<Option<EhashPubkey>> {
+    pub fn insert(
+        &self,
+        channel_id: u32,
+        pubkey: Option<EhashPubkey>,
+    ) -> Option<Option<EhashPubkey>> {
         self.inner.write().insert(channel_id, pubkey)
     }
 

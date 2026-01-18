@@ -6,11 +6,11 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 use stratum_apps::key_utils::Secp256k1PublicKey;
+use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
 use translator_sv2::{
-    config::{DownstreamDifficultyConfig, TranslatorConfig, Upstream},
     TranslatorSv2,
+    config::{DownstreamDifficultyConfig, TranslatorConfig, Upstream},
 };
-use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
 /// Ehash-enabled SV1 to SV2 translator.
 #[derive(Parser, Debug)]
@@ -57,8 +57,8 @@ async fn main() -> anyhow::Result<()> {
         .upstreams
         .iter()
         .map(|u| {
-            let pubkey = Secp256k1PublicKey::from_str(&u.authority_pubkey)
-                .expect("pubkey was validated");
+            let pubkey =
+                Secp256k1PublicKey::from_str(&u.authority_pubkey).expect("pubkey was validated");
             Upstream::new(u.address.clone(), u.port, pubkey)
         })
         .collect();

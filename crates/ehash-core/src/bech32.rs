@@ -6,7 +6,7 @@
 use bech32::{Bech32m, Hrp};
 
 use crate::error::EhashPubkeyError;
-use crate::pubkey::{EhashPubkey, EHASH_PUBKEY_LENGTH};
+use crate::pubkey::{EHASH_PUBKEY_LENGTH, EhashPubkey};
 
 /// Human-readable part for ehash pubkeys.
 pub const HPUB_HRP: &str = "hpub";
@@ -47,8 +47,7 @@ pub fn decode_hpub(s: &str) -> Result<EhashPubkey, EhashPubkeyError> {
         return Err(EhashPubkeyError::InvalidLength(data.len()));
     }
 
-    EhashPubkey::from_bytes(&data)
-        .map_err(|e| EhashPubkeyError::InvalidPubkey(e.to_string()))
+    EhashPubkey::from_bytes(&data).map_err(|e| EhashPubkeyError::InvalidPubkey(e.to_string()))
 }
 
 #[cfg(test)]

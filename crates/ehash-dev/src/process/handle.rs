@@ -123,7 +123,9 @@ impl ProcessHandle {
                 while let Ok(Some(line)) = lines.next_line().await {
                     debug!("[{}] stderr: {}", proc_name, line);
                     use tokio::io::AsyncWriteExt;
-                    let _ = file.write_all(format!("[stderr] {}\n", line).as_bytes()).await;
+                    let _ = file
+                        .write_all(format!("[stderr] {}\n", line).as_bytes())
+                        .await;
                 }
             });
         }
@@ -157,7 +159,7 @@ impl ProcessHandle {
     pub fn is_running(&mut self) -> bool {
         if let Some(ref mut child) = self.child {
             match child.try_wait() {
-                Ok(None) => true,  // Still running
+                Ok(None) => true, // Still running
                 Ok(Some(status)) => {
                     info!("Process '{}' exited with status: {}", self.name, status);
                     false
@@ -277,16 +279,9 @@ mod tests {
         let tmp = tempdir().unwrap();
         let log_file = tmp.path().join("test.log");
 
-        let mut handle = ProcessHandle::spawn(
-            "test-sleep",
-            "sleep",
-            &["10"],
-            &[],
-            None,
-            log_file,
-        )
-        .await
-        .unwrap();
+        let mut handle = ProcessHandle::spawn("test-sleep", "sleep", &["10"], &[], None, log_file)
+            .await
+            .unwrap();
 
         assert!(handle.is_running());
         assert!(handle.pid().is_some());
@@ -304,16 +299,10 @@ mod tests {
         let tmp = tempdir().unwrap();
         let log_file = tmp.path().join("test.log");
 
-        let mut handle = ProcessHandle::spawn(
-            "test-echo",
-            "echo",
-            &["hello"],
-            &[],
-            None,
-            log_file.clone(),
-        )
-        .await
-        .unwrap();
+        let mut handle =
+            ProcessHandle::spawn("test-echo", "echo", &["hello"], &[], None, log_file.clone())
+                .await
+                .unwrap();
 
         // Wait for process to finish
         tokio::time::sleep(Duration::from_millis(100)).await;

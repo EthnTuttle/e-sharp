@@ -45,69 +45,67 @@ build-all:
 # Development Environment Commands
 # ============================================================================
 
-# Start local dev environment
-dev-up:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    
-    echo "Checking for required binaries..."
-    MISSING=0
-    
-    check_bin() {
-        if command -v "$1" &> /dev/null; then
-            echo "  ✓ $1"
-        else
-            echo "  ✗ $1: NOT FOUND"
-            MISSING=1
-        fi
-    }
-    
-    echo ""
-    echo "System binaries:"
-    check_bin bitcoin-node
-    check_bin bitcoin-cli
-    
-    echo ""
-    echo "SV2 binaries (from forks):"
-    check_bin pool_sv2
-    check_bin jd_server
-    check_bin sv2-tp
-    
-    echo ""
-    echo "ehash binaries:"
-    check_bin ehash-jdc
-    check_bin ehash-translator
-    
-    echo ""
-    
-    if [ $MISSING -eq 1 ]; then
-        echo "ERROR: Missing binaries. Run 'just build-all' first, or re-enter 'nix develop'."
-        exit 1
-    fi
-    
-    echo "All binaries found. Starting dev environment..."
-    cargo run -p ehash-dev --release -- up
+# Start dev environment with TUI (recommended)
+dev:
+    @echo "Building ehash-dev..."
+    @cargo build --release -p ehash-dev
+    @echo ""
+    @echo "Starting ehash development environment..."
+    @echo ""
+    @echo "Panes:"
+    @echo "  [user]            - Interactive shell (btc, fund commands)"
+    @echo "  [ehash-dev]       - Orchestrator logs"
+    @echo "  [bitcoind, etc.]  - Individual service logs"
+    @echo ""
+    @echo "Keys:"
+    @echo "  Up/Down or j/k    - Switch between panes"
+    @echo "  q                 - Quit (stops all services)"
+    @echo ""
+    mprocs
 
-# Stop local dev environment
+# Start dev environment without TUI (logs to files)
+dev-up:
+    @cargo build --release -p ehash-dev
+    ehash-dev up
+
+# Stop dev environment
 dev-down:
-    cargo run -p ehash-dev --release -- down
+    ehash-dev down
 
 # Check dev environment status
 dev-status:
-    cargo run -p ehash-dev --release -- status
+    ehash-dev status
 
-# View dev environment logs
-dev-logs:
-    cargo run -p ehash-dev --release -- logs
-
-# Generate blocks in dev environment
+# Generate blocks
 dev-fund count="10":
-    cargo run -p ehash-dev --release -- fund --blocks {{count}}
+    ehash-dev fund --blocks {{count}}
 
 # Clean dev environment data
 dev-clean:
-    cargo run -p ehash-dev --release -- clean
+    ehash-dev clean
     rm -rf .ehash-dev
+
+# Gracefully stop any running processes (SIGTERM then SIGKILL after 3s)
+dev-stop:
+    ./scripts/cleanup.sh
+
+# Force kill all processes immediately (SIGKILL)
+dev-kill:
+    ./scripts/cleanup.sh --force
+
+# Force kill processes and remove all data (fresh start)
+dev-nuke:
+    ./scripts/cleanup.sh --force --data
+
+# View logs (when not using mprocs)
+dev-logs service="":
+    #!/usr/bin/env bash
+    if [ -z "{{service}}" ]; then
+        echo "Log files in .ehash-dev/logs/:"
+        ls -la .ehash-dev/logs/*.log 2>/dev/null || echo "No log files found."
+    else
+        tail -f .ehash-dev/logs/{{service}}.log
+    fi
 
 # ============================================================================
 # Test Commands

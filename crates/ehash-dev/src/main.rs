@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use ehash_dev::{DevConfig, DevEnvironment};
-use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
+use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
 
 /// Development environment manager for ehash.
 #[derive(Parser, Debug)]
@@ -89,8 +89,18 @@ async fn main() -> anyhow::Result<()> {
 
             println!("\nPress Ctrl+C to stop all services...\n");
 
-            // Wait for Ctrl+C
-            tokio::signal::ctrl_c().await?;
+            // Wait for shutdown signal (Ctrl+C or SIGTERM)
+            let mut sigterm =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {
+                    println!("\nReceived Ctrl+C, shutting down...");
+                }
+                _ = sigterm.recv() => {
+                    println!("\nReceived SIGTERM, shutting down...");
+                }
+            }
 
             env.stop().await?;
         }
@@ -107,7 +117,11 @@ async fn main() -> anyhow::Result<()> {
             env.print_status();
         }
 
-        Commands::Logs { service, lines, follow } => {
+        Commands::Logs {
+            service,
+            lines,
+            follow,
+        } => {
             let logs_dir = config.logs_dir();
 
             if !logs_dir.exists() {
@@ -175,7 +189,10 @@ async fn tail_log(path: &PathBuf, lines: usize, follow: bool) -> anyhow::Result<
 
     if follow {
         // TODO: Implement proper follow with inotify or polling
-        println!("(follow mode not yet implemented, showing last {} lines)", lines);
+        println!(
+            "(follow mode not yet implemented, showing last {} lines)",
+            lines
+        );
     }
 
     Ok(())

@@ -20,7 +20,7 @@ pub mod username;
 pub use bech32::HPUB_HRP;
 pub use error::EhashPubkeyError;
 pub use pubkey::{
-    EhashPubkey, EHASH_PUBKEY_LENGTH, EXTENSION_TYPE_EHASH, TLV_FIELD_TYPE_EHASH_PUBKEY,
+    EHASH_PUBKEY_LENGTH, EXTENSION_TYPE_EHASH, EhashPubkey, TLV_FIELD_TYPE_EHASH_PUBKEY,
 };
 pub use tlv::ehash_pubkey_from_tlv;
 pub use username::{extract_worker_suffix, parse_hpub_from_username};

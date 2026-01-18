@@ -7,7 +7,7 @@ use std::time::Duration;
 use ehash_dev::{DevConfig, DevEnvironment};
 use tempfile::TempDir;
 
-use crate::logging::{format_error, TestLogger};
+use crate::logging::{TestLogger, format_error};
 
 /// Configuration for the test environment.
 #[derive(Debug, Clone)]
@@ -97,7 +97,9 @@ impl TestEnv {
             }
             Err(e) => {
                 test_env.had_error = true;
-                test_env.logger.error(&format!("Failed to start environment: {}", e));
+                test_env
+                    .logger
+                    .error(&format!("Failed to start environment: {}", e));
                 test_env.logger.error(&format_error(&e));
                 test_env.dump_all_logs();
                 Err(e)
@@ -238,8 +240,10 @@ impl TestEnv {
         if self.had_error {
             self.dump_all_logs();
         } else if self.config.keep_logs_on_success {
-            self.logger.info("Logs preserved (keep_logs_on_success=true)");
-            self.logger.info(&format!("Log directory: {}", self.logs_dir().display()));
+            self.logger
+                .info("Logs preserved (keep_logs_on_success=true)");
+            self.logger
+                .info(&format!("Log directory: {}", self.logs_dir().display()));
         }
 
         self.logger.complete(!self.had_error);
@@ -298,6 +302,10 @@ macro_rules! test_with_env {
         result
     }};
     ($test_name:expr, $test_fn:expr) => {{
-        test_with_env!($test_name, $crate::fixtures::test_env::TestEnvConfig::default(), $test_fn)
+        test_with_env!(
+            $test_name,
+            $crate::fixtures::test_env::TestEnvConfig::default(),
+            $test_fn
+        )
     }};
 }

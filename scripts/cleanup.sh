@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# Cleanup script to kill orphaned ehash-dev processes
+#
+# Usage:
+#   ./scripts/cleanup.sh           # Graceful shutdown (SIGTERM, wait, then SIGKILL)
+#   ./scripts/cleanup.sh --force   # Immediate SIGKILL
+#   ./scripts/cleanup.sh --data    # Also remove .ehash-dev directory
+
+set -e
+
+FORCE=false
+CLEAN_DATA=false
+
+for arg in "$@"; do
+    case $arg in
+        --force|-f)
+            FORCE=true
+            ;;
+        --data|-d)
+            CLEAN_DATA=true
+            ;;
+    esac
+done
+
+echo "Cleaning up ehash-dev processes..."
+
+# List of process patterns to kill
+PATTERNS=(
+    "bitcoin-node.*ehash-dev"
+    "bitcoind.*ehash-dev"
+    "sv2-tp"
+    "pool_sv2"
+    "jd_server"
+    "ehash-jdc"
+    "ehash-translator"
+    "mujina-minerd"
+    "ehash-dev up"
+    "nix develop.*ehash-dev"
+)
+
+killed=0
+
+for pattern in "${PATTERNS[@]}"; do
+    pids=$(pgrep -f "$pattern" 2>/dev/null || true)
+    
+    if [ -n "$pids" ]; then
+        for pid in $pids; do
+            # Skip if it's this script's process
+            if [ "$pid" = "$$" ]; then
+                continue
+            fi
+            
+            # Get process info for logging
+            cmd=$(ps -p "$pid" -o comm= 2>/dev/null || echo "unknown")
+            
+            if [ "$FORCE" = true ]; then
+                echo "  SIGKILL PID $pid ($cmd)"
+                kill -KILL "$pid" 2>/dev/null || true
+            else
+                echo "  SIGTERM PID $pid ($cmd)"
+                kill -TERM "$pid" 2>/dev/null || true
+            fi
+            killed=$((killed + 1))
+        done
+    fi
+done
+
+# Wait for graceful shutdown if not forcing
+if [ $killed -gt 0 ] && [ "$FORCE" = false ]; then
+    echo "Waiting for graceful shutdown (3s)..."
+    sleep 3
+    
+    # Check if any are still running and SIGKILL them
+    still_running=0
+    for pattern in "${PATTERNS[@]}"; do
+        pids=$(pgrep -f "$pattern" 2>/dev/null || true)
+        if [ -n "$pids" ]; then
+            for pid in $pids; do
+                if [ "$pid" = "$$" ]; then
+                    continue
+                fi
+                cmd=$(ps -p "$pid" -o comm= 2>/dev/null || echo "unknown")
+                echo "  SIGKILL PID $pid ($cmd) - didn't respond to SIGTERM"
+                kill -KILL "$pid" 2>/dev/null || true
+                still_running=$((still_running + 1))
+            done
+        fi
+    done
+    
+    if [ $still_running -gt 0 ]; then
+        sleep 1
+    fi
+fi
+
+if [ $killed -eq 0 ]; then
+    echo "No processes found to kill"
+fi
+
+# Also kill any processes on ports in our typical range (10000-10050)
+echo "Checking for processes on allocated ports..."
+for port in $(seq 10000 10050); do
+    pid=$(lsof -ti :$port 2>/dev/null || true)
+    if [ -n "$pid" ]; then
+        cmd=$(ps -p "$pid" -o comm= 2>/dev/null || echo "unknown")
+        if [ "$FORCE" = true ]; then
+            echo "  SIGKILL PID $pid ($cmd) on port $port"
+            kill -KILL "$pid" 2>/dev/null || true
+        else
+            echo "  SIGTERM PID $pid ($cmd) on port $port"
+            kill -TERM "$pid" 2>/dev/null || true
+        fi
+    fi
+done
+
+# Clean up data directory if requested
+if [ "$CLEAN_DATA" = true ]; then
+    echo "Removing .ehash-dev data directory..."
+    rm -rf .ehash-dev
+    echo "Done"
+fi
+
+echo "Cleanup complete!"

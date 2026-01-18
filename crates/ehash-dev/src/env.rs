@@ -7,13 +7,13 @@ use tracing::{error, info};
 use crate::config::DevConfig;
 use crate::process::ProcessManager;
 use crate::services::{
-    bitcoind::{generate_blocks, BitcoindService},
+    Service,
+    bitcoind::{BitcoindService, generate_blocks},
     jdc::JdcService,
     jds::JdsService,
+    mujina::MujinaService,
     pool::PoolService,
-    template_provider::TemplateProviderService,
     translator::TranslatorService,
-    Service,
 };
 
 /// Default timeout for services to become ready.
@@ -36,6 +36,9 @@ impl DevEnvironment {
     pub async fn start(&mut self) -> anyhow::Result<()> {
         info!("Starting ehash development environment...");
 
+        // Allocate dynamic ports to avoid conflicts
+        self.config.allocate_ports()?;
+
         // Ensure data directory exists
         tokio::fs::create_dir_all(&self.config.data_dir).await?;
 
@@ -48,44 +51,39 @@ impl DevEnvironment {
 
         // Generate initial blocks (101 for maturity)
         info!("Generating initial blocks...");
-        generate_blocks(
-            &self.config.bitcoind,
-            &self.config.bitcoind_data_dir(),
-            101,
-        )
-        .await?;
+        generate_blocks(&self.config.bitcoind, &self.config.bitcoind_data_dir(), 101).await?;
 
-        // 2. Start template provider
-        let template_provider = TemplateProviderService::new(
-            self.config.template_provider.clone(),
-            self.config.bitcoind.clone(),
-            self.config.data_dir.clone(),
-        );
-        self.start_service(&template_provider).await?;
+        // IPC socket path for bitcoin-node (no separate sv2-tp needed)
+        // Pool and JDC connect directly to bitcoin-node via this socket
+        let ipc_socket_path = self
+            .config
+            .bitcoind_data_dir()
+            .join("regtest")
+            .join("node.sock");
 
-        // 3. Start pool
+        // 2. Start pool (connects to bitcoin-node via IPC)
         let pool = PoolService::new(
             self.config.pool.clone(),
             self.config.data_dir.clone(),
-            self.config.template_provider.port,
+            ipc_socket_path.clone(),
         );
         self.start_service(&pool).await?;
 
-        // 4. Start JDS
+        // 3. Start JDS
         let jds = JdsService::new(
             self.config.jds.clone(),
+            self.config.bitcoind.clone(),
             self.config.data_dir.clone(),
-            self.config.template_provider.port,
         );
         self.start_service(&jds).await?;
 
-        // 5. Start ehash-jdc
+        // 4. Start ehash-jdc (connects to bitcoin-node via IPC)
         let jdc = JdcService::new(
             self.config.jdc.clone(),
             self.config.data_dir.clone(),
             self.config.pool.port,
             self.config.jds.port,
-            self.config.template_provider.port,
+            ipc_socket_path.clone(),
         );
         self.start_service(&jdc).await?;
 
@@ -96,6 +94,10 @@ impl DevEnvironment {
             self.config.jdc.port, // Connect translator to JDC
         );
         self.start_service(&translator).await?;
+
+        // 7. Start mujina miner (CPU mining for testing)
+        let mujina = MujinaService::new(self.config.mujina.clone(), self.config.translator.port);
+        self.start_service(&mujina).await?;
 
         info!("All services started successfully!");
         self.print_status();
@@ -157,12 +159,25 @@ impl DevEnvironment {
         }
 
         println!("\n=== Ports ===\n");
-        println!("Bitcoin RPC:        127.0.0.1:{}", self.config.bitcoind.rpc_port);
-        println!("Template Provider:  127.0.0.1:{}", self.config.template_provider.port);
+        println!(
+            "Bitcoin RPC:        127.0.0.1:{}",
+            self.config.bitcoind.rpc_port
+        );
         println!("Pool:               127.0.0.1:{}", self.config.pool.port);
         println!("JDS:                127.0.0.1:{}", self.config.jds.port);
         println!("ehash-jdc:          127.0.0.1:{}", self.config.jdc.port);
-        println!("ehash-translator:   127.0.0.1:{} (SV1)", self.config.translator.port);
+        println!(
+            "ehash-translator:   127.0.0.1:{} (SV1)",
+            self.config.translator.port
+        );
+        println!("\n=== IPC Socket ===\n");
+        println!(
+            "Bitcoin Node IPC:   {}",
+            self.config
+                .bitcoind_data_dir()
+                .join("regtest/node.sock")
+                .display()
+        );
         println!();
     }
 

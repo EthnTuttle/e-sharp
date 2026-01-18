@@ -6,9 +6,9 @@
 //! 3. The end-to-end flow works when a miner connects via SV1
 
 use ehash_tests::{
+    TestEnv,
     assertions::{assert_contains, assert_log_contains},
     fixtures::test_env::TestEnvConfig,
-    TestEnv,
 };
 
 /// Known test hpub (secp256k1 generator point in bech32 format)
@@ -111,11 +111,7 @@ async fn test_jdc_require_ehash_mode() {
 
     // Check JDC logs for require_ehash mode
     let jdc_log = env.read_service_log("ehash-jdc");
-    assert_log_contains(
-        jdc_log.as_deref(),
-        "require_ehash=true",
-        "ehash-jdc",
-    );
+    assert_log_contains(jdc_log.as_deref(), "require_ehash=true", "ehash-jdc");
 
     // Should also log that channels without ehash will be rejected
     if let Some(log) = &jdc_log {
@@ -158,14 +154,22 @@ async fn test_ehash_extension_negotiation_setup() {
     let translator_log = env.read_service_log("ehash-translator");
     if let Some(log) = &translator_log {
         // The translator should have initialized the ehash provider
-        assert_contains(log, "EhashTlvProvider", "Translator should initialize EhashTlvProvider");
+        assert_contains(
+            log,
+            "EhashTlvProvider",
+            "Translator should initialize EhashTlvProvider",
+        );
     }
 
     // Check JDC logs
     let jdc_log = env.read_service_log("ehash-jdc");
     if let Some(log) = &jdc_log {
         // The JDC should have initialized the ehash handler
-        assert_contains(log, "EhashTlvHandler", "JDC should initialize EhashTlvHandler");
+        assert_contains(
+            log,
+            "EhashTlvHandler",
+            "JDC should initialize EhashTlvHandler",
+        );
     }
 
     env.shutdown().await;
@@ -199,19 +203,13 @@ async fn test_hpub_logging_completeness() {
 
     // Verify translator logging includes hpub
     let translator_log = env.read_service_log("ehash-translator");
-    assert!(
-        translator_log.is_some(),
-        "Translator log file should exist"
-    );
+    assert!(translator_log.is_some(), "Translator log file should exist");
 
     let translator_content = translator_log.unwrap();
-    
+
     // Check for key log messages in translator
-    let expected_translator_logs = [
-        "EhashTlvProvider initialized",
-        "default pubkey",
-    ];
-    
+    let expected_translator_logs = ["EhashTlvProvider initialized", "default pubkey"];
+
     for expected in expected_translator_logs {
         assert_contains(
             &translator_content,
@@ -225,13 +223,10 @@ async fn test_hpub_logging_completeness() {
     assert!(jdc_log.is_some(), "JDC log file should exist");
 
     let jdc_content = jdc_log.unwrap();
-    
+
     // Check for key log messages in JDC
-    let expected_jdc_logs = [
-        "EhashTlvHandler configured",
-        "require_ehash",
-    ];
-    
+    let expected_jdc_logs = ["EhashTlvHandler configured", "require_ehash"];
+
     for expected in expected_jdc_logs {
         assert_contains(
             &jdc_content,

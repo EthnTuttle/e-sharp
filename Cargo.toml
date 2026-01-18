@@ -9,6 +9,7 @@ members = [
     "crates/ehash-dev",
     "crates/ehash-tests",
     "crates/ehash-utils",
+    "crates/portalloc",
 ]
 exclude = [
     "forks/sv2-apps/pool-apps/jd-server",
@@ -30,6 +31,7 @@ ehash-cli = { path = "crates/ehash-cli" }
 ehash-dev = { path = "crates/ehash-dev" }
 ehash-tests = { path = "crates/ehash-tests" }
 ehash-utils = { path = "crates/ehash-utils" }
+portalloc = { path = "crates/portalloc" }
 
 # Stratum V2 dependencies (local path submodules)
 parsers_sv2 = { path = "forks/stratum/sv2/parsers-sv2" }

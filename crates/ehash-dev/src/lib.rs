@@ -31,7 +31,9 @@ pub mod env;
 pub mod polling;
 pub mod process;
 pub mod services;
+pub mod test_keys;
 
 pub use config::DevConfig;
 pub use env::DevEnvironment;
 pub use process::{ProcessHandle, ProcessManager};
+pub use test_keys::*;

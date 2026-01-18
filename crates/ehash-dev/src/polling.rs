@@ -66,9 +66,7 @@ pub async fn poll_tcp_port(
 
     poll_until(
         name,
-        || async {
-            tokio::net::TcpStream::connect(&addr).await.is_ok()
-        },
+        || async { tokio::net::TcpStream::connect(&addr).await.is_ok() },
         DEFAULT_POLL_INTERVAL,
         max_wait,
     )
@@ -76,11 +74,7 @@ pub async fn poll_tcp_port(
 }
 
 /// Polls an HTTP endpoint until it returns a success status.
-pub async fn poll_http(
-    name: &str,
-    url: &str,
-    max_wait: Duration,
-) -> anyhow::Result<()> {
+pub async fn poll_http(name: &str, url: &str, max_wait: Duration) -> anyhow::Result<()> {
     // For now, just check TCP connectivity to avoid reqwest dependency
     // In a full implementation, this would make an HTTP request
     let url_parts: Vec<&str> = url
@@ -155,8 +149,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_poll_until_eventual_success() {
-        use std::sync::atomic::{AtomicU32, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicU32, Ordering};
 
         let counter = Arc::new(AtomicU32::new(0));
         let counter_clone = counter.clone();
@@ -165,9 +159,7 @@ mod tests {
             "test",
             || {
                 let c = counter_clone.clone();
-                async move {
-                    c.fetch_add(1, Ordering::SeqCst) >= 3
-                }
+                async move { c.fetch_add(1, Ordering::SeqCst) >= 3 }
             },
             Duration::from_millis(10),
             Duration::from_secs(1),

@@ -6,8 +6,11 @@
 pub mod bitcoind;
 pub mod jdc;
 pub mod jds;
+pub mod mujina;
 pub mod pool;
-pub mod template_provider;
+// Note: template_provider module kept for reference but not used
+// Pool and JDC now connect directly to bitcoin-node via IPC socket
+// pub mod template_provider;
 pub mod translator;
 
 use std::path::PathBuf;

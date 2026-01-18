@@ -24,9 +24,9 @@
 //! }
 //! ```
 
+pub mod assertions;
 pub mod fixtures;
 pub mod logging;
-pub mod assertions;
 
 pub use fixtures::TestEnv;
-pub use logging::{TestLogger, LogCapture};
+pub use logging::{LogCapture, TestLogger};

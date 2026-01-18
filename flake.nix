@@ -21,34 +21,36 @@
         # Use Rust 1.85 from rust-toolchain.toml
         rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
 
-        # Download Bitcoin Core v30+ with multiprocess/IPC support
-        bitcoinCoreVersion = "30.0";
+        # Download Bitcoin Core with IPC/multiprocess support from Sjors' releases
+        # Required for sv2-tp which needs `bitcoin -m node -ipcbind=unix`
+        # See: https://github.com/Sjors/bitcoin/releases
+        bitcoinIpcVersion = "sv2-tp-0.1.19-ipc";
         bitcoinCoreWithIpc = let
           platformInfo = {
             "x86_64-linux" = {
               suffix = "x86_64-linux-gnu";
-              hash = "sha256-VffZ6ZuOLU4OGTsvAnVQHm2cHr0pytvqag2kioWH4+A=";
+              hash = "sha256-SUR9/Mdgns9djXLwIZFodtn7Nle1YrX72iVrX130tJM=";
             };
             "aarch64-linux" = {
               suffix = "aarch64-linux-gnu";
               hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
             };
             "x86_64-darwin" = {
-              suffix = "x86_64-apple-darwin";
+              suffix = "x86_64-apple-darwin-unsigned";
               hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
             };
             "aarch64-darwin" = {
-              suffix = "arm64-apple-darwin";
+              suffix = "arm64-apple-darwin-unsigned";
               hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
             };
           };
           info = platformInfo.${system} or (throw "Unsupported system: ${system}");
         in pkgs.stdenv.mkDerivation {
           pname = "bitcoin-core-ipc";
-          version = bitcoinCoreVersion;
+          version = bitcoinIpcVersion;
 
           src = pkgs.fetchurl {
-            url = "https://bitcoincore.org/bin/bitcoin-core-${bitcoinCoreVersion}/bitcoin-${bitcoinCoreVersion}-${info.suffix}.tar.gz";
+            url = "https://github.com/Sjors/bitcoin/releases/download/${bitcoinIpcVersion}/bitcoin-${bitcoinIpcVersion}-${info.suffix}.tar.gz";
             hash = info.hash;
           };
 
@@ -61,19 +63,58 @@
           installPhase = ''
             mkdir -p $out/bin
             tar -xzf $src
-            # bitcoin-node is in libexec for multiprocess support
-            cp bitcoin-${bitcoinCoreVersion}/bin/bitcoin-cli $out/bin/
-            if [ -f bitcoin-${bitcoinCoreVersion}/libexec/bitcoin-node ]; then
-              cp bitcoin-${bitcoinCoreVersion}/libexec/bitcoin-node $out/bin/
-            fi
-            # Also include regular binaries
-            cp bitcoin-${bitcoinCoreVersion}/bin/bitcoind $out/bin/ || true
+            # Copy all binaries from the IPC-enabled build
+            cp bitcoin-${bitcoinIpcVersion}/bin/* $out/bin/
           '';
 
           meta = with pkgs.lib; {
-            description = "Bitcoin Core with IPC/multiprocess support";
+            description = "Bitcoin Core with IPC/multiprocess support (from Sjors)";
             license = licenses.mit;
             platforms = platforms.unix;
+          };
+        };
+
+        # Mujina miner - open source Bitcoin mining software
+        # Supports CPU mining for testing and Bitaxe hardware via USB
+        # https://github.com/256foundation/mujina
+        # 
+        # Note: mujina doesn't have Cargo.lock in repo, so we provide one
+        mujinaMinerSrc = pkgs.fetchFromGitHub {
+          owner = "256foundation";
+          repo = "mujina";
+          rev = "9c6259ab048c990dd66906a951e142ba8db52f42";
+          hash = "sha256-qMI5sFYbC1ded4F9ktENIirloYFW00YpLqV6IGMxrK0=";
+        };
+
+        mujinaMiner = pkgs.rustPlatform.buildRustPackage rec {
+          pname = "mujina-miner";
+          version = "unstable-2026-01-12";
+
+          src = mujinaMinerSrc;
+
+          # Copy our generated Cargo.lock into the source since upstream doesn't ship one
+          postPatch = ''
+            cp ${./nix/mujina-Cargo.lock} Cargo.lock
+          '';
+
+          cargoLock = {
+            lockFile = ./nix/mujina-Cargo.lock;
+            # Allow building without checking the lock file against Cargo.toml
+            # since mujina doesn't ship one
+            allowBuiltinFetchGit = true;
+          };
+
+          nativeBuildInputs = with pkgs; [ pkg-config ];
+          buildInputs = with pkgs; [ udev openssl ];
+
+          # Only build the miner binary
+          cargoBuildFlags = [ "-p" "mujina-miner" ];
+
+          meta = with pkgs.lib; {
+            description = "Open-source Bitcoin mining software";
+            homepage = "https://github.com/256foundation/mujina";
+            license = licenses.gpl3Plus;
+            platforms = platforms.linux;
           };
         };
 
@@ -128,6 +169,11 @@
 
       in
       {
+        # Packages - can be built with `nix build .#<name>`
+        packages = {
+          mujina-miner = mujinaMiner;
+        };
+
         # Development shell - enter with `nix develop`
         devShells.default = pkgs.mkShell {
           buildInputs = with pkgs; [
@@ -155,9 +201,13 @@
             # Process management
             procps
             which
+            mprocs
 
             # Testing
             netcat-gnu
+
+            # Mining software (for testing)
+            mujinaMiner
           ];
 
           # Environment variables
@@ -185,8 +235,13 @@
 
             echo "Rust:     $(rustc --version)"
             echo "Bitcoin:  $(bitcoind --version 2>&1 | head -1)"
+            echo "mprocs:   $(mprocs --version)"
+            echo "mujina:   $(which mujina-minerd >/dev/null 2>&1 && echo 'available' || echo 'not found')"
             echo ""
-            echo "Ready! Run 'just dev-up' to start the dev environment."
+            echo "Commands:"
+            echo "  just dev       - Start dev environment with TUI (recommended)"
+            echo "  just dev-up    - Start dev environment (no TUI)"
+            echo "  just dev-fund  - Generate regtest blocks"
             echo ""
           '';
         };

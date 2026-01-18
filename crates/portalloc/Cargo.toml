@@ -1,0 +1,14 @@
+[package]
+name = "portalloc"
+version = "0.1.0"
+edition = "2021"
+description = "Cooperative port allocation between multiple processes"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+anyhow = "1.0"
+dirs = "5.0"
+fs2 = "0.4"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tracing = "0.1"

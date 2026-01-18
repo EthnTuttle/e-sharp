@@ -6,48 +6,61 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tracing::info;
 
-use super::{find_binary, write_config_file, Service};
-use crate::config::JdsConfig;
+use super::{Service, find_binary, write_config_file};
+use crate::config::{BitcoindConfig, JdsConfig};
 use crate::polling::poll_tcp_port;
 use crate::process::ProcessManager;
+use crate::test_keys::{
+    TEST_AUTHORITY_PUBLIC_KEY, TEST_AUTHORITY_SECRET_KEY, TEST_COINBASE_ADDRESS,
+};
 
 /// JDS service from sv2-apps.
 pub struct JdsService {
     config: JdsConfig,
+    bitcoind_config: BitcoindConfig,
     data_dir: PathBuf,
-    tp_port: u16,
 }
 
 impl JdsService {
     /// Creates a new JDS service.
-    pub fn new(config: JdsConfig, data_dir: PathBuf, tp_port: u16) -> Self {
+    pub fn new(config: JdsConfig, bitcoind_config: BitcoindConfig, data_dir: PathBuf) -> Self {
         Self {
             config,
+            bitcoind_config,
             data_dir,
-            tp_port,
         }
     }
 
     async fn write_jds_config(&self) -> anyhow::Result<PathBuf> {
         let config_content = format!(
             r#"# JDS configuration for ehash-dev
-listening_address = "0.0.0.0:{}"
-authority_public_key = "9bDuixKmZqAJnrmP746n8zU1wyAQRrus7th9dxnkPg6RzQvCnan"
-authority_secret_key = "8YVLDk97jmSWTNHzQBE3bEKU6BPfJz2xJfJxfZ3WJHCi"
+full_template_mode_required = true
+
+authority_public_key = "{pub_key}"
+authority_secret_key = "{sec_key}"
 cert_validity_sec = 3600
-min_supported_version = 2
-max_supported_version = 2
 
-[template_provider]
-address = "127.0.0.1:{}"
-public_key = "9bDuixKmZqAJnrmP746n8zU1wyAQRrus7th9dxnkPg6RzQvCnan"
+coinbase_reward_script = "addr({coinbase})"
 
-[[coinbase_outputs]]
-output_type = "P2PKH"
-data = "mxbT2AibKjJD5KyWwHMf7CzDPDkVCYkzGz"
+listen_jd_address = "0.0.0.0:{port}"
+
+# Bitcoin Core RPC for mempool access
+core_rpc_url = "http://127.0.0.1"
+core_rpc_port = {rpc_port}
+core_rpc_user = "{rpc_user}"
+core_rpc_pass = "{rpc_pass}"
+
+[mempool_update_interval]
+unit = "secs"
+value = 1
 "#,
-            self.config.port,
-            self.tp_port,
+            pub_key = TEST_AUTHORITY_PUBLIC_KEY,
+            sec_key = TEST_AUTHORITY_SECRET_KEY,
+            coinbase = TEST_COINBASE_ADDRESS,
+            port = self.config.port,
+            rpc_port = self.bitcoind_config.rpc_port,
+            rpc_user = self.bitcoind_config.rpc_user,
+            rpc_pass = self.bitcoind_config.rpc_password,
         );
 
         write_config_file(&self.data_dir, "jds", &config_content).await
@@ -66,13 +79,7 @@ impl Service for JdsService {
         let config_path_str = config_path.to_string_lossy().to_string();
 
         manager
-            .spawn(
-                self.name(),
-                &bin,
-                &["-c", &config_path_str],
-                &[],
-                None,
-            )
+            .spawn(self.name(), &bin, &["-c", &config_path_str], &[], None)
             .await?;
 
         info!("JDS started on port {}", self.config.port);

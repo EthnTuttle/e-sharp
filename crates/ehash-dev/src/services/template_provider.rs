@@ -6,19 +6,21 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tracing::info;
 
-use super::{find_binary, write_config_file, Service};
+use super::{Service, find_binary};
 use crate::config::{BitcoindConfig, TemplateProviderConfig};
 use crate::polling::poll_tcp_port;
 use crate::process::ProcessManager;
 
 /// Template Provider service using sv2-tp.
-/// 
+///
 /// Note: sv2-tp requires Bitcoin Core v30+ with IPC support (bitcoin-node binary).
 /// It connects to Bitcoin Core via Unix socket, not RPC.
 pub struct TemplateProviderService {
     config: TemplateProviderConfig,
+    #[allow(dead_code)]
     bitcoind_config: BitcoindConfig,
-    data_dir: PathBuf,
+    /// The Bitcoin Core data directory (where node.sock lives)
+    bitcoind_data_dir: PathBuf,
 }
 
 impl TemplateProviderService {
@@ -26,18 +28,13 @@ impl TemplateProviderService {
     pub fn new(
         config: TemplateProviderConfig,
         bitcoind_config: BitcoindConfig,
-        data_dir: PathBuf,
+        bitcoind_data_dir: PathBuf,
     ) -> Self {
         Self {
             config,
             bitcoind_config,
-            data_dir,
+            bitcoind_data_dir,
         }
-    }
-
-    /// Returns the Bitcoin Core data directory for IPC socket path.
-    fn bitcoind_datadir(&self) -> PathBuf {
-        self.data_dir.parent().unwrap_or(&self.data_dir).join("bitcoind")
     }
 }
 
@@ -49,13 +46,12 @@ impl Service for TemplateProviderService {
 
     async fn start(&self, manager: &mut ProcessManager) -> anyhow::Result<()> {
         let bin = find_binary("template-provider", &self.config.bin);
-        let bitcoind_datadir = self.bitcoind_datadir();
-        
+
         // sv2-tp uses command-line args, not a config file
-        // It connects to Bitcoin Core via IPC (Unix socket)
-        let datadir_arg = format!("-datadir={}", bitcoind_datadir.display());
+        // It connects to Bitcoin Core via IPC (Unix socket at <datadir>/regtest/node.sock)
+        let datadir_arg = format!("-datadir={}", self.bitcoind_data_dir.display());
         let port_arg = format!("-sv2port={}", self.config.port);
-        
+
         let args: &[&str] = &[
             "-regtest",
             &datadir_arg,
@@ -66,15 +62,7 @@ impl Service for TemplateProviderService {
             "-printtoconsole",
         ];
 
-        manager
-            .spawn(
-                self.name(),
-                &bin,
-                args,
-                &[],
-                None,
-            )
-            .await?;
+        manager.spawn(self.name(), &bin, args, &[], None).await?;
 
         info!("Template Provider started on port {}", self.config.port);
         Ok(())

@@ -11,10 +11,10 @@ use std::sync::{Arc, Mutex};
 use chrono::{DateTime, Local};
 use colored::Colorize;
 use tracing_subscriber::{
+    EnvFilter,
     fmt::{self, format::FmtSpan},
     layer::SubscriberExt,
     util::SubscriberInitExt,
-    EnvFilter,
 };
 
 /// Captured log entry with metadata.
@@ -71,9 +71,10 @@ impl TestLogger {
 
         // Initialize tracing subscriber if not already done
         let _ = tracing_subscriber::registry()
-            .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-                EnvFilter::new("debug,hyper=info,tokio=info")
-            }))
+            .with(
+                EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| EnvFilter::new("debug,hyper=info,tokio=info")),
+            )
             .with(
                 fmt::layer()
                     .with_target(true)

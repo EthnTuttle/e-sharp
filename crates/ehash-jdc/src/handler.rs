@@ -1,6 +1,6 @@
 //! Ehash TLV handler for processing incoming ehash pubkeys during channel setup.
 
-use ehash_core::{EhashPubkey, EXTENSION_TYPE_EHASH, TLV_FIELD_TYPE_EHASH_PUBKEY};
+use ehash_core::{EXTENSION_TYPE_EHASH, EhashPubkey, TLV_FIELD_TYPE_EHASH_PUBKEY};
 use jd_client_sv2::{TlvHandler, TlvHandlerResult};
 use stratum_apps::stratum_core::parsers_sv2::Tlv;
 use tracing::{debug, info, warn};
@@ -134,7 +134,11 @@ mod tests {
     ];
 
     fn create_ehash_tlv(pubkey: &[u8; 33]) -> Tlv {
-        Tlv::new(EXTENSION_TYPE_EHASH, TLV_FIELD_TYPE_EHASH_PUBKEY, pubkey.to_vec())
+        Tlv::new(
+            EXTENSION_TYPE_EHASH,
+            TLV_FIELD_TYPE_EHASH_PUBKEY,
+            pubkey.to_vec(),
+        )
     }
 
     #[test]
@@ -184,7 +188,10 @@ mod tests {
         let result = handler.handle_channel_tlvs(1, "user1", &[], &extensions);
 
         assert!(!result.allow_channel);
-        assert_eq!(result.error_message, Some("ehash-pubkey-required".to_string()));
+        assert_eq!(
+            result.error_message,
+            Some("ehash-pubkey-required".to_string())
+        );
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 use crate::error::EhashPubkeyError;
 use crate::pubkey::{
-    EhashPubkey, EHASH_PUBKEY_LENGTH, EXTENSION_TYPE_EHASH, TLV_FIELD_TYPE_EHASH_PUBKEY,
+    EHASH_PUBKEY_LENGTH, EXTENSION_TYPE_EHASH, EhashPubkey, TLV_FIELD_TYPE_EHASH_PUBKEY,
 };
 use parsers_sv2::{ParserError, Tlv, TlvError, TlvField};
 
@@ -90,8 +90,7 @@ pub fn ehash_pubkey_from_tlv(tlv: &Tlv) -> Result<EhashPubkey, EhashPubkeyError>
     }
 
     // Create EhashPubkey from raw bytes
-    EhashPubkey::from_bytes(&tlv.value)
-        .map_err(|e| EhashPubkeyError::InvalidPubkey(e.to_string()))
+    EhashPubkey::from_bytes(&tlv.value).map_err(|e| EhashPubkeyError::InvalidPubkey(e.to_string()))
 }
 
 #[cfg(test)]
@@ -137,7 +136,11 @@ mod tests {
 
     #[test]
     fn test_helper_function_invalid_extension_type() {
-        let tlv = Tlv::new(0x9999, TLV_FIELD_TYPE_EHASH_PUBKEY, VALID_PUBKEY_02.to_vec());
+        let tlv = Tlv::new(
+            0x9999,
+            TLV_FIELD_TYPE_EHASH_PUBKEY,
+            VALID_PUBKEY_02.to_vec(),
+        );
         let result = ehash_pubkey_from_tlv(&tlv);
         assert!(matches!(
             result,

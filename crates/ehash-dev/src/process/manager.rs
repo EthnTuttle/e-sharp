@@ -100,7 +100,9 @@ impl ProcessManager {
     /// Stops a specific process.
     pub async fn stop(&mut self, name: &str) -> anyhow::Result<()> {
         if let Some(handle) = self.processes.get_mut(name) {
-            handle.stop(DEFAULT_GRACE_PERIOD, DEFAULT_KILL_TIMEOUT).await?;
+            handle
+                .stop(DEFAULT_GRACE_PERIOD, DEFAULT_KILL_TIMEOUT)
+                .await?;
         }
         Ok(())
     }

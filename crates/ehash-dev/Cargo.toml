@@ -39,7 +39,7 @@ futures = "0.3"
 tokio-retry = "0.3"
 
 # For port management
-portpicker = "0.1"
+portalloc = { workspace = true }
 
 # For temporary directories
 tempfile = "3"

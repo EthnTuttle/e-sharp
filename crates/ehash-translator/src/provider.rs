@@ -1,8 +1,8 @@
 //! Ehash TLV provider for injecting ehash pubkey into channel setup.
 
 use ehash_core::{
-    parse_hpub_from_username, EhashPubkey, EhashPubkeyError, EXTENSION_TYPE_EHASH,
-    TLV_FIELD_TYPE_EHASH_PUBKEY,
+    EXTENSION_TYPE_EHASH, EhashPubkey, EhashPubkeyError, TLV_FIELD_TYPE_EHASH_PUBKEY,
+    parse_hpub_from_username,
 };
 use translator_sv2::TlvProvider;
 

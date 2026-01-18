@@ -6,51 +6,64 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tracing::info;
 
-use super::{find_binary, write_config_file, Service};
+use super::{Service, find_binary, write_config_file};
 use crate::config::PoolConfig;
 use crate::polling::poll_tcp_port;
 use crate::process::ProcessManager;
+use crate::test_keys::{
+    TEST_AUTHORITY_PUBLIC_KEY, TEST_AUTHORITY_SECRET_KEY, TEST_COINBASE_ADDRESS,
+};
 
 /// SV2 Pool service from sv2-apps.
 pub struct PoolService {
     config: PoolConfig,
     data_dir: PathBuf,
-    tp_port: u16,
+    /// Path to bitcoin-node IPC socket
+    ipc_socket_path: PathBuf,
 }
 
 impl PoolService {
     /// Creates a new pool service.
-    pub fn new(config: PoolConfig, data_dir: PathBuf, tp_port: u16) -> Self {
+    pub fn new(config: PoolConfig, data_dir: PathBuf, ipc_socket_path: PathBuf) -> Self {
         Self {
             config,
             data_dir,
-            tp_port,
+            ipc_socket_path,
         }
     }
 
     async fn write_pool_config(&self) -> anyhow::Result<PathBuf> {
-        // Generate a key pair for the pool
-        // In a real implementation, this would use proper key generation
         let config_content = format!(
             r#"# Pool configuration for ehash-dev
-listening_address = "0.0.0.0:{}"
-authority_public_key = "9bDuixKmZqAJnrmP746n8zU1wyAQRrus7th9dxnkPg6RzQvCnan"
-authority_secret_key = "8YVLDk97jmSWTNHzQBE3bEKU6BPfJz2xJfJxfZ3WJHCi"
+authority_public_key = "{pub_key}"
+authority_secret_key = "{sec_key}"
 cert_validity_sec = 3600
-min_supported_version = 2
-max_supported_version = 2
+listen_address = "0.0.0.0:{port}"
 
-[template_provider]
-address = "127.0.0.1:{}"
-# Template Provider public key for noise encryption
-public_key = "9bDuixKmZqAJnrmP746n8zU1wyAQRrus7th9dxnkPg6RzQvCnan"
+# Regtest coinbase reward address
+coinbase_reward_script = "addr({coinbase})"
 
-[[coinbase_outputs]]
-output_type = "P2PKH"
-data = "mxbT2AibKjJD5KyWwHMf7CzDPDkVCYkzGz"
+# Pool configuration
+server_id = 1
+pool_signature = "ehash-dev Pool"
+shares_per_minute = 6.0
+share_batch_size = 10
+
+# Protocol extensions (none required for dev)
+supported_extensions = []
+required_extensions = []
+
+# Connect directly to bitcoin-node via IPC (no sv2-tp needed)
+[template_provider_type.BitcoinCoreIpc]
+unix_socket_path = "{ipc_socket}"
+fee_threshold = 0
+min_interval = 5
 "#,
-            self.config.port,
-            self.tp_port,
+            pub_key = TEST_AUTHORITY_PUBLIC_KEY,
+            sec_key = TEST_AUTHORITY_SECRET_KEY,
+            port = self.config.port,
+            coinbase = TEST_COINBASE_ADDRESS,
+            ipc_socket = self.ipc_socket_path.display(),
         );
 
         write_config_file(&self.data_dir, "pool", &config_content).await
@@ -69,13 +82,7 @@ impl Service for PoolService {
         let config_path_str = config_path.to_string_lossy().to_string();
 
         manager
-            .spawn(
-                self.name(),
-                &bin,
-                &["-c", &config_path_str],
-                &[],
-                None,
-            )
+            .spawn(self.name(), &bin, &["-c", &config_path_str], &[], None)
             .await?;
 
         info!("Pool started on port {}", self.config.port);
