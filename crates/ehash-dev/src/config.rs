@@ -83,17 +83,17 @@ impl DevConfig {
     /// template_provider port is needed.
     pub fn allocate_ports(&mut self) -> anyhow::Result<()> {
         // Count how many ports we need
-        // bitcoind: rpc + p2p + p2p_localhost = 3 (bitcoin-node auto-binds p2p+1 for localhost)
+        // bitcoind: rpc + p2p + p2p_localhost + zmq_block + zmq_tx = 5
         // pool: 1
         // jds: 1
         // jdc: 1
         // translator: 1
-        // Total: 7 ports (+ 1 reserved)
+        // Total: 9 ports (+ 1 reserved)
 
-        let base_port = portalloc::port_alloc(8)?;
+        let base_port = portalloc::port_alloc(10)?;
         info!("Allocated port range starting at {}", base_port);
 
-        // Assign ports if they're set to 0 (dynamic) or if using defaults
+        // Bitcoind ports
         if self.bitcoind.rpc_port == 0 || self.bitcoind.rpc_port == default_bitcoind_rpc_port() {
             self.bitcoind.rpc_port = base_port;
         }
@@ -101,24 +101,36 @@ impl DevConfig {
             self.bitcoind.p2p_port = base_port + 1;
         }
         // base_port + 2 is reserved for bitcoin-node's automatic localhost P2P bind (p2p_port + 1)
+        if self.bitcoind.zmq_block_port == 0
+            || self.bitcoind.zmq_block_port == default_zmq_block_port()
+        {
+            self.bitcoind.zmq_block_port = base_port + 3;
+        }
+        if self.bitcoind.zmq_tx_port == 0 || self.bitcoind.zmq_tx_port == default_zmq_tx_port() {
+            self.bitcoind.zmq_tx_port = base_port + 4;
+        }
+
+        // Service ports
         if self.pool.port == 0 || self.pool.port == default_pool_port() {
-            self.pool.port = base_port + 3;
+            self.pool.port = base_port + 5;
         }
         if self.jds.port == 0 || self.jds.port == default_jds_port() {
-            self.jds.port = base_port + 4;
+            self.jds.port = base_port + 6;
         }
         if self.jdc.port == 0 || self.jdc.port == default_jdc_port() {
-            self.jdc.port = base_port + 5;
+            self.jdc.port = base_port + 7;
         }
         if self.translator.port == 0 || self.translator.port == default_translator_port() {
-            self.translator.port = base_port + 6;
+            self.translator.port = base_port + 8;
         }
-        // Port 7 reserved for future use
+        // Port 9 reserved for future use
 
         info!(
-            "Ports allocated: bitcoind_rpc={}, bitcoind_p2p={}, pool={}, jds={}, jdc={}, translator={}",
+            "Ports allocated: rpc={}, p2p={}, zmq_block={}, zmq_tx={}, pool={}, jds={}, jdc={}, translator={}",
             self.bitcoind.rpc_port,
             self.bitcoind.p2p_port,
+            self.bitcoind.zmq_block_port,
+            self.bitcoind.zmq_tx_port,
             self.pool.port,
             self.jds.port,
             self.jdc.port,
@@ -138,7 +150,7 @@ fn default_data_dir() -> PathBuf {
 /// Bitcoin Core configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BitcoindConfig {
-    /// Path to bitcoind binary
+    /// Path to bitcoin-node binary (multiprocess build with IPC support)
     #[serde(default = "default_bitcoind_bin")]
     pub bin: String,
 
@@ -149,6 +161,14 @@ pub struct BitcoindConfig {
     /// P2P port
     #[serde(default = "default_bitcoind_p2p_port")]
     pub p2p_port: u16,
+
+    /// ZMQ port for raw block notifications (for Lightning/future integrations)
+    #[serde(default = "default_zmq_block_port")]
+    pub zmq_block_port: u16,
+
+    /// ZMQ port for raw transaction notifications
+    #[serde(default = "default_zmq_tx_port")]
+    pub zmq_tx_port: u16,
 
     /// RPC user
     #[serde(default = "default_rpc_user")]
@@ -165,6 +185,8 @@ impl Default for BitcoindConfig {
             bin: default_bitcoind_bin(),
             rpc_port: default_bitcoind_rpc_port(),
             p2p_port: default_bitcoind_p2p_port(),
+            zmq_block_port: default_zmq_block_port(),
+            zmq_tx_port: default_zmq_tx_port(),
             rpc_user: default_rpc_user(),
             rpc_password: default_rpc_password(),
         }
@@ -172,7 +194,7 @@ impl Default for BitcoindConfig {
 }
 
 fn default_bitcoind_bin() -> String {
-    "bitcoind".to_string()
+    "bitcoin-node".to_string()
 }
 
 fn default_bitcoind_rpc_port() -> u16 {
@@ -183,12 +205,20 @@ fn default_bitcoind_p2p_port() -> u16 {
     18444
 }
 
+fn default_zmq_block_port() -> u16 {
+    28332
+}
+
+fn default_zmq_tx_port() -> u16 {
+    28333
+}
+
 fn default_rpc_user() -> String {
-    "ehashdev".to_string()
+    "bitcoin".to_string()
 }
 
 fn default_rpc_password() -> String {
-    "ehashdev".to_string()
+    "bitcoin".to_string()
 }
 
 /// Pool configuration.

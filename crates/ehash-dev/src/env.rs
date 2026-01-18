@@ -163,6 +163,18 @@ impl DevEnvironment {
             "Bitcoin RPC:        127.0.0.1:{}",
             self.config.bitcoind.rpc_port
         );
+        println!(
+            "Bitcoin P2P:        127.0.0.1:{}",
+            self.config.bitcoind.p2p_port
+        );
+        println!(
+            "Bitcoin ZMQ Block:  127.0.0.1:{}",
+            self.config.bitcoind.zmq_block_port
+        );
+        println!(
+            "Bitcoin ZMQ Tx:     127.0.0.1:{}",
+            self.config.bitcoind.zmq_tx_port
+        );
         println!("Pool:               127.0.0.1:{}", self.config.pool.port);
         println!("JDS:                127.0.0.1:{}", self.config.jds.port);
         println!("ehash-jdc:          127.0.0.1:{}", self.config.jdc.port);

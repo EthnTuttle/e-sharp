@@ -1,15 +1,59 @@
 //! Bitcoin Core (regtest) service.
+//!
+//! This service manages a bitcoin-node instance (multiprocess build with IPC support)
+//! for the ehash development environment. It uses a bitcoin.conf configuration file
+//! similar to devimint for easier management and feature parity.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use tracing::info;
+use sysinfo::{ProcessesToUpdate, System};
+use tracing::{info, warn};
 
 use super::{Service, find_binary};
 use crate::config::BitcoindConfig;
 use crate::polling::poll_tcp_port;
 use crate::process::ProcessManager;
+
+/// Bitcoin Core configuration template (feature parity with devimint's bitcoin.conf)
+const BITCOIN_CONF_TEMPLATE: &str = r#"# Bitcoin Core configuration for ehash-dev
+# Auto-generated - do not edit manually
+
+regtest=1
+server=1
+daemon=0
+txindex=1
+blockfilterindex=1
+peerblockfilters=1
+fallbackfee=0.0004
+
+# RPC configuration
+rpcuser={rpc_user}
+rpcpassword={rpc_password}
+rpcallowip=127.0.0.1
+rpcworkqueue=1024
+rpcthreads=64
+
+# ZMQ notifications (for Lightning/future integrations)
+zmqpubrawblock=tcp://127.0.0.1:{zmq_block_port}
+zmqpubrawtx=tcp://127.0.0.1:{zmq_tx_port}
+
+# Workaround for LND compatibility
+# https://github.com/lightningnetwork/lnd/issues/9053#issuecomment-2408658986
+deprecatedrpc=warnings
+
+[regtest]
+port={p2p_port}
+rpcport={rpc_port}
+rpcbind=127.0.0.1:{rpc_port}
+"#;
+
+/// Static regtest address for coinbase rewards.
+/// This is a valid P2WPKH address for regtest that we use since bitcoin-node
+/// doesn't include wallet RPCs. The private key is not needed since we're
+/// just using this for regtest block generation.
+const REGTEST_COINBASE_ADDRESS: &str = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
 
 /// Bitcoin Core service running in regtest mode.
 pub struct BitcoindService {
@@ -23,14 +67,86 @@ impl BitcoindService {
         Self { config, data_dir }
     }
 
-    /// Returns the RPC URL.
+    /// Returns the RPC URL with authentication.
     pub fn rpc_url(&self) -> String {
-        format!("http://127.0.0.1:{}", self.config.rpc_port)
+        format!(
+            "http://{}:{}@127.0.0.1:{}",
+            self.config.rpc_user, self.config.rpc_password, self.config.rpc_port
+        )
     }
 
     /// Returns the RPC auth string.
     pub fn rpc_auth(&self) -> String {
         format!("{}:{}", self.config.rpc_user, self.config.rpc_password)
+    }
+
+    /// Checks if a bitcoin-node/bitcoind process is running with this data directory.
+    ///
+    /// Uses the sysinfo crate for pure-Rust process detection.
+    fn is_bitcoin_process_running(&self) -> bool {
+        let mut sys = System::new();
+        sys.refresh_processes(ProcessesToUpdate::All, true);
+
+        let data_dir_str = self.data_dir.to_string_lossy();
+
+        for (_pid, process) in sys.processes() {
+            let name = process.name().to_string_lossy();
+            if name.contains("bitcoin-node") || name.contains("bitcoind") {
+                // Check if this process has our datadir in its command line
+                for arg in process.cmd() {
+                    if arg.to_string_lossy().contains(&*data_dir_str) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Cleans up stale lock file if no bitcoin process is actually running.
+    ///
+    /// This handles the case where bitcoin-node was killed (e.g., SIGKILL) without
+    /// cleaning up its lock file. Before removing the lock, we verify no bitcoin
+    /// process is actually running with our data directory.
+    async fn cleanup_stale_lock(&self) -> anyhow::Result<()> {
+        let lock_file = self.data_dir.join("regtest").join(".lock");
+
+        if !lock_file.exists() {
+            return Ok(());
+        }
+
+        if self.is_bitcoin_process_running() {
+            anyhow::bail!(
+                "bitcoin-node is already running with datadir {}. \
+                 Use 'just dev-kill' or './scripts/cleanup.sh --force' to stop it.",
+                self.data_dir.display()
+            );
+        }
+
+        warn!(
+            "Removing stale lock file: {} (no bitcoin process found)",
+            lock_file.display()
+        );
+        tokio::fs::remove_file(&lock_file).await?;
+
+        Ok(())
+    }
+
+    /// Writes the bitcoin.conf configuration file.
+    async fn write_bitcoin_conf(&self) -> anyhow::Result<PathBuf> {
+        let conf = BITCOIN_CONF_TEMPLATE
+            .replace("{rpc_user}", &self.config.rpc_user)
+            .replace("{rpc_password}", &self.config.rpc_password)
+            .replace("{rpc_port}", &self.config.rpc_port.to_string())
+            .replace("{p2p_port}", &self.config.p2p_port.to_string())
+            .replace("{zmq_block_port}", &self.config.zmq_block_port.to_string())
+            .replace("{zmq_tx_port}", &self.config.zmq_tx_port.to_string());
+
+        let conf_path = self.data_dir.join("bitcoin.conf");
+        tokio::fs::write(&conf_path, conf).await?;
+
+        info!("Wrote bitcoin.conf to {}", conf_path.display());
+        Ok(conf_path)
     }
 }
 
@@ -44,42 +160,36 @@ impl Service for BitcoindService {
         // Ensure data directory exists
         tokio::fs::create_dir_all(&self.data_dir).await?;
 
-        let data_dir_arg = format!("-datadir={}", self.data_dir.to_string_lossy());
-        let rpc_port_arg = format!("-rpcport={}", self.config.rpc_port);
-        let p2p_port_arg = format!("-port={}", self.config.p2p_port);
-        let rpc_user_arg = format!("-rpcuser={}", self.config.rpc_user);
-        let rpc_password_arg = format!("-rpcpassword={}", self.config.rpc_password);
+        // Clean up stale lock file if present (but only if no bitcoin process is running)
+        self.cleanup_stale_lock().await?;
 
-        // Use bitcoin-node for IPC support (required by sv2-tp)
-        // bitcoin-node is the multiprocess node daemon that exposes IPC
-        // Note: wallet RPCs are not available in bitcoin-node - use generatetoaddress
-        // with a static address for regtest block generation
+        // Write bitcoin.conf configuration file
+        self.write_bitcoin_conf().await?;
+
+        // Use bitcoin-node for IPC support (required for direct template provider connection)
+        // bitcoin-node is the multiprocess daemon that exposes IPC via Unix socket
         let bin = find_binary("bitcoin-node", &self.config.bin);
 
+        let data_dir_arg = format!("-datadir={}", self.data_dir.to_string_lossy());
+
+        // Minimal command-line args - most config is in bitcoin.conf
         let args: &[&str] = &[
-            "-regtest",
-            "-daemon=0",
-            "-server=1",
-            "-txindex=1",
-            "-fallbackfee=0.00001",
-            "-blockfilterindex=1",
-            "-peerblockfilters=1",
             &data_dir_arg,
-            &rpc_port_arg,
-            &p2p_port_arg,
-            &rpc_user_arg,
-            &rpc_password_arg,
-            "-rpcallowip=127.0.0.1",
-            "-rpcbind=127.0.0.1",
-            "-ipcbind=unix", // Enable IPC for sv2-tp
+            "-ipcbind=unix", // Enable IPC socket for SV2 template provider
         ];
 
         manager.spawn(self.name(), &bin, args, &[], None).await?;
 
         info!(
-            "Bitcoin Core (bitcoin-node) started on RPC port {} (data_dir: {})",
-            self.config.rpc_port,
+            "Bitcoin Core (bitcoin-node) started with datadir: {}",
             self.data_dir.display()
+        );
+        info!(
+            "  RPC: 127.0.0.1:{}, P2P: {}, ZMQ block: {}, ZMQ tx: {}",
+            self.config.rpc_port,
+            self.config.p2p_port,
+            self.config.zmq_block_port,
+            self.config.zmq_tx_port
         );
 
         Ok(())
@@ -94,15 +204,10 @@ impl Service for BitcoindService {
     }
 }
 
-/// Static regtest address for coinbase rewards.
-/// This is a valid P2WPKH address for regtest that we use since bitcoin-node
-/// doesn't include wallet RPCs. The private key is not needed since we're
-/// just using this for regtest block generation.
-/// Address derived from a well-known test private key.
-const REGTEST_COINBASE_ADDRESS: &str = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
-
 /// Generates initial blocks using bitcoin-cli.
-/// Uses a static regtest address since bitcoin-node (IPC) doesn't support wallet RPCs.
+///
+/// Uses a static regtest address since bitcoin-node (IPC build) doesn't support
+/// wallet RPCs. This is sufficient for development/testing purposes.
 pub async fn generate_blocks(
     bitcoind_config: &BitcoindConfig,
     data_dir: &PathBuf,
@@ -143,4 +248,35 @@ pub async fn generate_blocks(
         count, REGTEST_COINBASE_ADDRESS
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_rpc_url() {
+        let config = BitcoindConfig {
+            rpc_user: "testuser".to_string(),
+            rpc_password: "testpass".to_string(),
+            rpc_port: 18443,
+            ..Default::default()
+        };
+        let service = BitcoindService::new(config, PathBuf::from("/tmp/test"));
+        assert_eq!(
+            service.rpc_url(),
+            "http://testuser:testpass@127.0.0.1:18443"
+        );
+    }
+
+    #[test]
+    fn test_bitcoin_conf_template() {
+        // Ensure the template has all required placeholders
+        assert!(BITCOIN_CONF_TEMPLATE.contains("{rpc_user}"));
+        assert!(BITCOIN_CONF_TEMPLATE.contains("{rpc_password}"));
+        assert!(BITCOIN_CONF_TEMPLATE.contains("{rpc_port}"));
+        assert!(BITCOIN_CONF_TEMPLATE.contains("{p2p_port}"));
+        assert!(BITCOIN_CONF_TEMPLATE.contains("{zmq_block_port}"));
+        assert!(BITCOIN_CONF_TEMPLATE.contains("{zmq_tx_port}"));
+    }
 }

@@ -96,6 +96,13 @@ if [ $killed -eq 0 ]; then
     echo "No processes found to kill"
 fi
 
+# Remove stale bitcoind lock file if present
+# This handles the case where bitcoin-node was killed without cleanup
+if [ -f .ehash-dev/bitcoind/regtest/.lock ]; then
+    echo "Removing stale bitcoind lock file..."
+    rm -f .ehash-dev/bitcoind/regtest/.lock
+fi
+
 # Also kill any processes on ports in our typical range (10000-10050)
 echo "Checking for processes on allocated ports..."
 for port in $(seq 10000 10050); do
