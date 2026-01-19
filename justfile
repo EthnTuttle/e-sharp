@@ -28,12 +28,12 @@ build-all:
     cargo build --workspace --release
     
     echo ""
-    echo "Building pool-apps (pool_sv2)..."
+    echo "Building sv2-apps (pool)..."
     cargo build --release --manifest-path forks/sv2-apps/pool-apps/Cargo.toml
     cp -f forks/sv2-apps/pool-apps/target/release/pool_sv2 target/release/
     
     echo ""
-    echo "Building jd-server..."
+    echo "Building sv2-apps (jd-server)..."
     cargo build --release --manifest-path forks/sv2-apps/pool-apps/jd-server/Cargo.toml
     cp -f forks/sv2-apps/pool-apps/jd-server/target/release/jd_server target/release/
     
@@ -45,10 +45,25 @@ build-all:
 # Development Environment Commands
 # ============================================================================
 
+# Build all daemons needed for dev environment
+dev-build:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo "Building ehash daemons..."
+    cargo build --release -p ehash-dev -p ehash-jdc -p ehash-translator
+    
+    echo "Building sv2-apps (pool)..."
+    cargo build --release --manifest-path forks/sv2-apps/pool-apps/Cargo.toml
+    cp -f forks/sv2-apps/pool-apps/target/release/pool_sv2 target/release/
+    
+    echo "Building sv2-apps (jd-server)..."
+    cargo build --release --manifest-path forks/sv2-apps/pool-apps/jd-server/Cargo.toml
+    cp -f forks/sv2-apps/pool-apps/jd-server/target/release/jd_server target/release/
+    
+    echo "All daemons built."
+
 # Start dev environment with TUI (recommended)
-dev:
-    @echo "Building ehash-dev..."
-    @cargo build --release -p ehash-dev
+dev: dev-build
     @echo ""
     @echo "Starting ehash development environment..."
     @echo ""
@@ -64,8 +79,7 @@ dev:
     mprocs
 
 # Start dev environment without TUI (logs to files)
-dev-up:
-    @cargo build --release -p ehash-dev
+dev-up: dev-build
     ehash-dev up
 
 # Stop dev environment

@@ -91,12 +91,9 @@ impl DevConfig {
             if self.link_dir.is_symlink() {
                 std::fs::remove_file(&self.link_dir)?;
             } else if self.link_dir.is_dir() {
-                // If it's a real directory (from old runs), warn but don't delete
-                info!(
-                    "Note: {} is a real directory (not symlink). Consider removing it manually.",
-                    self.link_dir.display()
-                );
-                return Ok(());
+                // Remove stale directory from old runs so we can create fresh symlink
+                info!("Removing stale directory: {}", self.link_dir.display());
+                std::fs::remove_dir_all(&self.link_dir)?;
             }
         }
 
