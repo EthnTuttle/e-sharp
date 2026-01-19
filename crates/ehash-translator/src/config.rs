@@ -61,6 +61,12 @@ pub struct EhashTranslatorConfig {
     /// Whether to enable variable difficulty adjustment
     #[serde(default = "default_enable_vardiff")]
     pub enable_vardiff: bool,
+
+    /// Interval in seconds for sending keepalive jobs to downstream miners.
+    /// Prevents SV1 miners from timing out when the upstream doesn't send new jobs frequently.
+    /// Set to 0 to disable keepalive jobs.
+    #[serde(default = "default_job_keepalive_interval")]
+    pub job_keepalive_interval_secs: u16,
 }
 
 /// Upstream pool configuration.
@@ -99,6 +105,10 @@ fn default_shares_per_minute() -> f32 {
 
 fn default_enable_vardiff() -> bool {
     true
+}
+
+fn default_job_keepalive_interval() -> u16 {
+    30 // 30 seconds default
 }
 
 fn default_supported_extensions() -> Vec<u16> {

@@ -60,19 +60,11 @@ impl DevEnvironment {
         info!("Generating initial blocks...");
         generate_blocks(&self.config.bitcoind, &self.config.bitcoind_data_dir(), 101).await?;
 
-        // IPC socket path for bitcoin-node (no separate sv2-tp needed)
-        // Pool and JDC connect directly to bitcoin-node via this socket
-        let ipc_socket_path = self
-            .config
-            .bitcoind_data_dir()
-            .join("regtest")
-            .join("node.sock");
-
         // 2. Start pool (connects to bitcoin-node via IPC)
         let pool = PoolService::new(
             self.config.pool.clone(),
             self.config.data_dir.clone(),
-            ipc_socket_path.clone(),
+            self.config.bitcoind_data_dir(),
         );
         self.start_service(&pool).await?;
 
@@ -90,7 +82,7 @@ impl DevEnvironment {
             self.config.data_dir.clone(),
             self.config.pool.port,
             self.config.jds.port,
-            ipc_socket_path.clone(),
+            self.config.bitcoind_data_dir(),
         );
         self.start_service(&jdc).await?;
 

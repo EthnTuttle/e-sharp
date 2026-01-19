@@ -16,7 +16,7 @@ use jd_client_sv2::{
 use stratum_apps::{
     config_helpers::CoinbaseRewardScript,
     key_utils::{Secp256k1PublicKey, Secp256k1SecretKey},
-    tp_type::TemplateProviderType,
+    tp_type::{BitcoinNetwork, TemplateProviderType},
 };
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -77,14 +77,25 @@ fn convert_config(config: &EhashJdcFullConfig) -> anyhow::Result<JobDeclaratorCl
             }
         }
         TemplateProviderConfig::BitcoinCore {
-            socket_path,
+            network,
+            data_dir,
             fee_threshold,
             min_interval_ms,
-        } => TemplateProviderType::BitcoinCoreIpc {
-            unix_socket_path: PathBuf::from(socket_path),
-            fee_threshold: fee_threshold.map(|f| f as u64).unwrap_or(0),
-            min_interval: min_interval_ms.map(|m| m as u8).unwrap_or(10),
-        },
+        } => {
+            let bitcoin_network = match network.to_lowercase().as_str() {
+                "mainnet" => BitcoinNetwork::Mainnet,
+                "testnet4" => BitcoinNetwork::Testnet4,
+                "signet" => BitcoinNetwork::Signet,
+                "regtest" => BitcoinNetwork::Regtest,
+                _ => anyhow::bail!("Unsupported bitcoin network: {}", network),
+            };
+            TemplateProviderType::BitcoinCoreIpc {
+                network: bitcoin_network,
+                data_dir: data_dir.as_ref().map(PathBuf::from),
+                fee_threshold: fee_threshold.map(|f| f as u64).unwrap_or(0),
+                min_interval: min_interval_ms.map(|m| m as u8).unwrap_or(10),
+            }
+        }
     };
 
     // Parse coinbase reward script from first output using descriptor format

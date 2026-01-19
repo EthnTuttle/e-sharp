@@ -18,17 +18,17 @@ use crate::test_keys::{
 pub struct PoolService {
     config: PoolConfig,
     data_dir: PathBuf,
-    /// Path to bitcoin-node IPC socket
-    ipc_socket_path: PathBuf,
+    /// Bitcoin data directory (contains regtest/node.sock for IPC)
+    bitcoin_data_dir: PathBuf,
 }
 
 impl PoolService {
     /// Creates a new pool service.
-    pub fn new(config: PoolConfig, data_dir: PathBuf, ipc_socket_path: PathBuf) -> Self {
+    pub fn new(config: PoolConfig, data_dir: PathBuf, bitcoin_data_dir: PathBuf) -> Self {
         Self {
             config,
             data_dir,
-            ipc_socket_path,
+            bitcoin_data_dir,
         }
     }
 
@@ -55,7 +55,8 @@ required_extensions = []
 
 # Connect directly to bitcoin-node via IPC (no sv2-tp needed)
 [template_provider_type.BitcoinCoreIpc]
-unix_socket_path = "{ipc_socket}"
+network = "regtest"
+data_dir = "{bitcoin_data_dir}"
 fee_threshold = 0
 min_interval = 5
 "#,
@@ -63,7 +64,7 @@ min_interval = 5
             sec_key = TEST_AUTHORITY_SECRET_KEY,
             port = self.config.port,
             coinbase = TEST_COINBASE_ADDRESS,
-            ipc_socket = self.ipc_socket_path.display(),
+            bitcoin_data_dir = self.bitcoin_data_dir.display(),
         );
 
         write_config_file(&self.data_dir, "pool", &config_content).await

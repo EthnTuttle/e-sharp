@@ -106,8 +106,11 @@ pub enum TemplateProviderConfig {
     /// Bitcoin Core IPC
     #[serde(rename = "bitcoin_core")]
     BitcoinCore {
-        /// Unix socket path
-        socket_path: String,
+        /// Bitcoin network (mainnet, testnet4, signet, regtest)
+        network: String,
+        /// Custom Bitcoin data directory. Uses OS default if not set.
+        #[serde(default)]
+        data_dir: Option<String>,
         /// Fee threshold
         #[serde(default)]
         fee_threshold: Option<f64>,

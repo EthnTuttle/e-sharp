@@ -18,8 +18,8 @@ pub struct JdcService {
     data_dir: PathBuf,
     pool_port: u16,
     jds_port: u16,
-    /// Path to bitcoin-node IPC socket
-    ipc_socket_path: PathBuf,
+    /// Bitcoin data directory (contains regtest/node.sock for IPC)
+    bitcoin_data_dir: PathBuf,
 }
 
 impl JdcService {
@@ -29,14 +29,14 @@ impl JdcService {
         data_dir: PathBuf,
         pool_port: u16,
         jds_port: u16,
-        ipc_socket_path: PathBuf,
+        bitcoin_data_dir: PathBuf,
     ) -> Self {
         Self {
             config,
             data_dir,
             pool_port,
             jds_port,
-            ipc_socket_path,
+            bitcoin_data_dir,
         }
     }
 
@@ -60,7 +60,8 @@ authority_pubkey = "{pub_key}"
 # Connect directly to bitcoin-node via IPC (no sv2-tp needed)
 [template_provider]
 type = "bitcoin_core"
-socket_path = "{ipc_socket}"
+network = "regtest"
+data_dir = "{bitcoin_data_dir}"
 
 [[coinbase_outputs]]
 output_type = "P2WPKH"
@@ -71,7 +72,7 @@ data = "{coinbase}"
             pool_port = self.pool_port,
             jds_port = self.jds_port,
             pub_key = TEST_AUTHORITY_PUBLIC_KEY,
-            ipc_socket = self.ipc_socket_path.display(),
+            bitcoin_data_dir = self.bitcoin_data_dir.display(),
             coinbase = TEST_COINBASE_ADDRESS,
         );
 

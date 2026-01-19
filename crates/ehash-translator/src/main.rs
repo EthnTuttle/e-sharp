@@ -66,6 +66,7 @@ async fn main() -> anyhow::Result<()> {
         config.min_individual_miner_hashrate,
         config.shares_per_minute,
         config.enable_vardiff,
+        config.job_keepalive_interval_secs,
     );
 
     // Build the translator config
