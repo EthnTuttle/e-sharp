@@ -136,7 +136,7 @@ fn default_max_version() -> u16 {
 }
 
 fn default_supported_extensions() -> Vec<u16> {
-    vec![0x0003] // ehash extension
+    vec![0x0003] // ehash extension - signals ehash support to peers
 }
 
 fn default_cert_validity() -> u64 {
@@ -209,6 +209,6 @@ data = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"
     #[test]
     fn test_default_extensions() {
         let config: EhashJdcFullConfig = toml::from_str(TEST_CONFIG).unwrap();
-        assert!(config.supported_extensions.contains(&0x0003));
+        assert!(config.supported_extensions.contains(&0x0003)); // ehash extension
     }
 }

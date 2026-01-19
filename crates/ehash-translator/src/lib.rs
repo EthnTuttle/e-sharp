@@ -1,23 +1,23 @@
-//! ehash-translator: SV1 to SV2 translator with ehash extension support.
+//! ehash-translator: SV1 to SV2 translator with ehash pubkey support.
 //!
 //! This crate wraps the standard SV2 translator (translator_sv2) and adds
-//! support for the ehash extension (0x0003). It enables miners to associate
-//! their mining activity with a specific identity via bech32-encoded "hpub"
-//! pubkeys.
+//! support for ehash mining. Miners include their ehash pubkey in their
+//! username using the bech32 "hpub" format.
 //!
-//! # Features
+//! # How it works
 //!
-//! - Parses hpub from miner usernames (e.g., "hpub1q...worker1")
-//! - Falls back to configurable default pubkey
-//! - Injects ehash TLV into OpenExtendedMiningChannel messages
-//! - Full compatibility with standard SV2 pools that support ehash extension
+//! 1. Miner connects with username like `hpub1q...worker1`
+//! 2. Translator opens upstream channel with that username as `user_identity`
+//! 3. Upstream JDC/Pool parses the hpub from `user_identity`
+//!
+//! # Key Configuration
+//!
+//! - `aggregate_channels = false` - Each miner gets their own upstream channel
+//! - Miner's username flows through as `user_identity`
 //!
 //! # Example Configuration
 //!
 //! ```toml
-//! [ehash]
-//! default_hpub = "hpub1qy79be667ef9dcbbac55a..."
-//!
 //! [[upstreams]]
 //! address = "pool.example.com"
 //! port = 34255
@@ -25,14 +25,12 @@
 //!
 //! downstream_address = "0.0.0.0"
 //! downstream_port = 3333
-//! aggregate_channels = true
+//! aggregate_channels = false  # Required for ehash - each miner needs own channel
 //! ```
 
 pub mod config;
-pub mod provider;
 
-pub use config::{EhashConfig, EhashTranslatorConfig, UpstreamConfig};
-pub use provider::EhashTlvProvider;
+pub use config::{EhashTranslatorConfig, UpstreamConfig};
 
 // Re-export translator_sv2 for convenience
 pub use translator_sv2;

@@ -10,7 +10,7 @@ use super::{Service, find_binary, write_config_file};
 use crate::config::TranslatorConfig;
 use crate::polling::poll_tcp_port;
 use crate::process::ProcessManager;
-use crate::test_keys::{TEST_AUTHORITY_PUBLIC_KEY, TEST_EHASH_HPUB};
+use crate::test_keys::TEST_AUTHORITY_PUBLIC_KEY;
 
 /// ehash-translator service.
 pub struct TranslatorService {
@@ -30,23 +30,16 @@ impl TranslatorService {
     }
 
     async fn write_translator_config(&self) -> anyhow::Result<PathBuf> {
-        // Use a default hpub if none configured
-        let default_hpub = self
-            .config
-            .default_hpub
-            .clone()
-            .unwrap_or_else(|| TEST_EHASH_HPUB.to_string());
-
+        // Note: In the new user_identity-based approach, each miner's username
+        // (containing hpub) flows through as user_identity. aggregate_channels=false
+        // ensures each miner gets their own upstream channel.
         let config_content = format!(
             r#"# ehash-translator configuration for ehash-dev
 downstream_address = "0.0.0.0"
 downstream_port = {port}
 user_identity = ""
-aggregate_channels = true
+aggregate_channels = false
 enable_vardiff = false
-
-[ehash]
-default_hpub = "{hpub}"
 
 [[upstreams]]
 address = "127.0.0.1"
@@ -54,7 +47,6 @@ port = {upstream_port}
 authority_pubkey = "{pub_key}"
 "#,
             port = self.config.port,
-            hpub = default_hpub,
             upstream_port = self.upstream_port,
             pub_key = TEST_AUTHORITY_PUBLIC_KEY,
         );

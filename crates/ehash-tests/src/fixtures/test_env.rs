@@ -13,9 +13,9 @@ use crate::logging::{TestLogger, format_error};
 #[derive(Debug, Clone)]
 pub struct TestEnvConfig {
     /// Whether to require ehash from downstream miners.
+    /// Note: In the new user_identity approach, this controls whether the JDC
+    /// requires miners to use hpub usernames.
     pub require_ehash: bool,
-    /// Default hpub for translators.
-    pub default_hpub: Option<String>,
     /// Timeout for service startup.
     pub startup_timeout: Duration,
     /// Whether to keep logs on success (always kept on failure).
@@ -26,7 +26,6 @@ impl Default for TestEnvConfig {
     fn default() -> Self {
         Self {
             require_ehash: false,
-            default_hpub: None,
             startup_timeout: Duration::from_secs(60),
             keep_logs_on_success: false,
         }
@@ -72,10 +71,6 @@ impl TestEnv {
         let mut dev_config = DevConfig::default();
         dev_config.data_dir = temp_dir.path().to_path_buf();
         dev_config.jdc.require_ehash = config.require_ehash;
-
-        if let Some(ref hpub) = config.default_hpub {
-            dev_config.translator.default_hpub = Some(hpub.clone());
-        }
 
         logger.info(&format!("Data directory: {}", temp_dir.path().display()));
         logger.info(&format!("Require ehash: {}", config.require_ehash));

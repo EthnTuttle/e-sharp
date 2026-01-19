@@ -1,10 +1,9 @@
 //! ehash-translator binary entry point.
 
 use clap::Parser;
-use ehash_translator::{EhashTlvProvider, EhashTranslatorConfig};
+use ehash_translator::EhashTranslatorConfig;
 use std::path::PathBuf;
 use std::str::FromStr;
-use std::sync::Arc;
 use stratum_apps::key_utils::Secp256k1PublicKey;
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
 use translator_sv2::{
@@ -15,7 +14,7 @@ use translator_sv2::{
 /// Ehash-enabled SV1 to SV2 translator.
 #[derive(Parser, Debug)]
 #[command(name = "ehash-translator")]
-#[command(about = "SV1 to SV2 translator with ehash extension support")]
+#[command(about = "SV1 to SV2 translator with ehash pubkey support")]
 struct Args {
     /// Path to configuration file
     #[arg(short, long, default_value = "ehash-translator.toml")]
@@ -45,12 +44,11 @@ async fn main() -> anyhow::Result<()> {
         config.downstream_port
     );
 
-    // Create the ehash TLV provider
-    let ehash_provider = Arc::new(EhashTlvProvider::new(&config.ehash.default_hpub)?);
-    tracing::info!(
-        "Ehash provider initialized with default pubkey: {}",
-        config.ehash.default_hpub
-    );
+    if !config.aggregate_channels {
+        tracing::info!(
+            "Ehash mode: aggregate_channels=false, each miner gets own channel with hpub identity"
+        );
+    }
 
     // Convert upstreams to translator_sv2 format
     let upstreams: Vec<Upstream> = config
@@ -71,7 +69,8 @@ async fn main() -> anyhow::Result<()> {
     );
 
     // Build the translator config
-    let mut translator_config = TranslatorConfig::new(
+    // Note: No TLV provider needed - miner's username (with hpub) flows through as user_identity
+    let translator_config = TranslatorConfig::new(
         upstreams,
         config.downstream_address,
         config.downstream_port,
@@ -84,9 +83,6 @@ async fn main() -> anyhow::Result<()> {
         config.supported_extensions,
         config.required_extensions,
     );
-
-    // Set the ehash TLV provider
-    translator_config.set_tlv_provider(ehash_provider);
 
     tracing::info!("Starting ehash-translator...");
 

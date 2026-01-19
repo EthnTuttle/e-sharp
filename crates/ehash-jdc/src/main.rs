@@ -1,15 +1,14 @@
 //! ehash-jdc binary entry point.
 //!
-//! Ehash-enabled Job Declarator Client that extracts ehash pubkeys from
-//! downstream channel setup TLVs.
+//! Ehash-enabled Job Declarator Client. Miners include their ehash pubkey
+//! in the username (user_identity) using bech32 "hpub" format.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::str::FromStr;
-use std::sync::Arc;
 
 use clap::Parser;
-use ehash_jdc::{EhashJdcFullConfig, EhashPubkeyStore, EhashTlvHandler, TemplateProviderConfig};
+use ehash_jdc::{EhashJdcFullConfig, EhashPubkeyStore, TemplateProviderConfig};
 use jd_client_sv2::{
     JobDeclaratorClient,
     config::{JobDeclaratorClientConfig, PoolConfig, ProtocolConfig, Upstream},
@@ -30,7 +29,7 @@ const TEST_PUBLIC_KEY: &str = "9auqWEzQDVyd2oe1JVGFLMLHZtCo2FFqZwtKA5gd9xbuEu7PH
 /// Ehash-enabled Job Declarator Client.
 #[derive(Parser, Debug)]
 #[command(name = "ehash-jdc")]
-#[command(about = "Job Declarator Client with ehash extension support")]
+#[command(about = "Job Declarator Client with ehash pubkey support")]
 struct Args {
     /// Path to configuration file
     #[arg(short, long, default_value = "ehash-jdc.toml")]
@@ -171,38 +170,24 @@ async fn main() -> anyhow::Result<()> {
         config.listen_port
     );
 
-    // Create the ehash pubkey store
-    let pubkey_store = EhashPubkeyStore::new();
+    // Create the ehash pubkey store (for future use in Phase 3: Mint Integration)
+    let _pubkey_store = EhashPubkeyStore::new();
     tracing::info!("Ehash pubkey store initialized");
 
-    // Create the ehash TLV handler
-    let tlv_handler = Arc::new(EhashTlvHandler::new(
-        pubkey_store.clone(),
-        config.ehash.require_ehash_downstream,
-    ));
-
+    // Log ehash mode
     if config.ehash.require_ehash_downstream {
-        tracing::info!(
-            "Ehash required from downstream miners (channels without ehash will be rejected)"
-        );
+        tracing::info!("Ehash mode: require_ehash_downstream=true (miners must use hpub username)");
     } else {
-        tracing::info!(
-            "Ehash optional for downstream miners (channels without ehash will be allowed)"
-        );
+        tracing::info!("Ehash mode: require_ehash_downstream=false (hpub username optional)");
     }
-
-    tracing::info!(
-        "EhashTlvHandler configured: require_ehash={}",
-        config.ehash.require_ehash_downstream
-    );
 
     // Convert our config to JDC config
     let jdc_config = convert_config(&config)?;
     tracing::info!("JDC configuration converted successfully");
 
-    // Create and configure the JDC
-    let mut jdc = JobDeclaratorClient::new(jdc_config);
-    jdc.set_tlv_handler(tlv_handler);
+    // Create the JDC
+    // Note: No TLV handler needed - hpub is parsed from user_identity when processing shares
+    let jdc = JobDeclaratorClient::new(jdc_config);
 
     tracing::info!("Starting ehash-jdc...");
 

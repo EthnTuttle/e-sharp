@@ -410,10 +410,6 @@ pub struct TranslatorConfig {
     /// Listening port for SV1 miners
     #[serde(default = "default_translator_port")]
     pub port: u16,
-
-    /// Default hpub for miners without one in username
-    #[serde(default)]
-    pub default_hpub: Option<String>,
 }
 
 impl Default for TranslatorConfig {
@@ -421,7 +417,6 @@ impl Default for TranslatorConfig {
         Self {
             bin: default_translator_bin(),
             port: default_translator_port(),
-            default_hpub: None,
         }
     }
 }

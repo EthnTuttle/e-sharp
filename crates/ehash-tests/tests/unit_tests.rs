@@ -93,6 +93,5 @@ fn test_test_env_config_defaults() {
 
     let config = TestEnvConfig::default();
     assert!(!config.require_ehash);
-    assert!(config.default_hpub.is_none());
     assert!(!config.keep_logs_on_success);
 }

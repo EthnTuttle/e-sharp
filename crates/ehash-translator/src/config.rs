@@ -3,21 +3,13 @@
 use serde::Deserialize;
 use std::path::Path;
 
-/// Ehash-specific configuration.
-#[derive(Debug, Deserialize, Clone)]
-pub struct EhashConfig {
-    /// Default bech32-encoded hpub to use when miner doesn't provide one.
-    pub default_hpub: String,
-}
-
 /// Complete configuration for ehash-translator.
 ///
-/// This wraps the base translator config with ehash-specific settings.
+/// The key difference from standard translator config is that ehash mode
+/// requires `aggregate_channels = false` so each miner gets their own
+/// upstream channel with their username (containing hpub) as `user_identity`.
 #[derive(Debug, Deserialize, Clone)]
 pub struct EhashTranslatorConfig {
-    /// Ehash-specific configuration
-    pub ehash: EhashConfig,
-
     /// Upstream pool connections
     pub upstreams: Vec<UpstreamConfig>,
 
@@ -39,11 +31,14 @@ pub struct EhashTranslatorConfig {
     #[serde(default = "default_extranonce2_size")]
     pub downstream_extranonce2_size: u16,
 
-    /// User identity for upstream connection (empty string uses miner's identity)
+    /// User identity for upstream connection.
+    /// In ehash mode, this is typically empty - miner's username flows through instead.
     #[serde(default)]
     pub user_identity: String,
 
-    /// Whether to aggregate all downstream connections into a single upstream channel
+    /// Whether to aggregate all downstream connections into a single upstream channel.
+    /// MUST be false for ehash mode - each miner needs their own channel to preserve
+    /// their hpub identity.
     #[serde(default)]
     pub aggregate_channels: bool,
 
@@ -52,7 +47,7 @@ pub struct EhashTranslatorConfig {
     pub supported_extensions: Vec<u16>,
 
     /// Protocol extensions that the translator requires (pool must support these)
-    #[serde(default = "default_required_extensions")]
+    #[serde(default)]
     pub required_extensions: Vec<u16>,
 
     /// Minimum hashrate expected from individual miners (GH/s)
@@ -94,14 +89,6 @@ fn default_extranonce2_size() -> u16 {
     8
 }
 
-fn default_supported_extensions() -> Vec<u16> {
-    vec![0x0003] // ehash extension
-}
-
-fn default_required_extensions() -> Vec<u16> {
-    vec![0x0003] // require ehash support
-}
-
 fn default_min_hashrate() -> f32 {
     100.0 // 100 GH/s
 }
@@ -112,6 +99,10 @@ fn default_shares_per_minute() -> f32 {
 
 fn default_enable_vardiff() -> bool {
     true
+}
+
+fn default_supported_extensions() -> Vec<u16> {
+    vec![0x0003] // ehash extension - signals ehash support to upstream
 }
 
 impl EhashTranslatorConfig {
@@ -132,9 +123,6 @@ impl EhashTranslatorConfig {
     ///
     /// Returns an error if validation fails.
     pub fn validate(&self) -> anyhow::Result<()> {
-        // Validate default_hpub is a valid bech32 pubkey
-        ehash_core::EhashPubkey::from_bech32(&self.ehash.default_hpub)?;
-
         // Validate we have at least one upstream
         if self.upstreams.is_empty() {
             anyhow::bail!("At least one upstream must be configured");
@@ -149,6 +137,14 @@ impl EhashTranslatorConfig {
                 })?;
         }
 
+        // Warn if aggregate_channels is true (not compatible with ehash)
+        if self.aggregate_channels {
+            tracing::warn!(
+                "aggregate_channels=true is not recommended for ehash mode. \
+                 Each miner should have their own channel to preserve hpub identity."
+            );
+        }
+
         Ok(())
     }
 }
@@ -161,10 +157,7 @@ mod tests {
 downstream_address = "0.0.0.0"
 downstream_port = 3333
 user_identity = ""
-aggregate_channels = true
-
-[ehash]
-default_hpub = "hpub1qy79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+aggregate_channels = false
 
 [[upstreams]]
 address = "pool.example.com"
@@ -176,7 +169,7 @@ authority_pubkey = "9bDuixKmZqAJnrmP746n8zU1wyAQRrus7th9dxnkPg6RzQvCnan"
     fn test_parse_config() {
         let config: EhashTranslatorConfig = toml::from_str(TEST_CONFIG).unwrap();
         assert_eq!(config.downstream_port, 3333);
-        assert!(config.aggregate_channels);
+        assert!(!config.aggregate_channels);
         assert_eq!(config.upstreams.len(), 1);
         assert_eq!(config.upstreams[0].address, "pool.example.com");
     }
@@ -184,7 +177,26 @@ authority_pubkey = "9bDuixKmZqAJnrmP746n8zU1wyAQRrus7th9dxnkPg6RzQvCnan"
     #[test]
     fn test_default_extensions() {
         let config: EhashTranslatorConfig = toml::from_str(TEST_CONFIG).unwrap();
+        // ehash extension should be supported by default
         assert!(config.supported_extensions.contains(&0x0003));
-        assert!(config.required_extensions.contains(&0x0003));
+        // But not required (pool may not support it)
+        assert!(config.required_extensions.is_empty());
+    }
+
+    #[test]
+    fn test_validate_warns_on_aggregate() {
+        let config_str = r#"
+downstream_address = "0.0.0.0"
+downstream_port = 3333
+aggregate_channels = true
+
+[[upstreams]]
+address = "pool.example.com"
+port = 34255
+authority_pubkey = "9bDuixKmZqAJnrmP746n8zU1wyAQRrus7th9dxnkPg6RzQvCnan"
+"#;
+        let config: EhashTranslatorConfig = toml::from_str(config_str).unwrap();
+        // Validation should pass but warn (we can't easily test the warning in unit tests)
+        assert!(config.validate().is_ok());
     }
 }
