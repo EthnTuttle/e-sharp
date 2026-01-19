@@ -6,10 +6,11 @@ High-level project goals and status for the ehash mining protocol implementation
 
 ### Completed
 - [x] **ehash-core**: EhashPubkey type, bech32 "hpub" encoding, username parsing
-- [x] **ehash-translator**: TLV provider injecting pubkey into upstream channel setup
-- [x] **ehash-jdc**: TLV handler extracting pubkey from downstream channels  
+- [x] **ehash-translator**: Passes hpub via `user_identity` to upstream
+- [x] **ehash-jdc**: Parses hpub from `user_identity` on channel setup
 - [x] **ehash-dev**: Test environment orchestration (bitcoind, pool, JDC, translator)
 - [x] **ehash-tests**: Integration test framework with hpub flow tests
+- [x] **Phase 1**: Simplified fork maintenance (removed TLV hooks, using user_identity)
 
 ---
 
@@ -27,21 +28,23 @@ Phase 1 ─────┬──────> Phase 2 ──> Phase 3 ──> Ph
 
 ---
 
-## Phase 1: Simplify Fork Maintenance (Priority)
+## Phase 1: Simplify Fork Maintenance ✅ COMPLETE
 
 **Goal**: Remove custom TLV extension changes from sv2-apps fork. Leverage the existing SV2 `user_identity` field with hpub validation instead, reducing fork maintenance burden.
 
 **Rationale**: The ehash pubkey can be transmitted via the standard `user_identity` field using format `hpub1...workername`. This eliminates the need for TLV extension hooks in the fork.
 
 ### Tasks
-- [ ] Back out `TlvProvider` trait from sv2-apps translator fork
-- [ ] Back out `TlvHandler` trait from sv2-apps jd-client fork
-- [ ] Update ehash-translator to pass hpub in `user_identity` field (no TLV injection)
-- [ ] Update ehash-jdc to parse/validate hpub from `user_identity` instead of TLV
-- [ ] Ensure translator does NOT aggregate upstream channels in ehash mode (1:1 downstream:upstream mapping so each miner's pubkey is preserved)
-- [ ] Add strict validation for `hpub1<bech32>.workername` format
-- [ ] Update ehash-dev test configurations
-- [ ] Update ehash-tests to verify new user_identity-based flow
+- [x] Back out `TlvProvider` trait from sv2-apps translator fork
+- [x] Back out `TlvHandler` trait from sv2-apps jd-client fork
+- [x] Update ehash-translator to pass hpub in `user_identity` field (no TLV injection)
+- [x] Update ehash-jdc to parse/validate hpub from `user_identity` instead of TLV
+- [x] Ensure translator does NOT aggregate upstream channels in ehash mode (1:1 downstream:upstream mapping so each miner's pubkey is preserved)
+- [x] Add strict validation for `hpub1<bech32>.workername` format
+- [x] Update ehash-dev test configurations
+- [x] Update ehash-tests to verify new user_identity-based flow
+
+**Commit**: `6f3830a` - refactor: simplify ehash to use user_identity instead of TLV extensions
 
 ---
 
