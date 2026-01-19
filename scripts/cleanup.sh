@@ -4,7 +4,7 @@
 # Usage:
 #   ./scripts/cleanup.sh           # Graceful shutdown (SIGTERM, wait, then SIGKILL)
 #   ./scripts/cleanup.sh --force   # Immediate SIGKILL
-#   ./scripts/cleanup.sh --data    # Also remove .ehash-dev directory
+#   ./scripts/cleanup.sh --data    # Also remove .ehash-dev symlink and temp directories
 
 set -e
 
@@ -96,12 +96,8 @@ if [ $killed -eq 0 ]; then
     echo "No processes found to kill"
 fi
 
-# Remove stale bitcoind lock file if present
-# This handles the case where bitcoin-node was killed without cleanup
-if [ -f .ehash-dev/bitcoind/regtest/.lock ]; then
-    echo "Removing stale bitcoind lock file..."
-    rm -f .ehash-dev/bitcoind/regtest/.lock
-fi
+# Note: Lock file cleanup is no longer needed since each run uses a unique temp directory.
+# The .ehash-dev symlink just points to the temp directory of the last run.
 
 # Also kill any processes on ports in our typical range (10000-10050)
 echo "Checking for processes on allocated ports..."
@@ -121,8 +117,25 @@ done
 
 # Clean up data directory if requested
 if [ "$CLEAN_DATA" = true ]; then
-    echo "Removing .ehash-dev data directory..."
-    rm -rf .ehash-dev
+    # Remove the symlink
+    if [ -L .ehash-dev ]; then
+        # Follow symlink and clean up the temp directory it points to
+        real_path=$(readlink -f .ehash-dev 2>/dev/null || true)
+        echo "Removing .ehash-dev symlink..."
+        rm -f .ehash-dev
+        if [ -n "$real_path" ] && [ -d "$real_path" ]; then
+            echo "Removing temp directory: $real_path"
+            rm -rf "$real_path"
+        fi
+    elif [ -d .ehash-dev ]; then
+        # Handle legacy fixed directory case
+        echo "Removing .ehash-dev directory..."
+        rm -rf .ehash-dev
+    fi
+    
+    # Also clean up any orphaned temp directories from previous runs
+    echo "Cleaning up orphaned temp directories..."
+    rm -rf /tmp/ehash-dev-* 2>/dev/null || true
     echo "Done"
 fi
 

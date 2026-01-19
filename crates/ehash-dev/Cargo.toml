@@ -47,6 +47,5 @@ tempfile = "3"
 # For finding binaries in PATH
 which = "7"
 
-# For process detection (lock file handling)
-# Note: 0.33 is the last version supporting Rust 1.85 (our MSRV from sv2-apps)
-sysinfo = "0.33"
+# For generating random suffixes in temp directories
+rand = "0.9"

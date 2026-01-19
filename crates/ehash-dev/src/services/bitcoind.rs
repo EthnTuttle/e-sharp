@@ -3,13 +3,15 @@
 //! This service manages a bitcoin-node instance (multiprocess build with IPC support)
 //! for the ehash development environment. It uses a bitcoin.conf configuration file
 //! similar to devimint for easier management and feature parity.
+//!
+//! Lock file handling: Each ehash-dev run uses a unique temp directory (like Fedimint's
+//! devimint), so lock files are never a problem - there's no stale lock to clean up.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use sysinfo::{ProcessesToUpdate, System};
-use tracing::{info, warn};
+use tracing::info;
 
 use super::{Service, find_binary};
 use crate::config::BitcoindConfig;
@@ -80,58 +82,6 @@ impl BitcoindService {
         format!("{}:{}", self.config.rpc_user, self.config.rpc_password)
     }
 
-    /// Checks if a bitcoin-node/bitcoind process is running with this data directory.
-    ///
-    /// Uses the sysinfo crate for pure-Rust process detection.
-    fn is_bitcoin_process_running(&self) -> bool {
-        let mut sys = System::new();
-        sys.refresh_processes(ProcessesToUpdate::All, true);
-
-        let data_dir_str = self.data_dir.to_string_lossy();
-
-        for (_pid, process) in sys.processes() {
-            let name = process.name().to_string_lossy();
-            if name.contains("bitcoin-node") || name.contains("bitcoind") {
-                // Check if this process has our datadir in its command line
-                for arg in process.cmd() {
-                    if arg.to_string_lossy().contains(&*data_dir_str) {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
-    }
-
-    /// Cleans up stale lock file if no bitcoin process is actually running.
-    ///
-    /// This handles the case where bitcoin-node was killed (e.g., SIGKILL) without
-    /// cleaning up its lock file. Before removing the lock, we verify no bitcoin
-    /// process is actually running with our data directory.
-    async fn cleanup_stale_lock(&self) -> anyhow::Result<()> {
-        let lock_file = self.data_dir.join("regtest").join(".lock");
-
-        if !lock_file.exists() {
-            return Ok(());
-        }
-
-        if self.is_bitcoin_process_running() {
-            anyhow::bail!(
-                "bitcoin-node is already running with datadir {}. \
-                 Use 'just dev-kill' or './scripts/cleanup.sh --force' to stop it.",
-                self.data_dir.display()
-            );
-        }
-
-        warn!(
-            "Removing stale lock file: {} (no bitcoin process found)",
-            lock_file.display()
-        );
-        tokio::fs::remove_file(&lock_file).await?;
-
-        Ok(())
-    }
-
     /// Writes the bitcoin.conf configuration file.
     async fn write_bitcoin_conf(&self) -> anyhow::Result<PathBuf> {
         let conf = BITCOIN_CONF_TEMPLATE
@@ -158,10 +108,8 @@ impl Service for BitcoindService {
 
     async fn start(&self, manager: &mut ProcessManager) -> anyhow::Result<()> {
         // Ensure data directory exists
+        // Note: Using unique temp directories per run, so no lock file cleanup needed
         tokio::fs::create_dir_all(&self.data_dir).await?;
-
-        // Clean up stale lock file if present (but only if no bitcoin process is running)
-        self.cleanup_stale_lock().await?;
 
         // Write bitcoin.conf configuration file
         self.write_bitcoin_conf().await?;

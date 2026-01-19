@@ -35,12 +35,19 @@ impl DevEnvironment {
     /// Starts all services in the correct order.
     pub async fn start(&mut self) -> anyhow::Result<()> {
         info!("Starting ehash development environment...");
+        info!("Data directory: {}", self.config.data_dir.display());
 
         // Allocate dynamic ports to avoid conflicts
         self.config.allocate_ports()?;
 
         // Ensure data directory exists
         tokio::fs::create_dir_all(&self.config.data_dir).await?;
+
+        // Create symlink for easy log access (.ehash-dev -> /tmp/ehash-dev-xxx)
+        if let Err(e) = self.config.create_symlink() {
+            // Non-fatal - symlink is a convenience feature
+            tracing::warn!("Could not create symlink: {}", e);
+        }
 
         // 1. Start bitcoind
         let bitcoind = BitcoindService::new(
@@ -146,16 +153,24 @@ impl DevEnvironment {
     pub fn print_status(&mut self) {
         println!("\n=== ehash-dev Status ===\n");
 
+        println!("Data directory:     {}", self.config.data_dir.display());
+        println!(
+            "Symlink:            {} -> data dir",
+            self.config.link_dir.display()
+        );
+        println!(
+            "Logs:               {}/logs/",
+            self.config.link_dir.display()
+        );
+        println!();
+
         for name in self.manager.names().to_vec() {
             let running = self.manager.is_running(&name);
             let status = if running { "RUNNING" } else { "STOPPED" };
-            let log_file = self
-                .manager
-                .log_file(&name)
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "N/A".to_string());
+            // Show relative path via symlink for convenience
+            let log_path = format!("{}/logs/{}.log", self.config.link_dir.display(), name);
 
-            println!("{:20} {:10} {}", name, status, log_file);
+            println!("{:20} {:10} {}", name, status, log_path);
         }
 
         println!("\n=== Ports ===\n");

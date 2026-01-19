@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
@@ -9,8 +10,13 @@ use tracing::info;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DevConfig {
     /// Base directory for all data (logs, state, etc.)
+    /// Defaults to a unique temp directory per run to avoid lock file issues.
     #[serde(default = "default_data_dir")]
     pub data_dir: PathBuf,
+
+    /// Path to symlink for easy log access (defaults to .ehash-dev in cwd)
+    #[serde(default = "default_link_dir")]
+    pub link_dir: PathBuf,
 
     /// Bitcoin Core configuration
     #[serde(default)]
@@ -45,6 +51,7 @@ impl Default for DevConfig {
     fn default() -> Self {
         Self {
             data_dir: default_data_dir(),
+            link_dir: default_link_dir(),
             bitcoind: BitcoindConfig::default(),
             pool: PoolConfig::default(),
             jds: JdsConfig::default(),
@@ -72,6 +79,41 @@ impl DevConfig {
     /// Returns the bitcoind data directory.
     pub fn bitcoind_data_dir(&self) -> PathBuf {
         self.data_dir.join("bitcoind")
+    }
+
+    /// Creates a symlink from link_dir to data_dir for easy access.
+    ///
+    /// This allows `tail -f .ehash-dev/logs/bitcoind.log` to work regardless
+    /// of which temp directory is being used for the current run.
+    pub fn create_symlink(&self) -> anyhow::Result<()> {
+        // Remove existing symlink or directory
+        if self.link_dir.exists() || self.link_dir.is_symlink() {
+            if self.link_dir.is_symlink() {
+                std::fs::remove_file(&self.link_dir)?;
+            } else if self.link_dir.is_dir() {
+                // If it's a real directory (from old runs), warn but don't delete
+                info!(
+                    "Note: {} is a real directory (not symlink). Consider removing it manually.",
+                    self.link_dir.display()
+                );
+                return Ok(());
+            }
+        }
+
+        // Create symlink: link_dir -> data_dir
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&self.data_dir, &self.link_dir)?;
+
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(&self.data_dir, &self.link_dir)?;
+
+        info!(
+            "Created symlink: {} -> {}",
+            self.link_dir.display(),
+            self.data_dir.display()
+        );
+
+        Ok(())
     }
 
     /// Allocates dynamic ports for all services that have port=0 configured.
@@ -141,10 +183,26 @@ impl DevConfig {
     }
 }
 
+/// Generates a unique temp directory path for each run.
+///
+/// This approach (inspired by Fedimint's devimint) avoids lock file issues
+/// since each run gets a fresh directory. Format: /tmp/ehash-dev-{pid}-{random}
 fn default_data_dir() -> PathBuf {
     std::env::var("EHASH_DEV_DATA_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(".ehash-dev"))
+        .unwrap_or_else(|_| {
+            let pid = std::process::id();
+            let suffix: String = rand::rng()
+                .sample_iter(&rand::distr::Alphanumeric)
+                .take(6)
+                .map(char::from)
+                .collect();
+            std::env::temp_dir().join(format!("ehash-dev-{}-{}", pid, suffix))
+        })
+}
+
+fn default_link_dir() -> PathBuf {
+    PathBuf::from(".ehash-dev")
 }
 
 /// Bitcoin Core configuration.
@@ -436,5 +494,20 @@ mod tests {
     fn test_parse_empty_toml() {
         let config: DevConfig = toml::from_str("").unwrap();
         assert_eq!(config.bitcoind.rpc_port, 18443);
+    }
+
+    #[test]
+    fn test_default_data_dir_is_temp() {
+        let config = DevConfig::default();
+        // Should be in temp directory with pid and random suffix
+        let data_dir_str = config.data_dir.to_string_lossy();
+        assert!(data_dir_str.contains("ehash-dev-"));
+        assert!(config.data_dir.starts_with(std::env::temp_dir()));
+    }
+
+    #[test]
+    fn test_default_link_dir() {
+        let config = DevConfig::default();
+        assert_eq!(config.link_dir, PathBuf::from(".ehash-dev"));
     }
 }
