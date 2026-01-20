@@ -2,12 +2,8 @@
 resolver = "2"
 members = [
     "crates/ehash-core",
-    "crates/ehash-pool",
-    "crates/ehash-jdc",
-    "crates/ehash-translator",
     "crates/ehash-cli",
     "crates/ehash-dev",
-    "crates/ehash-tests",
     "crates/ehash-utils",
     "crates/portalloc",
 ]
@@ -24,12 +20,8 @@ repository = "https://github.com/PioneerHash/e-sharp"
 [workspace.dependencies]
 # Internal crates
 ehash-core = { path = "crates/ehash-core" }
-ehash-pool = { path = "crates/ehash-pool" }
-ehash-jdc = { path = "crates/ehash-jdc" }
-ehash-translator = { path = "crates/ehash-translator" }
 ehash-cli = { path = "crates/ehash-cli" }
 ehash-dev = { path = "crates/ehash-dev" }
-ehash-tests = { path = "crates/ehash-tests" }
 ehash-utils = { path = "crates/ehash-utils" }
 portalloc = { path = "crates/portalloc" }
 
