@@ -6,21 +6,17 @@ The implementation involves forking three upstream repositories (`stratum-mining
 
 ## Forked Repositories
 
-Maintain three forks under `PioneerHash` (name TBD) for modifications. Each fork includes:
+Maintain three forks under `PioneerHash` for modifications. Each fork includes:
 - Remotes for upstream syncing.
 - Branching: `main` mirrors upstream; `ehash-dev` for ehash changes; feature branches for specific work.
 - Minimal, isolated changes (e.g., via Cargo features) to facilitate future upstream PRs.
 - Weekly sync via GitHub Actions or other automation
 
-### 1. PioneerHash/stratum (from stratum-mining/stratum)
-- **Focus**: Extend low-level SV2 crates for ecash-related messages 
-- **Extensions**: New crate `ehash-extensions` depending on CDK's `cashu` for handlers.
-
-### 2. PioneerHash/sv2-apps(from stratum-mining/sv2-apps)
-- **Focus**: Modify apps like `pool` and `jdc` to integrate ecash minting allowing downstream sv2 ehash mining channels. Modify `tproxy` and `jdc` to have upstream ehash mining channels.
+### 1. PioneerHash/sv2-apps(from stratum-mining/sv2-apps)
+- **Focus**: Modify apps like `jdc` and `pool` to integrate ecash minting allowing downstream sv2 ehash mining channels. Modify `tproxy` and `jdc` to have upstream ehash mining channels. 
 - **Extensions**: New app crate `ehash-mint` wrapping `pool` and `jdc` with CDK's `cdk-axum` for ecash API.
 
-### 3. PioneerHash/cdk (from cashubtc/cdk)
+### 2. PioneerHash/cdk (from cashubtc/cdk)
 - **Focus**: Add mining-specific ecash features 
 - **Extensions**: New backend crate `cdk-sv2` for Stratum compatibility.
 
@@ -37,9 +33,6 @@ e#/
 │   └── ISSUE_TEMPLATE/     # Templates for bugs/features
 ├── crates/
 │   ├── ehash-core/         # Core logic: Integrates stratum + cdk for ehash 
-│   ├── ehash-pool/         # Ecash-enabled mining pool app
-|   ├── ehash-jdc/          # Ecash mint or proxy as a Sv2 JDC
-│   ├── ehash-translator/   # Sv1 to Sv2 translator that uses ehash mining 
 │   ├── ehash-cli/          # CLI for managing ehash setups (extends cdk-cli)
 │   ├── ehash-dev/          # Devimint-like crate: Spins up local env for dev/testing
 │   ├── ehash-tests/        # Shared integration tests (uses ehash-dev for env setup)
