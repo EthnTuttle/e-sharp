@@ -6,11 +6,13 @@ High-level project goals and status for the ehash mining protocol implementation
 
 ### Completed
 - [x] **ehash-core**: EhashPubkey type, bech32 "hpub" encoding, username parsing
-- [x] **ehash-translator**: Passes hpub via `user_identity` to upstream
-- [x] **ehash-jdc**: Parses hpub from `user_identity` on channel setup
-- [x] **ehash-dev**: Test environment orchestration (bitcoind, pool, JDC, translator)
-- [x] **ehash-tests**: Integration test framework with hpub flow tests
-- [x] **Phase 1**: Simplified fork maintenance (removed TLV hooks, using user_identity)
+- [x] **sv2-apps fork patches**: JDC and Translator modified to forward hpub via `user_identity`
+- [x] **ehash-dev**: Test environment orchestration (bitcoind, pool, JDS, JDC, translator, mujina)
+- [x] **Phase 1**: Simplified fork maintenance (using user_identity instead of TLV extensions)
+- [x] **ehash-mint crate**: Basic structure with EhashShareReport message type
+
+### In Progress
+- [ ] **Phase 2**: Mint Integration - CDK integration, Sv2 Noise/framing
 
 ---
 
@@ -23,90 +25,114 @@ Phase 1 ─────┬──────> Phase 2 ──> Phase 3 ──> Ph
                     (worktree)                (merge)
 ```
 
-- **Main track** (Phases 1→2→3→4→6): JDC/Translator flow, Mint, Keyset Lifecycle, NUT-28
+- **Main track** (Phases 1→2→3→4→6): Fork setup, Mint, E2E Flow, Keyset Lifecycle, NUT-28
 - **Parallel track** (Phase 5): Pool support in separate worktree, merges after Phase 4
 
 ---
 
 ## Phase 1: Simplify Fork Maintenance ✅ COMPLETE
 
-**Goal**: Remove custom TLV extension changes from sv2-apps fork. Leverage the existing SV2 `user_identity` field with hpub validation instead, reducing fork maintenance burden.
+**Goal**: Minimize changes to sv2-apps fork. Use existing SV2 `user_identity` field with hpub validation instead of custom TLV extensions.
 
-**Rationale**: The ehash pubkey can be transmitted via the standard `user_identity` field using format `hpub1...workername`. This eliminates the need for TLV extension hooks in the fork.
+**Rationale**: The ehash pubkey can be transmitted via the standard `user_identity` field using format `hpub1...workername`. This eliminates the need for TLV extension hooks.
+
+### sv2-apps Fork Patches
+
+The following minimal patches were applied to the sv2-apps fork:
+
+**Translator (`translator-sv2`):**
+- Forwards miner's `user_identity` (containing hpub) to upstream JDC
+- Does NOT aggregate upstream channels (1:1 downstream:upstream mapping preserves each miner's pubkey)
+
+**JDC (`jd-client`):**
+- Parses hpub from `user_identity` on channel setup
+- Stores channel_id → EhashPubkey mapping
+- Sends `EhashShareReport` to configured ehash-mint endpoint on valid shares
 
 ### Tasks
-- [x] Back out `TlvProvider` trait from sv2-apps translator fork
-- [x] Back out `TlvHandler` trait from sv2-apps jd-client fork
-- [x] Update ehash-translator to pass hpub in `user_identity` field (no TLV injection)
-- [x] Update ehash-jdc to parse/validate hpub from `user_identity` instead of TLV
-- [x] Ensure translator does NOT aggregate upstream channels in ehash mode (1:1 downstream:upstream mapping so each miner's pubkey is preserved)
-- [x] Add strict validation for `hpub1<bech32>.workername` format
-- [x] Update ehash-dev test configurations
-- [x] Update ehash-tests to verify new user_identity-based flow
+- [x] Configure translator to pass through `user_identity` field
+- [x] Configure translator for 1:1 channel mapping (no aggregation)
+- [x] JDC parses/validates hpub from `user_identity`
+- [x] JDC stores channel_id -> pubkey mapping
+- [x] Update ehash-dev to use patched sv2-apps binaries
 
 **Commit**: `6f3830a` - refactor: simplify ehash to use user_identity instead of TLV extensions
 
 ---
 
-## Phase 2: JDC <> Translator E2E Functional Flow
+## Phase 2: Mint Integration & Share Protocol ⏳ IN PROGRESS
 
-**Goal**: Complete functional ehash pubkey flow from SV1 miner through ehash-translator to ehash-jdc with validated e2e tests.
-
-### Tasks
-- [ ] E2E test: SV1 miner connects with `hpub1...worker1` username
-- [ ] Verify ehash-translator forwards hpub in upstream channel's `user_identity`
-- [ ] Verify ehash-jdc parses and stores channel_id -> EhashPubkey mapping
-- [ ] Test non-aggregated upstream channels (each downstream miner gets own upstream channel)
-- [ ] Add ehash-dev scenario for multi-miner with distinct hpubs
-- [ ] Logging/metrics for pubkey association on channel setup
-
----
-
-## Phase 3: Mint Integration & Share Validation Protocol
-
-**Goal**: Add ehash mint thread alongside JDC/Pool. Define and implement the internal protocol for minting ehash on validated shares.
+**Goal**: Complete the ehash-mint daemon with CDK integration and Sv2 protocol support.
 
 ### Architecture
 ```
-[Share Validation] ---(Sv2 wire protocol)---> [ehash-mint]
-                                                   |
-                                              (NUT-28 HTTP API)
-                                                   |
-                                              [Miner Wallet]
+[SV1 Miner] ──> [Translator] ──> [JDC] ──> [Pool]
+                                   │
+                          (EhashShareReport)
+                                   │
+                                   v
+                            [ehash-mint]
+                                   │
+                          (Cashu HTTP API)
+                                   │
+                            [Miner Wallet]
 ```
 
-### Internal Protocol (Sv2-style async channel)
-Messages sent from share validation to mint after each valid share:
-- `share_hash`: Hash of the validated share
-- `pubkey`: Miner's ehash pubkey (from channel mapping)
-- `ehash_amount`: Calculated ehash reward for this share
-- `share_difficulty`: Difficulty of the submitted share
-- `network_difficulty`: Current network difficulty
+### EhashShareReport Message
+
+Sent from JDC to ehash-mint over Sv2 wire protocol:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `pubkey` | CompressedPubKey (33 bytes) | Miner's ehash pubkey |
+| `share_hash` | U256 (32 bytes) | Unique share identifier |
+| `share_difficulty` | u64 | Share difficulty (scaled by 1e9) |
+| `network_difficulty` | u64 | Network difficulty (scaled by 1e9) |
+| `block_found` | bool | Whether this share found a block |
+| `timestamp` | u64 | Unix timestamp |
+| `channel_id` | u32 | Channel ID for this share |
+
+### Amount Calculation
+
+```
+amount = (share_difficulty / network_difficulty) * base_reward * multiplier
+```
+
+Where `multiplier` is `block_bonus_multiplier` if block_found is true, otherwise 1.
+Minimum amount is always 1 ehash per valid share.
 
 ### Tasks
-- [ ] Create `ehash-mint` crate (wraps CDK with `cdk-axum`)
-- [ ] Define Sv2-style message types for share -> mint communication
-- [ ] Implement async channel between JDC share validation and mint thread
-- [ ] Mint creates PAID quote locked to miner's pubkey on valid share
-- [ ] Store quote with share_hash for auditability
-- [ ] Add mint thread to ehash-dev orchestration
-- [ ] E2E test: share submitted -> quote created -> verifiable by pubkey
+- [x] Create `ehash-mint` crate structure
+- [x] Define `EhashShareReport` message type using binary_sv2
+- [x] Add `CompressedPubKey` type to stratum fork (33-byte compressed secp256k1)
+- [x] Implement amount calculation with block bonus multiplier
+- [x] Create `QuoteManager` for tracking quotes (in-memory stub)
+- [ ] Integrate CDK for actual ecash minting
+- [ ] Create PAID quotes with payment type "ehash" on valid shares
+- [ ] Implement Sv2 Noise protocol handshake (pre-shared public keys)
+- [ ] Implement Sv2 framing (currently raw TCP)
+- [ ] Add ehash-mint to ehash-dev orchestration
+- [ ] Serve standard Cashu HTTP API via cdk-axum
 
-### Reward Calculation (TBD)
+---
 
-The ehash reward for a share should reflect how "lucky" the share was relative to network difficulty. Key considerations:
+## Phase 3: JDC <> Mint E2E Flow
 
-- **Inputs**: `share_difficulty`, `network_difficulty`  
-- **Output**: `ehash_amount` (sats or unit-less ehash tokens)
-- **Behavior**: Shares closer to network difficulty receive more ehash
-- **Edge case**: Share that finds a block (share_diff >= network_diff)
+**Goal**: Complete functional flow from SV1 miner through the full stack with validated e2e tests.
 
-Potential approaches to explore:
-- Linear: `ehash = base_amount * (share_diff / network_diff)`
-- Logarithmic: Higher rewards for near-block shares
-- Tiered: Fixed rewards at difficulty thresholds
+### Test Scenarios
+- [ ] SV1 miner connects with `hpub1...worker1` username
+- [ ] Translator forwards hpub in upstream channel's `user_identity`
+- [ ] JDC parses pubkey and stores channel mapping
+- [ ] JDC sends `EhashShareReport` to mint on valid share
+- [ ] Mint creates PAID quote for miner's pubkey
+- [ ] Multi-miner scenario with distinct hpubs
 
-Formula will be finalized during implementation with consideration for economic incentives and fairness.
+### Tasks
+- [ ] E2E test: share submitted → quote created → verifiable by pubkey
+- [ ] Add ehash-dev scenario for multi-miner testing
+- [ ] Logging/metrics for pubkey association and quote creation
+- [ ] Test block bonus multiplier on block-finding shares
 
 ---
 
@@ -155,7 +181,7 @@ sats_per_ehash = (total_payout_sats - operator_fee) / total_ehash_minted
 
 ### Protocol Messages (Pool/JDC → Mint)
 
-Extend internal protocol with:
+Extend protocol with:
 - `PayoutReceived { amount_sats, source: "block" | "lightning", keyset_id }`
 - `DifficultyAdjusted { old_difficulty, new_difficulty, block_height }`
 
@@ -184,9 +210,9 @@ Extend internal protocol with:
 **Development**: This phase runs in parallel with Phases 2-4 in a separate git worktree. See [Parallel Development](#parallel-development-with-git-worktrees) section.
 
 ### Tasks
-- [ ] `ehash-pool` crate: Parse hpub from `user_identity` in channel setup
+- [ ] Patch sv2-apps pool to parse hpub from `user_identity` in channel setup
 - [ ] Store channel_id -> pubkey mapping in pool
-- [ ] Pool <> Mint integration (same internal protocol as JDC)
+- [ ] Pool sends `EhashShareReport` to mint on valid shares
 - [ ] Block detection and `PayoutReceived` signaling to mint
 - [ ] E2E test: miner -> pool -> mint quote creation -> keyset rotation on block
 
@@ -273,7 +299,6 @@ git rebase origin/main
 - **JDC Upstream Support**: JDC acting as ehash client to upstream pool
 - **Multi-mint**: Support for miners choosing their preferred mint
 - **Lightning Settlement**: Option for miners to settle ehash to Lightning directly
-- **Block Bonus**: Special reward multiplier for shares that find blocks
 - **Metrics/Dashboard**: Pool operator visibility into ehash minting and keyset states
 - **Keyset Analytics**: Historical data on ehash/sat ratios across keysets
 
@@ -283,12 +308,11 @@ git rebase origin/main
 
 Each phase includes ehash-dev e2e tests. The `ehash-dev` crate orchestrates:
 - regtest bitcoind
-- Template Provider
-- JDS (Job Declarator Server)
-- ehash-pool or upstream pool
-- ehash-jdc
-- ehash-translator
-- ehash-mint (with LN node for JDC mode)
+- JDS (Job Declarator Server) from sv2-apps
+- Pool from sv2-apps
+- JDC from sv2-apps (patched for ehash)
+- Translator from sv2-apps (patched for ehash)
+- ehash-mint
 - Mock/real SV1 miners (mujina)
 
 New features require corresponding test scenarios before being considered complete.
