@@ -7,12 +7,12 @@ High-level project goals and status for the ehash mining protocol implementation
 ### Completed
 - [x] **ehash-core**: EhashPubkey type, bech32 "hpub" encoding, username parsing
 - [x] **sv2-apps fork patches**: JDC and Translator modified to forward hpub via `user_identity`
-- [x] **ehash-dev**: Test environment orchestration (bitcoind, pool, JDS, JDC, translator, mujina)
+- [x] **ehash-dev**: Test environment orchestration (bitcoind, pool, JDS, JDC, translator, mujina, ehash-mint)
 - [x] **Phase 1**: Simplified fork maintenance (using user_identity instead of TLV extensions)
-- [x] **ehash-mint crate**: Basic structure with EhashShareReport message type
+- [x] **ehash-mint crate**: Full implementation with CDK, Sv2 Noise, and HTTP API
 
 ### In Progress
-- [ ] **Phase 2**: Mint Integration - CDK integration, Sv2 Noise/framing
+- [ ] **Phase 3**: JDC → Mint E2E Flow - Connect JDC to send share reports to mint
 
 ---
 
@@ -60,7 +60,7 @@ The following minimal patches were applied to the sv2-apps fork:
 
 ---
 
-## Phase 2: Mint Integration & Share Protocol ⏳ IN PROGRESS
+## Phase 2: Mint Integration & Share Protocol ✅ COMPLETE
 
 **Goal**: Complete the ehash-mint daemon with CDK integration and Sv2 protocol support.
 
@@ -107,18 +107,26 @@ Minimum amount is always 1 ehash per valid share.
 - [x] Add `CompressedPubKey` type to stratum fork (33-byte compressed secp256k1)
 - [x] Implement amount calculation with block bonus multiplier
 - [x] Create `QuoteManager` for tracking quotes (in-memory stub)
-- [ ] Integrate CDK for actual ecash minting
-- [ ] Create PAID quotes with payment type "ehash" on valid shares
-- [ ] Implement Sv2 Noise protocol handshake (pre-shared public keys)
-- [ ] Implement Sv2 framing (currently raw TCP)
-- [ ] Add ehash-mint to ehash-dev orchestration
-- [ ] Serve standard Cashu HTTP API via cdk-axum
+- [x] Integrate CDK for actual ecash minting (commit 944d0c1)
+- [x] Create PAID quotes with payment type "ehash" on valid shares
+- [x] Implement Sv2 Noise protocol handshake (commit 07fe949)
+- [x] Implement Sv2 framing with StandardNoiseDecoder (commit 07fe949)
+- [x] Add ehash-mint to ehash-dev orchestration (commit 0015cc2)
+- [x] Serve standard Cashu HTTP API via cdk-axum
 
 ---
 
-## Phase 3: JDC <> Mint E2E Flow
+## Phase 3: JDC <> Mint E2E Flow ⏳ IN PROGRESS
 
 **Goal**: Complete functional flow from SV1 miner through the full stack with validated e2e tests.
+
+### Remaining Work
+
+The ehash-mint is ready to receive `EhashShareReport` messages over Sv2 Noise. The remaining work is in the sv2-apps fork to make JDC send these messages:
+
+1. **Add ehash-mint config to JDC**: `[ehash_mint]` section with address and port
+2. **Create Sv2 client in JDC**: Connect to ehash-mint using Noise protocol (as initiator)
+3. **Send EhashShareReport on valid shares**: Wire up JDC's share acceptance logic
 
 ### Test Scenarios
 - [ ] SV1 miner connects with `hpub1...worker1` username
@@ -129,6 +137,9 @@ Minimum amount is always 1 ehash per valid share.
 - [ ] Multi-miner scenario with distinct hpubs
 
 ### Tasks
+- [ ] Add `ehash_mint_address` config to JDC (sv2-apps fork)
+- [ ] Implement Sv2 Noise client in JDC to connect to mint
+- [ ] Send EhashShareReport messages on valid shares
 - [ ] E2E test: share submitted → quote created → verifiable by pubkey
 - [ ] Add ehash-dev scenario for multi-miner testing
 - [ ] Logging/metrics for pubkey association and quote creation
