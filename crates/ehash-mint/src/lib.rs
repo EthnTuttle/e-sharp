@@ -1,0 +1,204 @@
+//! Ehash Mint - Issues ecash tokens for mining shares.
+//!
+//! This crate provides a daemon that:
+//! 1. Listens for Sv2 connections from JDC using Noise protocol
+//! 2. Receives EhashShareReport messages containing mining share data
+//! 3. Creates pre-paid ecash quotes for each valid share
+//! 4. (Future) Serves Cashu HTTP API for token redemption
+//!
+//! # Architecture
+//!
+//! ```text
+//! ┌─────────────────────────────────────────────────────────────┐
+//! │                       ehash-mint                            │
+//! │                                                             │
+//! │  ┌─────────────┐    ┌──────────────┐    ┌───────────────┐  │
+//! │  │ Sv2Listener │───>│ QuoteManager │───>│ CDK Mint      │  │
+//! │  │ (Noise TCP) │    │ (amount calc)│    │ (future)      │  │
+//! │  └─────────────┘    └──────────────┘    └───────────────┘  │
+//! │        ^                                       │            │
+//! │        │                                       v            │
+//! │        │                              ┌───────────────┐     │
+//! │  JDC connections                      │ HTTP API      │     │
+//! │  (EhashShareReport)                   │ (future)      │     │
+//! │                                       └───────────────┘     │
+//! └─────────────────────────────────────────────────────────────┘
+//! ```
+//!
+//! # Token Amount Formula
+//!
+//! ```text
+//! amount = (share_difficulty / network_difficulty) * base_reward * multiplier
+//! ```
+//!
+//! Where `multiplier` is `block_bonus_multiplier` if a block was found, otherwise 1.
+//! Minimum amount is always 1 ehash per valid share.
+//!
+//! # Example Configuration
+//!
+//! ```toml
+//! [sv2]
+//! listen_host = "0.0.0.0"
+//! listen_port = 34266
+//! authority_public_key = "..."
+//! authority_secret_key = "..."
+//!
+//! [mint]
+//! listen_host = "127.0.0.1"
+//! listen_port = 8092
+//! base_reward = 1000000
+//! block_bonus_multiplier = 100
+//! quote_expiry_secs = 86400
+//!
+//! [database]
+//! type = "sqlite"
+//! path = "./ehash-mint.db"
+//! ```
+
+pub mod cli;
+pub mod config;
+pub mod error;
+pub mod mint;
+pub mod sv2;
+
+pub use cli::CliArgs;
+pub use config::Settings;
+pub use error::{Error, Result};
+pub use mint::{calculate_ehash_amount, QuoteManager, QuoteRecord};
+pub use sv2::{EhashShareReport, Sv2Listener};
+
+use std::sync::Arc;
+use tracing::{error, info, warn};
+
+/// The main ehash-mint daemon.
+pub struct EhashMintDaemon {
+    /// Configuration settings
+    settings: Settings,
+    /// Quote manager for processing shares
+    quote_manager: Arc<QuoteManager>,
+    /// Sv2 listener
+    sv2_listener: Arc<Sv2Listener>,
+}
+
+impl EhashMintDaemon {
+    /// Create a new daemon with the given settings.
+    pub fn new(settings: Settings) -> Self {
+        let quote_manager = Arc::new(QuoteManager::new(settings.mint.clone()));
+        let sv2_listener = Arc::new(Sv2Listener::new(settings.sv2.clone()));
+
+        Self {
+            settings,
+            quote_manager,
+            sv2_listener,
+        }
+    }
+
+    /// Run the daemon.
+    ///
+    /// This starts the Sv2 listener and share processing loop.
+    /// Returns when shutdown is signaled or a fatal error occurs.
+    pub async fn run(self) -> Result<()> {
+        info!("Starting ehash-mint daemon");
+        info!("Sv2 listener: {}:{}", self.settings.sv2.listen_host, self.settings.sv2.listen_port);
+        info!("Mint API: {}:{}", self.settings.mint.listen_host, self.settings.mint.listen_port);
+        info!("Base reward: {} ehash", self.settings.mint.base_reward);
+        info!("Block bonus: {}x", self.settings.mint.block_bonus_multiplier);
+
+        // Create channel for share reports
+        let (share_tx, share_rx) = async_channel::bounded(1000);
+
+        // Start the Sv2 listener
+        let listener = self.sv2_listener.clone();
+        let listener_handle = tokio::spawn(async move {
+            if let Err(e) = listener.run(share_tx).await {
+                error!("Sv2 listener error: {}", e);
+            }
+        });
+
+        // Start the share processing loop
+        let quote_manager = self.quote_manager.clone();
+        let processor_handle = tokio::spawn(async move {
+            Self::process_shares(share_rx, quote_manager).await;
+        });
+
+        // Start periodic cleanup task
+        let cleanup_manager = self.quote_manager.clone();
+        let cleanup_handle = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(300));
+            loop {
+                interval.tick().await;
+                cleanup_manager.cleanup_expired().await;
+                let stats = cleanup_manager.get_stats().await;
+                info!("Quote manager stats: {}", stats);
+            }
+        });
+
+        // Wait for shutdown signal
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {
+                info!("Received shutdown signal");
+            }
+            _ = listener_handle => {
+                warn!("Sv2 listener stopped unexpectedly");
+            }
+            _ = processor_handle => {
+                warn!("Share processor stopped unexpectedly");
+            }
+        }
+
+        // Shutdown
+        self.sv2_listener.shutdown();
+        cleanup_handle.abort();
+
+        info!("ehash-mint daemon stopped");
+        Ok(())
+    }
+
+    /// Process incoming share reports.
+    async fn process_shares(
+        share_rx: async_channel::Receiver<sv2::listener::ShareReportEvent>,
+        quote_manager: Arc<QuoteManager>,
+    ) {
+        info!("Share processor started");
+
+        while let Ok(event) = share_rx.recv().await {
+            match quote_manager.process_share(&event.report).await {
+                Ok(record) => {
+                    info!(
+                        connection_id = event.connection_id,
+                        quote_id = %record.quote_id,
+                        amount = record.amount,
+                        block_found = record.block_found,
+                        "Created quote for share"
+                    );
+                }
+                Err(Error::DuplicateShare(hash)) => {
+                    warn!(
+                        connection_id = event.connection_id,
+                        share_hash = %hash,
+                        "Duplicate share rejected"
+                    );
+                }
+                Err(e) => {
+                    error!(
+                        connection_id = event.connection_id,
+                        error = %e,
+                        "Failed to process share"
+                    );
+                }
+            }
+        }
+
+        info!("Share processor stopped");
+    }
+
+    /// Get the quote manager for external access.
+    pub fn quote_manager(&self) -> &Arc<QuoteManager> {
+        &self.quote_manager
+    }
+
+    /// Get the Sv2 listener for external access.
+    pub fn sv2_listener(&self) -> &Arc<Sv2Listener> {
+        &self.sv2_listener
+    }
+}

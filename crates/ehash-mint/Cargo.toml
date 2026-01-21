@@ -1,0 +1,56 @@
+[package]
+name = "ehash-mint"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+description = "Ehash mint daemon - issues ecash tokens for mining shares"
+
+[[bin]]
+name = "ehash-mint"
+path = "src/main.rs"
+
+[lib]
+name = "ehash_mint"
+path = "src/lib.rs"
+
+[dependencies]
+# Internal crates
+ehash-core = { workspace = true }
+
+# Stratum V2 dependencies
+stratum-apps = { workspace = true }
+binary_sv2 = { workspace = true }
+
+# CDK (from forks/cdk)
+# cdk = { path = "../../forks/cdk/crates/cdk", features = ["mint"] }
+# cdk-common = { path = "../../forks/cdk/crates/cdk-common" }
+# cdk-axum = { path = "../../forks/cdk/crates/cdk-axum" }
+# cdk-sqlite = { path = "../../forks/cdk/crates/cdk-sqlite", optional = true }
+
+# Async runtime
+tokio = { workspace = true }
+async-channel = "1.5"
+
+# Configuration
+clap = { version = "4", features = ["derive"] }
+config = { version = "0.14", features = ["toml"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+# Logging
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+# Web server (future CDK integration)
+# axum = "0.7"
+# tower = "0.4"
+# tower-http = { version = "0.5", features = ["compression-full", "trace"] }
+
+# Utilities
+hex = "0.4"
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+
+[features]
+default = []
+# sqlite = ["cdk-sqlite"]

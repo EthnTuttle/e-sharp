@@ -4,6 +4,7 @@ members = [
     "crates/ehash-core",
     "crates/ehash-cli",
     "crates/ehash-dev",
+    "crates/ehash-mint",
     "crates/ehash-utils",
     "crates/portalloc",
 ]
@@ -22,12 +23,14 @@ repository = "https://github.com/PioneerHash/e-sharp"
 ehash-core = { path = "crates/ehash-core" }
 ehash-cli = { path = "crates/ehash-cli" }
 ehash-dev = { path = "crates/ehash-dev" }
+ehash-mint = { path = "crates/ehash-mint" }
 ehash-utils = { path = "crates/ehash-utils" }
 portalloc = { path = "crates/portalloc" }
 
 # Stratum V2 dependencies (local path submodules)
 parsers_sv2 = { path = "forks/stratum/sv2/parsers-sv2" }
 binary_sv2 = { path = "forks/stratum/sv2/binary-sv2" }
+stratum-apps = { path = "forks/sv2-apps/stratum-apps" }
 
 # CDK dependencies (from PioneerHash fork)
 # cdk = { git = "https://github.com/PioneerHash/cdk.git", branch = "ehash-dev" }
@@ -35,9 +38,28 @@ binary_sv2 = { path = "forks/stratum/sv2/binary-sv2" }
 # Common dependencies
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 anyhow = "1"
 bech32 = "0.11"
+
+# Patch stratum-core's git dependencies to use our local forks
+# This ensures all crates use the same version of stratum components
+[patch."https://github.com/stratum-mining/stratum"]
+binary_sv2 = { path = "forks/stratum/sv2/binary-sv2" }
+derive_codec_sv2 = { path = "forks/stratum/sv2/binary-sv2/derive_codec" }
+framing_sv2 = { path = "forks/stratum/sv2/framing-sv2" }
+codec_sv2 = { path = "forks/stratum/sv2/codec-sv2" }
+noise_sv2 = { path = "forks/stratum/sv2/noise-sv2" }
+buffer_sv2 = { path = "forks/stratum/sv2/buffer-sv2" }
+common_messages_sv2 = { path = "forks/stratum/sv2/subprotocols/common-messages" }
+mining_sv2 = { path = "forks/stratum/sv2/subprotocols/mining" }
+job_declaration_sv2 = { path = "forks/stratum/sv2/subprotocols/job-declaration" }
+template_distribution_sv2 = { path = "forks/stratum/sv2/subprotocols/template-distribution" }
+extensions_sv2 = { path = "forks/stratum/sv2/extensions-sv2" }
+parsers_sv2 = { path = "forks/stratum/sv2/parsers-sv2" }
+handlers_sv2 = { path = "forks/stratum/sv2/handlers-sv2" }
+channels_sv2 = { path = "forks/stratum/sv2/channels-sv2" }
+stratum-core = { path = "forks/stratum/stratum-core" }

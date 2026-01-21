@@ -1,0 +1,102 @@
+# Ehash Mint Configuration
+#
+# This file configures the ehash-mint daemon that issues ecash tokens
+# for mining shares received from JDC via Sv2 protocol.
+
+# ============================================================================
+# Sv2 Listener Configuration
+# ============================================================================
+# The Sv2 listener accepts Noise-encrypted connections from JDC instances.
+# JDC sends EhashShareReport messages for each valid mining share.
+
+[sv2]
+# Host to listen on for Sv2 connections from JDC
+# Use "0.0.0.0" to listen on all interfaces
+listen_host = "0.0.0.0"
+
+# Port to listen on for Sv2 connections
+# Default: 34266 (similar to standard Sv2 ports)
+listen_port = 34266
+
+# Noise protocol authority public key (hex encoded, 32 bytes)
+# This must match the key that JDC is configured to connect to.
+# Generate with: openssl rand -hex 32
+authority_public_key = "9a6e5a6e5a6e5a6e5a6e5a6e5a6e5a6e5a6e5a6e5a6e5a6e5a6e5a6e5a6e5a6e"
+
+# Noise protocol authority secret key (hex encoded, 32 bytes)
+# KEEP THIS SECRET! Do not share or commit to version control.
+# Generate with: openssl rand -hex 32
+authority_secret_key = "1b7e1b7e1b7e1b7e1b7e1b7e1b7e1b7e1b7e1b7e1b7e1b7e1b7e1b7e1b7e1b7e"
+
+# ============================================================================
+# Mint Configuration
+# ============================================================================
+# The mint creates ecash quotes for mining shares.
+# Future: This will also serve the Cashu HTTP API for token redemption.
+
+[mint]
+# Host to listen on for HTTP API (future CDK integration)
+listen_host = "127.0.0.1"
+
+# Port to listen on for HTTP API
+listen_port = 8092
+
+# Mint name (displayed in wallet info)
+name = "Ehash Mint"
+
+# Mint description
+description = "Mining share ecash - proof of work, proof of payment"
+
+# Base reward in ehash tokens for a share at network difficulty
+# Formula: amount = (share_difficulty / network_difficulty) * base_reward
+# Example: With base_reward = 1,000,000 and a share at 0.1% of network difficulty,
+#          the miner receives 1,000 ehash tokens.
+base_reward = 1000000
+
+# Multiplier applied when a share finds a valid Bitcoin block
+# Example: With block_bonus_multiplier = 100, a block-finding share
+#          receives 100x the normal reward.
+block_bonus_multiplier = 100
+
+# Quote expiry time in seconds
+# Miners have this long to redeem their ecash tokens.
+# Default: 86400 (24 hours)
+quote_expiry_secs = 86400
+
+# ============================================================================
+# Database Configuration
+# ============================================================================
+# Storage for quotes and share tracking.
+# Currently uses in-memory storage; database support coming with CDK integration.
+
+[database]
+# Database type: "sqlite" or "postgres" (future)
+type = "sqlite"
+
+# Path for SQLite database file
+path = "./ehash-mint.db"
+
+# Connection string for PostgreSQL (optional, for future use)
+# connection_string = "postgresql://user:pass@localhost/ehash_mint"
+
+# ============================================================================
+# Logging Configuration
+# ============================================================================
+
+[logging]
+# Log level: trace, debug, info, warn, error
+level = "info"
+
+# Log format: "text" or "json"
+format = "text"
+
+# ============================================================================
+# Environment Variable Overrides
+# ============================================================================
+# All settings can be overridden via environment variables with the prefix
+# EHASH_MINT__ (double underscore as separator).
+#
+# Examples:
+#   EHASH_MINT__SV2__LISTEN_PORT=34267
+#   EHASH_MINT__MINT__BASE_REWARD=2000000
+#   EHASH_MINT__LOGGING__LEVEL=debug
