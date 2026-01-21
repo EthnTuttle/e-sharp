@@ -1,89 +1,164 @@
+# ehash Project Guide
+
 ## Overview
 
-This document outlines the approach for implementing an "ehash" system.
+ehash is a system for issuing ecash tokens (Cashu) for mining shares using Stratum V2. Miners receive ehash tokens proportional to their contributed work, which can later be redeemed when payouts occur.
 
-The implementation involves forking three upstream repositories (`stratum-mining/stratum`, `stratum-mining/sv2-apps`, and `cashubtc/cdk`) and maintaining them until a formal spec proposal is finalized and potentially merged upstream to both Sv2 and Cashu protocols.
-
-## Forked Repositories
-
-Maintain three forks under `PioneerHash` for modifications. Each fork includes:
-- Remotes for upstream syncing.
-- Branching: `main` mirrors upstream; `ehash-dev` for ehash changes; feature branches for specific work.
-- Minimal, isolated changes (e.g., via Cargo features) to facilitate future upstream PRs.
-- Weekly sync via GitHub Actions or other automation
-
-### 1. PioneerHash/sv2-apps(from stratum-mining/sv2-apps)
-- **Focus**: Modify apps like `jdc` and `pool` to integrate ecash minting allowing downstream sv2 ehash mining channels. Modify `tproxy` and `jdc` to have upstream ehash mining channels. 
-- **Extensions**: New app crate `ehash-mint` wrapping `pool` and `jdc` with CDK's `cdk-axum` for ecash API.
-
-### 2. PioneerHash/cdk (from cashubtc/cdk)
-- **Focus**: Add mining-specific ecash features 
-- **Extensions**: New backend crate `cdk-sv2` for Stratum compatibility.
-
-## Main Integration Repository: PioneerHash/e#
-
-A Rust workspace that orchestrates the ehash system using git dependencies on the forks. Avoids monorepo bloat by treating forks as external deps.
-
-### Directory Structure
+## Repository Structure
 
 ```
 e#/
-├── .github/
-│   ├── workflows/          # CI/CD YAML files (build, test, dev-env checks)
-│   └── ISSUE_TEMPLATE/     # Templates for bugs/features
 ├── crates/
-│   ├── ehash-core/         # Core logic: Integrates stratum + cdk for ehash 
-│   ├── ehash-cli/          # CLI for managing ehash setups (extends cdk-cli)
-│   ├── ehash-dev/          # Devimint-like crate: Spins up local env for dev/testing
-│   ├── ehash-tests/        # Shared integration tests (uses ehash-dev for env setup)
-│   └── ehash-utils/        # Utilities (e.g., config, logging, metrics)
-├── docs/
-│   ├── architecture.md     # High-level diagrams (use Mermaid or Draw.io)
-│   └── api.md              # Generated API docs
-├── scripts/
-│   └── sync-forks.sh       # Bash script to sync all forks
-├── Cargo.toml              # Workspace config with git deps on forks
-├── rust-toolchain.toml     # Pin MSRV (e.g., 1.85.0 to match sv2-apps)
-├── justfile                # Task runner (e.g., just dev-up, just test-integration)
-├── flake.nix               # Nix for reproducible dev envs (inspired by cdk)
-├── README.md               # Overview, setup, roadmap (includes ehash-dev usage)
-├── DEVELOPMENT.md          # Dev guide: setup, contributing, testing with ehash-dev
-├── CHANGELOG.md            # Semantic releases
-└── LICENSE                 # MIT/Apache dual, matching upstreams
+│   ├── ehash-core/       # Core types: EhashPubkey, bech32 "hpub" encoding
+│   ├── ehash-mint/       # Ecash mint daemon for share issuance
+│   ├── ehash-dev/        # Development environment orchestrator
+│   ├── ehash-cli/        # CLI tools (extends cdk-cli)
+│   ├── ehash-utils/      # Shared utilities
+│   └── portalloc/        # Dynamic port allocation for tests
+├── forks/
+│   ├── stratum/          # PioneerHash/stratum fork (submodule)
+│   ├── sv2-apps/         # PioneerHash/sv2-apps fork (submodule)
+│   └── cdk/              # PioneerHash/cdk fork (submodule)
+├── justfile              # Task runner commands
+├── flake.nix             # Nix development environment
+└── ROADMAP.md            # Detailed phase planning
 ```
 
-### Key Components
+## Key Crates
 
-- **Cargo.toml**: Git dependencies on forks (e.g., `stratum-core = { git = "https://github.com/PioneerHash/stratum-fork", branch = "ehash-dev" }`).
-- **ehash-dev Crate**: Inspired by Fedimint's devimint. Handles local environment orchestration:
-  - Async process management for regtest Bitcoin, Lightning (e.g., CLN/LDK), ehash-pool, miner, and CDK mint.
-  - CLI commands: `ehash-dev up`, `down`, `logs`, `fund`.
-  - Used for integration tests and dev setups.
-- **justfile**: Tasks like `just dev-up` for productivity.
-- **docs/**: mdBook site for architecture and API.
+### ehash-core
+Core types and utilities:
+- `EhashPubkey`: 33-byte compressed secp256k1 public key
+- Bech32 "hpub" encoding/decoding (`hpub1...`)
+- Username parsing: `hpub1<bech32>.workername` format
 
-## Development Workflow and Tools
+### ehash-mint
+Ecash mint daemon that:
+1. Listens for Sv2 connections from JDC (Noise protocol)
+2. Receives `EhashShareReport` messages with share data
+3. Creates pre-paid ecash quotes for valid shares
+4. Serves standard Cashu HTTP API for token operations
 
-- **Version Control**: GitHub Flow with PRs, branch protection, and squash merges.
-- **Task Management**: GitHub Projects board.
-- **CI/CD (GitHub Actions)**:
-  - Build/test/lint on push/PR.
-  - Dev-env job using `ehash-dev`.
-  - Weekly fork sync.
-- **Testing**:
-  - Unit per crate.
-  - Integration/E2E via `ehash-dev` (e.g., simulate payouts in regtest).
-  - Fuzzing extended from upstream.
-- **Infrastructure & Reliability**:
-  - Retries and fault-tolerant storage (Redb/Postgres).
-  - Monitoring with Prometheus metrics.
-- **Collaboration**:
-  - DEVELOPMENT.md for setup (including external deps like bitcoind).
-  - Semantic releases with conventional commits.
+**Key files:**
+- `src/sv2/messages.rs` - `EhashShareReport` message type using binary_sv2
+- `src/sv2/listener.rs` - TCP listener for JDC connections
+- `src/mint/amount.rs` - Token amount calculation
+- `src/mint/quote.rs` - Quote management
 
-## Roadmap Phases
+**Amount formula:**
+```
+amount = (share_difficulty / network_difficulty) * base_reward * multiplier
+```
+Where `multiplier` is `block_bonus_multiplier` if a block was found, otherwise 1.
 
-1. **PoC (1-2 months)**: Basic integrations in forks; minimal `ehash-dev` and pool.
-2. **Alpha (3-6 months)**: Full features, tests; testnet deployment.
-3. **Spec Proposal**: Draft in docs; submit to upstreams (e.g., NUT extension for Cashu, subprotocol for SV2).
-4. **Maintenance**: Continue forks if no merge
+### ehash-dev
+Development environment manager (devimint-style):
+- Orchestrates: bitcoind, pool, JDS, JDC, translator, mujina miner
+- Commands: `ehash-dev up`, `down`, `logs`, `fund`
+- Dynamic port allocation to avoid conflicts
+
+## Development
+
+### Prerequisites
+- Nix with flakes enabled (recommended) OR
+- Rust 1.85+, bitcoind, sv2-apps binaries
+
+### Quick Start
+```bash
+# Enter nix shell (handles all dependencies)
+nix develop
+
+# Or use direnv
+direnv allow
+
+# Build everything
+just build
+
+# Run tests
+just test
+
+# Start dev environment
+just dev-up
+```
+
+### Common Commands
+```bash
+just build          # Build all crates
+just test           # Run all tests
+just check          # Cargo check
+just dev-up         # Start ehash-dev environment
+just dev-down       # Stop environment
+just sync-forks     # Sync fork submodules to upstream
+```
+
+## Architecture
+
+### Share Flow
+```
+[SV1 Miner] ---> [Translator] ---> [JDC] ---> [Pool]
+                                    |
+                                    v
+                              [ehash-mint]
+                                    |
+                              (Cashu HTTP API)
+                                    |
+                              [Miner Wallet]
+```
+
+### EhashShareReport Message
+Sent from JDC to ehash-mint over Sv2:
+- `pubkey`: 33-byte compressed secp256k1 (miner's ehash pubkey)
+- `share_hash`: 32-byte U256 (unique share identifier)
+- `share_difficulty`: u64 (scaled by 1e9)
+- `network_difficulty`: u64 (scaled by 1e9)
+- `block_found`: bool
+- `timestamp`: u64 (unix timestamp)
+- `channel_id`: u32
+
+### Fork Dependencies
+The workspace uses `[patch]` in Cargo.toml to redirect all stratum git dependencies to local forks. This ensures consistent types across all crates.
+
+## Current Status
+
+See `ROADMAP.md` for detailed phase planning.
+
+**Completed:**
+- ehash-core with EhashPubkey and hpub encoding
+- ehash-mint daemon structure with Sv2 listener
+- ehash-dev environment orchestration
+- Simplified fork maintenance (user_identity instead of TLV)
+
+**In Progress:**
+- CDK integration for actual ecash minting
+- Sv2 Noise protocol for mint listener
+- Keyset lifecycle management
+
+## Testing
+
+```bash
+# Unit tests
+cargo test -p ehash-mint
+cargo test -p ehash-core
+
+# All workspace tests
+cargo test --workspace
+
+# Integration tests (requires ehash-dev running)
+just test-integration
+```
+
+## Fork Maintenance
+
+Forks are git submodules under `forks/`. They track upstream with minimal changes.
+
+```bash
+# Sync all forks to upstream
+just sync-forks
+
+# Or manually
+cd forks/stratum && git fetch upstream && git merge upstream/main
+```
+
+Branching convention:
+- `main`: mirrors upstream
+- `ehash-dev`: ehash-specific changes
