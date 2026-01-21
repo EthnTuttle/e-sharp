@@ -10,11 +10,13 @@ members = [
 ]
 exclude = [
     "forks/sv2-apps/pool-apps/jd-server",
+    "forks/cdk",
 ]
 
 [workspace.package]
 version = "0.1.0"
-edition = "2024"
+edition = "2021"
+rust-version = "1.85.0"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/PioneerHash/e-sharp"
 
@@ -32,8 +34,19 @@ parsers_sv2 = { path = "forks/stratum/sv2/parsers-sv2" }
 binary_sv2 = { path = "forks/stratum/sv2/binary-sv2" }
 stratum-apps = { path = "forks/sv2-apps/stratum-apps" }
 
-# CDK dependencies (from PioneerHash fork)
-# cdk = { git = "https://github.com/PioneerHash/cdk.git", branch = "ehash-dev" }
+# CDK dependencies (from PioneerHash fork via git)
+cdk = { git = "https://github.com/PioneerHash/cdk.git", branch = "main", default-features = false, features = ["mint"] }
+cdk-common = { git = "https://github.com/PioneerHash/cdk.git", branch = "main", default-features = false, features = ["mint"] }
+cdk-axum = { git = "https://github.com/PioneerHash/cdk.git", branch = "main", default-features = false }
+cdk-sqlite = { git = "https://github.com/PioneerHash/cdk.git", branch = "main", default-features = false, features = ["mint"] }
+
+# Additional dependencies for ehash-mint
+async-trait = "0.1"
+axum = { version = "0.8", features = ["ws"] }
+futures = { version = "0.3", default-features = false, features = ["async-await"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["compression-full", "trace"] }
+uuid = { version = "1", features = ["v4", "serde"] }
 
 # Common dependencies
 tokio = { version = "1", features = ["full"] }

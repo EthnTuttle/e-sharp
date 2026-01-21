@@ -21,15 +21,17 @@ ehash-core = { workspace = true }
 stratum-apps = { workspace = true }
 binary_sv2 = { workspace = true }
 
-# CDK (from forks/cdk)
-# cdk = { path = "../../forks/cdk/crates/cdk", features = ["mint"] }
-# cdk-common = { path = "../../forks/cdk/crates/cdk-common" }
-# cdk-axum = { path = "../../forks/cdk/crates/cdk-axum" }
-# cdk-sqlite = { path = "../../forks/cdk/crates/cdk-sqlite", optional = true }
+# CDK (Cashu Development Kit) - from workspace
+cdk = { workspace = true }
+cdk-common = { workspace = true }
+cdk-axum = { workspace = true }
+cdk-sqlite = { workspace = true }
 
 # Async runtime
 tokio = { workspace = true }
 async-channel = "1.5"
+async-trait = { workspace = true }
+futures = { workspace = true }
 
 # Configuration
 clap = { version = "4", features = ["derive"] }
@@ -41,16 +43,16 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
-# Web server (future CDK integration)
-# axum = "0.7"
-# tower = "0.4"
-# tower-http = { version = "0.5", features = ["compression-full", "trace"] }
+# Web server
+axum = { workspace = true }
+tower = { workspace = true }
+tower-http = { workspace = true }
 
 # Utilities
 hex = "0.4"
 thiserror = { workspace = true }
 anyhow = { workspace = true }
+uuid = { workspace = true }
 
 [features]
 default = []
-# sqlite = ["cdk-sqlite"]

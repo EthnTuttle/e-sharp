@@ -63,6 +63,10 @@ pub enum Error {
     /// Database error
     #[error("Database error: {0}")]
     Database(String),
+
+    /// HTTP server error
+    #[error("HTTP server error: {0}")]
+    Http(String),
 }
 
 impl From<async_channel::RecvError> for Error {

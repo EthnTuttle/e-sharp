@@ -58,13 +58,15 @@
 pub mod cli;
 pub mod config;
 pub mod error;
+pub mod http;
 pub mod mint;
 pub mod sv2;
 
 pub use cli::CliArgs;
 pub use config::Settings;
 pub use error::{Error, Result};
-pub use mint::{calculate_ehash_amount, QuoteManager, QuoteRecord};
+pub use http::HttpServer;
+pub use mint::{calculate_ehash_amount, EhashCdkMint, QuoteManager, QuoteRecord, EHASH_PAYMENT_METHOD, ehash_unit};
 pub use sv2::{EhashShareReport, Sv2Listener};
 
 use std::sync::Arc;
