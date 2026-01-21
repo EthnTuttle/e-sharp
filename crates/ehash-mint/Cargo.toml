@@ -20,6 +20,9 @@ ehash-core = { workspace = true }
 # Stratum V2 dependencies
 stratum-apps = { workspace = true }
 binary_sv2 = { workspace = true }
+framing_sv2 = { workspace = true }
+codec_sv2 = { workspace = true }
+noise_sv2 = { workspace = true }
 
 # CDK (Cashu Development Kit) - from workspace
 cdk = { workspace = true }

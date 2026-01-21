@@ -41,10 +41,26 @@ pub struct Sv2Config {
 
 impl Sv2Config {
     /// Get the socket address for the Sv2 listener
-    pub fn listen_address(&self) -> SocketAddr {
+    pub fn listen_address(&self) -> String {
         format!("{}:{}", self.listen_host, self.listen_port)
-            .parse()
-            .expect("Invalid Sv2 listen address")
+    }
+
+    /// Parse the authority public key from hex
+    pub fn authority_public_key_bytes(&self) -> Result<[u8; 32], crate::Error> {
+        let bytes = hex::decode(&self.authority_public_key)
+            .map_err(|e| crate::Error::InvalidPubkey(format!("Invalid hex: {}", e)))?;
+        bytes.try_into().map_err(|_| {
+            crate::Error::InvalidPubkey("Authority public key must be 32 bytes".to_string())
+        })
+    }
+
+    /// Parse the authority secret key from hex
+    pub fn authority_secret_key_bytes(&self) -> Result<[u8; 32], crate::Error> {
+        let bytes = hex::decode(&self.authority_secret_key)
+            .map_err(|e| crate::Error::InvalidPubkey(format!("Invalid hex: {}", e)))?;
+        bytes.try_into().map_err(|_| {
+            crate::Error::InvalidPubkey("Authority secret key must be 32 bytes".to_string())
+        })
     }
 }
 

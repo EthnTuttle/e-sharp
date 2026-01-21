@@ -111,7 +111,7 @@ impl Sv2Listener {
         let listen_addr = self.config.listen_address();
         info!("Starting Sv2 listener at {}", listen_addr);
 
-        let listener = TcpListener::bind(listen_addr).await.map_err(|e| {
+        let listener = TcpListener::bind(&listen_addr).await.map_err(|e| {
             error!("Failed to bind Sv2 listener at {}: {}", listen_addr, e);
             Error::Io(e)
         })?;

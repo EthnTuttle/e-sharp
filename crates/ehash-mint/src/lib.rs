@@ -67,7 +67,7 @@ pub use config::Settings;
 pub use error::{Error, Result};
 pub use http::HttpServer;
 pub use mint::{calculate_ehash_amount, EhashCdkMint, QuoteManager, QuoteRecord, EHASH_PAYMENT_METHOD, ehash_unit};
-pub use sv2::{EhashShareReport, Sv2Listener};
+pub use sv2::{EhashShareReport, NoiseSv2Listener, Sv2Listener};
 
 use std::sync::Arc;
 use tracing::{error, info, warn};
