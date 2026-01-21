@@ -41,14 +41,14 @@ impl JdcService {
     }
 
     async fn write_jdc_config(&self) -> anyhow::Result<PathBuf> {
+        // Note: The [ehash] section with ehash_mint connection will be added once
+        // the JDC fork is updated to support sending EhashShareReport messages.
+        // For now, JDC runs in standard mode without mint integration.
         let config_content = format!(
             r#"# ehash-jdc configuration for ehash-dev
 listen_address = "0.0.0.0"
 listen_port = {port}
 user_identity = "ehash-dev-jdc"
-
-[ehash]
-require_ehash_downstream = {require_ehash}
 
 [[upstreams]]
 pool_address = "127.0.0.1"
@@ -68,7 +68,6 @@ output_type = "P2WPKH"
 data = "{coinbase}"
 "#,
             port = self.config.port,
-            require_ehash = self.config.require_ehash,
             pool_port = self.pool_port,
             jds_port = self.jds_port,
             pub_key = TEST_AUTHORITY_PUBLIC_KEY,
@@ -96,10 +95,7 @@ impl Service for JdcService {
             .spawn(self.name(), &bin, &["-c", &config_path_str], env, None)
             .await?;
 
-        info!(
-            "ehash-jdc started on port {} (require_ehash: {})",
-            self.config.port, self.config.require_ehash
-        );
+        info!("ehash-jdc started on port {}", self.config.port);
         Ok(())
     }
 

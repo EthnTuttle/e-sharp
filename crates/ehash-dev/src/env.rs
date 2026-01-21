@@ -9,6 +9,7 @@ use crate::process::ProcessManager;
 use crate::services::{
     Service,
     bitcoind::{BitcoindService, generate_blocks},
+    ehash_mint::EhashMintService,
     jdc::JdcService,
     jds::JdsService,
     mujina::MujinaService,
@@ -85,6 +86,15 @@ impl DevEnvironment {
             self.config.bitcoind_data_dir(),
         );
         self.start_service(&jdc).await?;
+
+        // 5. Start ehash-mint (receives share reports from JDC)
+        if self.config.ehash_mint.enabled {
+            let mint = EhashMintService::new(
+                self.config.ehash_mint.clone(),
+                self.config.data_dir.clone(),
+            );
+            self.start_service(&mint).await?;
+        }
 
         // 6. Start ehash-translator
         let translator = TranslatorService::new(
@@ -189,6 +199,16 @@ impl DevEnvironment {
             "ehash-translator:   127.0.0.1:{} (SV1)",
             self.config.translator.port
         );
+        if self.config.ehash_mint.enabled {
+            println!(
+                "ehash-mint (Sv2):   127.0.0.1:{}",
+                self.config.ehash_mint.sv2_port
+            );
+            println!(
+                "ehash-mint (HTTP):  127.0.0.1:{}",
+                self.config.ehash_mint.http_port
+            );
+        }
         println!("\n=== IPC Socket ===\n");
         println!(
             "Bitcoin Node IPC:   {}",

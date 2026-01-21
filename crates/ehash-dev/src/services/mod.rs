@@ -4,6 +4,7 @@
 //! a specific component of the ehash stack.
 
 pub mod bitcoind;
+pub mod ehash_mint;
 pub mod jdc;
 pub mod jds;
 pub mod mujina;

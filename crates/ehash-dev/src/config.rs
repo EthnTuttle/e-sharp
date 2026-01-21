@@ -45,6 +45,10 @@ pub struct DevConfig {
     /// Mujina miner configuration
     #[serde(default)]
     pub mujina: MujinaConfig,
+
+    /// ehash-mint configuration
+    #[serde(default)]
+    pub ehash_mint: EhashMintConfig,
 }
 
 impl Default for DevConfig {
@@ -59,6 +63,7 @@ impl Default for DevConfig {
             jdc: JdcConfig::default(),
             translator: TranslatorConfig::default(),
             mujina: MujinaConfig::default(),
+            ehash_mint: EhashMintConfig::default(),
         }
     }
 }
@@ -127,9 +132,10 @@ impl DevConfig {
         // jds: 1
         // jdc: 1
         // translator: 1
-        // Total: 9 ports (+ 1 reserved)
+        // ehash_mint: sv2 + http = 2
+        // Total: 12 ports
 
-        let base_port = portalloc::port_alloc(10)?;
+        let base_port = portalloc::port_alloc(12)?;
         info!("Allocated port range starting at {}", base_port);
 
         // Bitcoind ports
@@ -162,10 +168,22 @@ impl DevConfig {
         if self.translator.port == 0 || self.translator.port == default_translator_port() {
             self.translator.port = base_port + 8;
         }
-        // Port 9 reserved for future use
+
+        // ehash-mint ports
+        if self.ehash_mint.sv2_port == 0
+            || self.ehash_mint.sv2_port == default_ehash_mint_sv2_port()
+        {
+            self.ehash_mint.sv2_port = base_port + 9;
+        }
+        if self.ehash_mint.http_port == 0
+            || self.ehash_mint.http_port == default_ehash_mint_http_port()
+        {
+            self.ehash_mint.http_port = base_port + 10;
+        }
+        // Port 11 reserved for future use
 
         info!(
-            "Ports allocated: rpc={}, p2p={}, zmq_block={}, zmq_tx={}, pool={}, jds={}, jdc={}, translator={}",
+            "Ports allocated: rpc={}, p2p={}, zmq_block={}, zmq_tx={}, pool={}, jds={}, jdc={}, translator={}, mint_sv2={}, mint_http={}",
             self.bitcoind.rpc_port,
             self.bitcoind.p2p_port,
             self.bitcoind.zmq_block_port,
@@ -173,7 +191,9 @@ impl DevConfig {
             self.pool.port,
             self.jds.port,
             self.jdc.port,
-            self.translator.port
+            self.translator.port,
+            self.ehash_mint.sv2_port,
+            self.ehash_mint.http_port
         );
 
         Ok(())
@@ -462,6 +482,53 @@ fn default_mujina_threads() -> u32 {
 
 fn default_mujina_forced_rate() -> u32 {
     6
+}
+
+/// ehash-mint configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EhashMintConfig {
+    /// Path to ehash-mint binary
+    #[serde(default = "default_ehash_mint_bin")]
+    pub bin: String,
+
+    /// Sv2 listening port (receives share reports from JDC)
+    #[serde(default = "default_ehash_mint_sv2_port")]
+    pub sv2_port: u16,
+
+    /// HTTP API port (Cashu mint API)
+    #[serde(default = "default_ehash_mint_http_port")]
+    pub http_port: u16,
+
+    /// Whether to enable the mint (can be disabled for testing)
+    #[serde(default = "default_ehash_mint_enabled")]
+    pub enabled: bool,
+}
+
+impl Default for EhashMintConfig {
+    fn default() -> Self {
+        Self {
+            bin: default_ehash_mint_bin(),
+            sv2_port: default_ehash_mint_sv2_port(),
+            http_port: default_ehash_mint_http_port(),
+            enabled: default_ehash_mint_enabled(),
+        }
+    }
+}
+
+fn default_ehash_mint_bin() -> String {
+    "ehash-mint".to_string()
+}
+
+fn default_ehash_mint_sv2_port() -> u16 {
+    34266
+}
+
+fn default_ehash_mint_http_port() -> u16 {
+    8092
+}
+
+fn default_ehash_mint_enabled() -> bool {
+    true
 }
 
 #[cfg(test)]

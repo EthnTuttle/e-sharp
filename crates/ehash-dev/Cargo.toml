@@ -49,3 +49,5 @@ which = "7"
 
 # For generating random suffixes in temp directories
 rand = "0.9"
+bs58 = { version = "0.5", features = ["check"] }
+hex = "0.4.3"
