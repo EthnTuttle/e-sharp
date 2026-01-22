@@ -85,10 +85,9 @@ impl QuoteManager {
             }
         }
 
-        // Calculate ehash amount
+        // Calculate ehash amount from difficulty ratio
         let amount = calculate_ehash_amount(
-            report.share_difficulty,
-            report.network_difficulty,
+            report.difficulty_ratio,
             report.block_found,
             &self.config,
         );
@@ -129,6 +128,7 @@ impl QuoteManager {
             quote_id = %quote_id,
             amount = amount,
             pubkey = %&pubkey_hex[..16],
+            difficulty_ratio = report.difficulty_ratio,
             block_found = report.block_found,
             "Created ehash quote"
         );
@@ -292,12 +292,8 @@ mod tests {
         ShareReportData {
             pubkey: vec![0x02; 33],
             share_hash: vec![0xab; 32],
-            share_difficulty: 1e12,
-            network_difficulty: 1e15,
+            difficulty_ratio: 0.001, // 0.1% of network difficulty
             block_found: false,
-            timestamp: 1700000000,
-            channel_id: 1,
-            sequence_number: 42,
         }
     }
 
@@ -309,7 +305,7 @@ mod tests {
 
         let record = manager.process_share(&report).await.unwrap();
 
-        assert_eq!(record.amount, 1000); // (1e12 / 1e15) * 1_000_000
+        assert_eq!(record.amount, 1000); // 0.001 * 1_000_000
         assert_eq!(record.status, QuoteStatus::Paid);
         assert!(!record.block_found);
     }
@@ -367,5 +363,20 @@ mod tests {
         assert_eq!(stats.paid_quotes, 1);
         assert_eq!(stats.total_amount, 1000);
         assert_eq!(stats.tracked_shares, 1);
+    }
+
+    #[tokio::test]
+    async fn test_block_found_bonus() {
+        let config = test_config();
+        let manager = QuoteManager::new(config);
+        let mut report = test_share_report();
+        report.block_found = true;
+        report.share_hash = vec![0xcd; 32]; // Different hash to avoid duplicate
+
+        let record = manager.process_share(&report).await.unwrap();
+
+        // 0.001 * 1_000_000 * 100 (bonus) = 100_000
+        assert_eq!(record.amount, 100_000);
+        assert!(record.block_found);
     }
 }

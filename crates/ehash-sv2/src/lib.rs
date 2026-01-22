@@ -7,21 +7,31 @@
 //!
 //! ## Message Types
 //!
-//! - [`ShareReport`] - Sent from JDC to mint when a valid share is submitted
-//! - [`ShareReportAck`] - Acknowledgment with ecash amount and quote ID
-//! - [`ShareReportError`] - Error response for failed share reports
+//! - [`ShareReport`] - Regular share submission (no block found)
+//! - [`BlockFoundReport`] - Share that found a valid Bitcoin block
+//!
+//! Both messages are fire-and-forget: JDC sends, mint processes, no ack/error.
+//!
+//! ## Wire Format
+//!
+//! Both message types have identical 73-byte format:
+//! - `pubkey` (33 bytes): Miner's compressed secp256k1 public key
+//! - `share_hash` (32 bytes): SHA256d hash of the share (for deduplication)
+//! - `difficulty_ratio` (8 bytes): Pre-computed share_difficulty / network_difficulty
+//!
+//! The message type (0x00 vs 0x01) indicates whether a block was found.
 //!
 //! ## Usage with NoiseTcpStream
 //!
 //! ```ignore
-//! use ehash_sv2::{EhashMessage, ShareReport};
+//! use ehash_sv2::{EhashMessage, ShareReport, BlockFoundReport};
 //! use stratum_apps::network_helpers::noise_stream::NoiseTcpStream;
 //!
 //! // Connect to mint
 //! let stream = NoiseTcpStream::<EhashMessage>::new(tcp_stream, role).await?;
 //!
 //! // Send share report
-//! let report = ShareReport::new(...);
+//! let report = ShareReport::new(pubkey, share_hash, difficulty_ratio);
 //! let message: EhashMessage = report.into();
 //! let frame: Sv2Frame<EhashMessage, _> = message.try_into()?;
 //! stream.write_frame(frame.into()).await?;
@@ -30,8 +40,7 @@
 //! ## Extension Type
 //!
 //! Ehash uses extension_type `0x0100` (256) to avoid conflicts with standard
-//! Sv2 extensions. The channel_msg bit is set for all messages since they
-//! are channel-specific.
+//! Sv2 extensions.
 
 // Re-export binary_sv2 at crate root so derive macros can find it
 pub use binary_sv2;
@@ -41,21 +50,15 @@ pub mod parser;
 
 // Re-export main types
 pub use messages::{
-    NetworkDifficultyUpdate,
+    BlockFoundReport,
     ShareReport,
-    ShareReportAck,
-    ShareReportError,
     // Constants
-    CHANNEL_BIT_NETWORK_DIFFICULTY_UPDATE,
+    CHANNEL_BIT_BLOCK_FOUND_REPORT,
     CHANNEL_BIT_SHARE_REPORT,
-    CHANNEL_BIT_SHARE_REPORT_ACK,
-    CHANNEL_BIT_SHARE_REPORT_ERROR,
-    DIFFICULTY_SCALE,
     EHASH_EXTENSION_TYPE,
-    MSG_TYPE_NETWORK_DIFFICULTY_UPDATE,
+    MSG_TYPE_BLOCK_FOUND_REPORT,
     MSG_TYPE_SHARE_REPORT,
-    MSG_TYPE_SHARE_REPORT_ACK,
-    MSG_TYPE_SHARE_REPORT_ERROR,
+    SHARE_REPORT_SIZE,
 };
 
 pub use parser::{EhashMessage, EhashMessageTypes, EhashParserError};

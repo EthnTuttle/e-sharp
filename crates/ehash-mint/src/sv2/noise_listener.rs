@@ -4,12 +4,12 @@
 //! 1. Accepts TCP connections from JDC
 //! 2. Performs Noise NX handshake as responder
 //! 3. Receives encrypted Sv2 frames
-//! 4. Decodes ShareReport and NetworkDifficultyUpdate messages
+//! 4. Decodes ShareReport and BlockFoundReport messages
 
 use crate::config::Sv2Config;
 use crate::error::{Error, Result};
 use crate::sv2::listener::{ShareReportData, ShareReportEvent};
-use crate::sv2::{EhashMessage, DIFFICULTY_SCALE};
+use crate::sv2::EhashMessage;
 
 use async_channel::Sender;
 use codec_sv2::{HandshakeRole, StandardNoiseDecoder, StandardSv2Frame, State};
@@ -241,9 +241,6 @@ async fn handle_noise_connection(
     // Reset decoder for transport mode
     let mut decoder = StandardNoiseDecoder::<EhashMessage<'static>>::new();
 
-    // Track current network difficulty (updated via NetworkDifficultyUpdate messages)
-    let mut current_network_difficulty: f64 = 1.0;
-
     // ===== Transport Mode - Receive encrypted ehash messages =====
     loop {
         let expected_len = decoder.writable_len();
@@ -286,51 +283,35 @@ async fn handle_noise_connection(
                                     .try_into()
                                     .map_err(|e| Error::Sv2Protocol(format!("Failed to parse EhashMessage: {:?}", e)))?;
 
-                                match message {
+                                // Create ShareReportData from the message
+                                let report_data = match &message {
                                     EhashMessage::ShareReport(report) => {
                                         debug!(
                                             connection_id,
-                                            channel_id = report.channel_id,
-                                            share_difficulty = report.share_difficulty_f64(),
-                                            block_found = report.block_found,
+                                            difficulty_ratio = report.difficulty_ratio(),
                                             "Received ShareReport"
                                         );
-
-                                        // Create event with current network difficulty
-                                        let event = ShareReportEvent {
-                                            connection_id,
-                                            report: ShareReportData {
-                                                pubkey: report.pubkey.inner_as_ref().to_vec(),
-                                                share_hash: report.share_hash.inner_as_ref().to_vec(),
-                                                share_difficulty: report.share_difficulty as f64 / DIFFICULTY_SCALE,
-                                                network_difficulty: current_network_difficulty,
-                                                block_found: report.block_found,
-                                                timestamp: report.timestamp,
-                                                channel_id: report.channel_id,
-                                                sequence_number: report.sequence_number,
-                                            },
-                                        };
-
-                                        if share_tx.send(event).await.is_err() {
-                                            error!(connection_id, "Failed to send share report - channel closed");
-                                            break;
-                                        }
+                                        ShareReportData::from_share_report(report)
                                     }
-                                    EhashMessage::NetworkDifficultyUpdate(update) => {
-                                        let new_diff = update.network_difficulty as f64 / DIFFICULTY_SCALE;
+                                    EhashMessage::BlockFoundReport(report) => {
                                         info!(
                                             connection_id,
-                                            old_difficulty = current_network_difficulty,
-                                            new_difficulty = new_diff,
-                                            block_height = update.block_height,
-                                            "NetworkDifficultyUpdate received"
+                                            difficulty_ratio = report.difficulty_ratio(),
+                                            "Received BlockFoundReport 💰"
                                         );
-                                        current_network_difficulty = new_diff;
+                                        ShareReportData::from_block_found_report(report)
                                     }
-                                    EhashMessage::ShareReportAck(_) | EhashMessage::ShareReportError(_) => {
-                                        // These are response messages - shouldn't receive them from JDC
-                                        warn!(connection_id, "Received unexpected response message from JDC");
-                                    }
+                                };
+
+                                // Send to processing channel
+                                let event = ShareReportEvent {
+                                    connection_id,
+                                    report: report_data,
+                                };
+
+                                if share_tx.send(event).await.is_err() {
+                                    error!(connection_id, "Failed to send share report - channel closed");
+                                    break;
                                 }
                             }
                             Err(codec_sv2::Error::MissingBytes(_)) => {

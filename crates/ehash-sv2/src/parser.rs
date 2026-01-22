@@ -18,10 +18,8 @@ use framing_sv2::{framing::Sv2Frame, header::Header};
 use parsers_sv2::IsSv2Message;
 
 use crate::messages::{
-    NetworkDifficultyUpdate, ShareReport, ShareReportAck, ShareReportError,
-    CHANNEL_BIT_NETWORK_DIFFICULTY_UPDATE, CHANNEL_BIT_SHARE_REPORT, CHANNEL_BIT_SHARE_REPORT_ACK,
-    CHANNEL_BIT_SHARE_REPORT_ERROR, EHASH_EXTENSION_TYPE, MSG_TYPE_NETWORK_DIFFICULTY_UPDATE,
-    MSG_TYPE_SHARE_REPORT, MSG_TYPE_SHARE_REPORT_ACK, MSG_TYPE_SHARE_REPORT_ERROR,
+    BlockFoundReport, ShareReport, CHANNEL_BIT_BLOCK_FOUND_REPORT, CHANNEL_BIT_SHARE_REPORT,
+    EHASH_EXTENSION_TYPE, MSG_TYPE_BLOCK_FOUND_REPORT, MSG_TYPE_SHARE_REPORT,
 };
 
 /// Error type for ehash message parsing.
@@ -63,9 +61,7 @@ impl From<binary_sv2::Error> for EhashParserError {
 #[repr(u8)]
 pub enum EhashMessageTypes {
     ShareReport = MSG_TYPE_SHARE_REPORT,
-    ShareReportAck = MSG_TYPE_SHARE_REPORT_ACK,
-    ShareReportError = MSG_TYPE_SHARE_REPORT_ERROR,
-    NetworkDifficultyUpdate = MSG_TYPE_NETWORK_DIFFICULTY_UPDATE,
+    BlockFoundReport = MSG_TYPE_BLOCK_FOUND_REPORT,
 }
 
 impl TryFrom<u8> for EhashMessageTypes {
@@ -74,9 +70,7 @@ impl TryFrom<u8> for EhashMessageTypes {
     fn try_from(v: u8) -> Result<Self, Self::Error> {
         match v {
             MSG_TYPE_SHARE_REPORT => Ok(Self::ShareReport),
-            MSG_TYPE_SHARE_REPORT_ACK => Ok(Self::ShareReportAck),
-            MSG_TYPE_SHARE_REPORT_ERROR => Ok(Self::ShareReportError),
-            MSG_TYPE_NETWORK_DIFFICULTY_UPDATE => Ok(Self::NetworkDifficultyUpdate),
+            MSG_TYPE_BLOCK_FOUND_REPORT => Ok(Self::BlockFoundReport),
             _ => Err(EhashParserError::UnexpectedMessage(v)),
         }
     }
@@ -86,25 +80,27 @@ impl TryFrom<u8> for EhashMessageTypes {
 ///
 /// This enum wraps all ehash-specific Sv2 messages and implements the
 /// necessary traits for framing and transmission over NoiseTcpStream.
+///
+/// # Message Types
+/// - `ShareReport` (0x00): Regular share submission
+/// - `BlockFoundReport` (0x01): Share that found a valid Bitcoin block
+///
+/// # Design
+/// - Fire-and-forget: JDC sends, mint processes, no acknowledgments
+/// - Block found status encoded in message type (not a separate field)
 #[derive(Clone, Debug)]
 pub enum EhashMessage<'a> {
-    /// Share report from JDC to mint.
+    /// Share report from JDC to mint (regular share, no block found).
     ShareReport(ShareReport<'a>),
-    /// Acknowledgment of successful share report.
-    ShareReportAck(ShareReportAck),
-    /// Error response for failed share report.
-    ShareReportError(ShareReportError),
-    /// Network difficulty update from JDC to mint.
-    NetworkDifficultyUpdate(NetworkDifficultyUpdate),
+    /// Block found report from JDC to mint (share found a block!).
+    BlockFoundReport(BlockFoundReport<'a>),
 }
 
 impl fmt::Display for EhashMessage<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ShareReport(m) => write!(f, "{}", m),
-            Self::ShareReportAck(m) => write!(f, "{}", m),
-            Self::ShareReportError(m) => write!(f, "{}", m),
-            Self::NetworkDifficultyUpdate(m) => write!(f, "{}", m),
+            Self::BlockFoundReport(m) => write!(f, "{}", m),
         }
     }
 }
@@ -114,11 +110,36 @@ impl EhashMessage<'_> {
     pub fn into_static(self) -> EhashMessage<'static> {
         match self {
             Self::ShareReport(m) => EhashMessage::ShareReport(m.into_static()),
-            Self::ShareReportAck(m) => EhashMessage::ShareReportAck(m.into_static()),
-            Self::ShareReportError(m) => EhashMessage::ShareReportError(m.into_static()),
-            Self::NetworkDifficultyUpdate(m) => {
-                EhashMessage::NetworkDifficultyUpdate(m.into_static())
-            }
+            Self::BlockFoundReport(m) => EhashMessage::BlockFoundReport(m.into_static()),
+        }
+    }
+
+    /// Returns true if this message represents a block-finding share.
+    pub fn is_block_found(&self) -> bool {
+        matches!(self, Self::BlockFoundReport(_))
+    }
+
+    /// Get the difficulty ratio from either message type.
+    pub fn difficulty_ratio(&self) -> f64 {
+        match self {
+            Self::ShareReport(m) => m.difficulty_ratio(),
+            Self::BlockFoundReport(m) => m.difficulty_ratio(),
+        }
+    }
+
+    /// Get the pubkey bytes from either message type.
+    pub fn pubkey_bytes(&self) -> &[u8] {
+        match self {
+            Self::ShareReport(m) => m.pubkey_bytes(),
+            Self::BlockFoundReport(m) => m.pubkey_bytes(),
+        }
+    }
+
+    /// Get the share hash bytes from either message type.
+    pub fn share_hash_bytes(&self) -> &[u8] {
+        match self {
+            Self::ShareReport(m) => m.share_hash_bytes(),
+            Self::BlockFoundReport(m) => m.share_hash_bytes(),
         }
     }
 }
@@ -131,18 +152,14 @@ impl IsSv2Message for EhashMessage<'_> {
     fn message_type(&self) -> u8 {
         match self {
             Self::ShareReport(_) => MSG_TYPE_SHARE_REPORT,
-            Self::ShareReportAck(_) => MSG_TYPE_SHARE_REPORT_ACK,
-            Self::ShareReportError(_) => MSG_TYPE_SHARE_REPORT_ERROR,
-            Self::NetworkDifficultyUpdate(_) => MSG_TYPE_NETWORK_DIFFICULTY_UPDATE,
+            Self::BlockFoundReport(_) => MSG_TYPE_BLOCK_FOUND_REPORT,
         }
     }
 
     fn channel_bit(&self) -> bool {
         match self {
             Self::ShareReport(_) => CHANNEL_BIT_SHARE_REPORT,
-            Self::ShareReportAck(_) => CHANNEL_BIT_SHARE_REPORT_ACK,
-            Self::ShareReportError(_) => CHANNEL_BIT_SHARE_REPORT_ERROR,
-            Self::NetworkDifficultyUpdate(_) => CHANNEL_BIT_NETWORK_DIFFICULTY_UPDATE,
+            Self::BlockFoundReport(_) => CHANNEL_BIT_BLOCK_FOUND_REPORT,
         }
     }
 
@@ -159,9 +176,7 @@ impl GetSize for EhashMessage<'_> {
     fn get_size(&self) -> usize {
         match self {
             Self::ShareReport(m) => m.get_size(),
-            Self::ShareReportAck(m) => m.get_size(),
-            Self::ShareReportError(m) => m.get_size(),
-            Self::NetworkDifficultyUpdate(m) => m.get_size(),
+            Self::BlockFoundReport(m) => m.get_size(),
         }
     }
 }
@@ -174,9 +189,7 @@ impl<'decoder> From<EhashMessage<'decoder>> for EncodableField<'decoder> {
     fn from(m: EhashMessage<'decoder>) -> Self {
         match m {
             EhashMessage::ShareReport(a) => a.into(),
-            EhashMessage::ShareReportAck(a) => a.into(),
-            EhashMessage::ShareReportError(a) => a.into(),
-            EhashMessage::NetworkDifficultyUpdate(a) => a.into(),
+            EhashMessage::BlockFoundReport(a) => a.into(),
         }
     }
 }
@@ -197,9 +210,6 @@ impl<'decoder> binary_sv2::Deserialize<'decoder> for EhashMessage<'decoder> {
     }
 }
 
-// Note: Serialize is provided via From<EhashMessage> -> EncodableField
-// which implements the Encodable trait that provides serialization.
-
 // ============================================================================
 // TryFrom implementations for parsing
 // ============================================================================
@@ -215,17 +225,9 @@ impl<'a> TryFrom<(u8, &'a mut [u8])> for EhashMessage<'a> {
                 let message: ShareReport<'a> = from_bytes(v.1)?;
                 Ok(EhashMessage::ShareReport(message))
             }
-            EhashMessageTypes::ShareReportAck => {
-                let message: ShareReportAck = from_bytes(v.1)?;
-                Ok(EhashMessage::ShareReportAck(message))
-            }
-            EhashMessageTypes::ShareReportError => {
-                let message: ShareReportError = from_bytes(v.1)?;
-                Ok(EhashMessage::ShareReportError(message))
-            }
-            EhashMessageTypes::NetworkDifficultyUpdate => {
-                let message: NetworkDifficultyUpdate = from_bytes(v.1)?;
-                Ok(EhashMessage::NetworkDifficultyUpdate(message))
+            EhashMessageTypes::BlockFoundReport => {
+                let message: BlockFoundReport<'a> = from_bytes(v.1)?;
+                Ok(EhashMessage::BlockFoundReport(message))
             }
         }
     }
@@ -280,21 +282,9 @@ impl<'a> From<ShareReport<'a>> for EhashMessage<'a> {
     }
 }
 
-impl From<ShareReportAck> for EhashMessage<'_> {
-    fn from(v: ShareReportAck) -> Self {
-        EhashMessage::ShareReportAck(v)
-    }
-}
-
-impl From<ShareReportError> for EhashMessage<'_> {
-    fn from(v: ShareReportError) -> Self {
-        EhashMessage::ShareReportError(v)
-    }
-}
-
-impl From<NetworkDifficultyUpdate> for EhashMessage<'_> {
-    fn from(v: NetworkDifficultyUpdate) -> Self {
-        EhashMessage::NetworkDifficultyUpdate(v)
+impl<'a> From<BlockFoundReport<'a>> for EhashMessage<'a> {
+    fn from(v: BlockFoundReport<'a>) -> Self {
+        EhashMessage::BlockFoundReport(v)
     }
 }
 
@@ -311,37 +301,44 @@ mod tests {
         );
         assert_eq!(
             EhashMessageTypes::try_from(0x01).unwrap(),
-            EhashMessageTypes::ShareReportAck
+            EhashMessageTypes::BlockFoundReport
         );
-        assert_eq!(
-            EhashMessageTypes::try_from(0x02).unwrap(),
-            EhashMessageTypes::ShareReportError
-        );
-        assert_eq!(
-            EhashMessageTypes::try_from(0x03).unwrap(),
-            EhashMessageTypes::NetworkDifficultyUpdate
-        );
-        assert!(EhashMessageTypes::try_from(0x04).is_err());
+        // 0x02 and beyond are invalid
+        assert!(EhashMessageTypes::try_from(0x02).is_err());
+        assert!(EhashMessageTypes::try_from(0x03).is_err());
     }
 
     #[test]
-    fn test_is_sv2_message() {
+    fn test_is_sv2_message_share_report() {
         let pubkey: CompressedPubKey = vec![0x02u8; 33].try_into().unwrap();
         let share_hash: U256 = [0xab; 32].into();
-        // ShareReport::new(pubkey, share_hash, share_difficulty, block_found, timestamp, channel_id, sequence_number)
-        let report = ShareReport::new(pubkey, share_hash, 1000, false, 123, 1, 1);
+        let report = ShareReport::new(pubkey, share_hash, 1e-6);
         let msg = EhashMessage::ShareReport(report);
 
         assert_eq!(msg.message_type(), MSG_TYPE_SHARE_REPORT);
-        assert!(msg.channel_bit());
+        assert!(!msg.channel_bit()); // Connection-level message
         assert_eq!(msg.extension_type(), EHASH_EXTENSION_TYPE);
+        assert!(!msg.is_block_found());
+    }
+
+    #[test]
+    fn test_is_sv2_message_block_found() {
+        let pubkey: CompressedPubKey = vec![0x03u8; 33].try_into().unwrap();
+        let share_hash: U256 = [0xcd; 32].into();
+        let report = BlockFoundReport::new(pubkey, share_hash, 1.0);
+        let msg = EhashMessage::BlockFoundReport(report);
+
+        assert_eq!(msg.message_type(), MSG_TYPE_BLOCK_FOUND_REPORT);
+        assert!(!msg.channel_bit());
+        assert_eq!(msg.extension_type(), EHASH_EXTENSION_TYPE);
+        assert!(msg.is_block_found());
     }
 
     #[test]
     fn test_into_static() {
         let pubkey: CompressedPubKey = vec![0x02u8; 33].try_into().unwrap();
         let share_hash: U256 = [0xab; 32].into();
-        let report = ShareReport::new(pubkey, share_hash, 1000, false, 123, 1, 1);
+        let report = ShareReport::new(pubkey, share_hash, 1e-6);
         let msg = EhashMessage::ShareReport(report);
 
         let static_msg: EhashMessage<'static> = msg.into_static();
@@ -350,10 +347,25 @@ mod tests {
 
     #[test]
     fn test_get_size() {
-        let ack = ShareReportAck::new(1, 2, 1000, 0xdeadbeef);
-        let msg = EhashMessage::ShareReportAck(ack);
+        let pubkey: CompressedPubKey = vec![0x02u8; 33].try_into().unwrap();
+        let share_hash: U256 = [0xab; 32].into();
+        let report = ShareReport::new(pubkey, share_hash, 1e-6);
+        let msg = EhashMessage::ShareReport(report);
 
-        // ShareReportAck: channel_id(4) + sequence_number(4) + ehash_amount(8) + quote_id_prefix(8) = 24
-        assert_eq!(msg.get_size(), 24);
+        // ShareReport: pubkey(33) + share_hash(32) + difficulty_ratio(8) = 73
+        assert_eq!(msg.get_size(), 73);
+    }
+
+    #[test]
+    fn test_helper_methods() {
+        let pubkey: CompressedPubKey = vec![0x02u8; 33].try_into().unwrap();
+        let share_hash: U256 = [0xab; 32].into();
+        let ratio = 1.5e-6;
+        let report = ShareReport::new(pubkey, share_hash, ratio);
+        let msg = EhashMessage::ShareReport(report);
+
+        assert_eq!(msg.pubkey_bytes().len(), 33);
+        assert_eq!(msg.share_hash_bytes().len(), 32);
+        assert!((msg.difficulty_ratio() - ratio).abs() < 1e-15);
     }
 }

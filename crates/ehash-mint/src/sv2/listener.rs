@@ -1,14 +1,14 @@
 //! TCP listener for incoming JDC connections.
 //!
 //! This module provides the main listener that accepts connections from JDC
-//! instances and receives ShareReport messages.
+//! instances and receives ShareReport/BlockFoundReport messages.
 //!
 //! NOTE: This is a simplified version using raw TCP. Full Noise/Sv2 framing
 //! integration will be added in a future iteration.
 
 use crate::config::Sv2Config;
 use crate::error::{Error, Result};
-use crate::sv2::{ShareReport, DIFFICULTY_SCALE};
+use crate::sv2::{ShareReport, SHARE_REPORT_SIZE};
 use async_channel::Sender;
 use binary_sv2::Decodable;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,10 +17,6 @@ use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use tracing::{debug, error, info, warn};
-
-/// Size of ShareReport on the wire (90 bytes).
-/// 33 (pubkey) + 32 (hash) + 8 (share_diff) + 1 (block) + 8 (ts) + 4 (ch) + 4 (seq)
-pub const SHARE_REPORT_SIZE: usize = 90;
 
 /// Event sent when a new share report is received.
 #[derive(Debug, Clone)]
@@ -32,54 +28,41 @@ pub struct ShareReportEvent {
 }
 
 /// Owned version of share report data for sending across channels.
+///
+/// This is the simplified format containing only what the mint needs:
+/// - Who to credit (pubkey)
+/// - Deduplication (share_hash)
+/// - Reward calculation (difficulty_ratio, block_found)
 #[derive(Debug, Clone)]
 pub struct ShareReportData {
     /// Miner's compressed pubkey (33 bytes)
     pub pubkey: Vec<u8>,
-    /// Share hash (32 bytes)
+    /// Share hash (32 bytes) - for deduplication
     pub share_hash: Vec<u8>,
-    /// Share difficulty (as f64)
-    pub share_difficulty: f64,
-    /// Network difficulty (as f64) - set from NetworkDifficultyUpdate messages
-    pub network_difficulty: f64,
+    /// Pre-computed difficulty ratio: share_difficulty / network_difficulty
+    pub difficulty_ratio: f64,
     /// Whether a block was found
     pub block_found: bool,
-    /// Unix timestamp
-    pub timestamp: u64,
-    /// Channel ID
-    pub channel_id: u32,
-    /// Sequence number
-    pub sequence_number: u32,
 }
 
 impl ShareReportData {
-    /// Create from ShareReport with a given network difficulty.
-    pub fn from_report_with_difficulty(report: &ShareReport<'_>, network_difficulty: f64) -> Self {
+    /// Create from ShareReport message.
+    pub fn from_share_report(report: &ShareReport<'_>) -> Self {
         Self {
             pubkey: report.pubkey.inner_as_ref().to_vec(),
             share_hash: report.share_hash.inner_as_ref().to_vec(),
-            share_difficulty: report.share_difficulty as f64 / DIFFICULTY_SCALE,
-            network_difficulty,
-            block_found: report.block_found,
-            timestamp: report.timestamp,
-            channel_id: report.channel_id,
-            sequence_number: report.sequence_number,
+            difficulty_ratio: report.difficulty_ratio(),
+            block_found: false,
         }
     }
-}
 
-impl<'a> From<&ShareReport<'a>> for ShareReportData {
-    fn from(report: &ShareReport<'a>) -> Self {
+    /// Create from BlockFoundReport message.
+    pub fn from_block_found_report(report: &crate::sv2::BlockFoundReport<'_>) -> Self {
         Self {
             pubkey: report.pubkey.inner_as_ref().to_vec(),
             share_hash: report.share_hash.inner_as_ref().to_vec(),
-            share_difficulty: report.share_difficulty as f64 / DIFFICULTY_SCALE,
-            // Network difficulty must be set separately via NetworkDifficultyUpdate
-            network_difficulty: 0.0,
-            block_found: report.block_found,
-            timestamp: report.timestamp,
-            channel_id: report.channel_id,
-            sequence_number: report.sequence_number,
+            difficulty_ratio: report.difficulty_ratio(),
+            block_found: true,
         }
     }
 }
@@ -187,9 +170,6 @@ async fn handle_connection(
     info!(connection_id, "Connection handler started");
 
     let mut buf = vec![0u8; SHARE_REPORT_SIZE];
-    // Note: In the raw TCP listener, we don't receive NetworkDifficultyUpdate messages,
-    // so network difficulty defaults to 1.0. The Noise listener properly handles updates.
-    let current_network_difficulty: f64 = 1.0;
 
     loop {
         tokio::select! {
@@ -205,19 +185,13 @@ async fn handle_connection(
                             Ok(report) => {
                                 debug!(
                                     connection_id,
-                                    channel_id = report.channel_id,
-                                    sequence_number = report.sequence_number,
-                                    share_difficulty = report.share_difficulty_f64(),
-                                    block_found = report.block_found,
+                                    difficulty_ratio = report.difficulty_ratio(),
                                     "Received share report"
                                 );
 
                                 let event = ShareReportEvent {
                                     connection_id,
-                                    report: ShareReportData::from_report_with_difficulty(
-                                        &report,
-                                        current_network_difficulty,
-                                    ),
+                                    report: ShareReportData::from_share_report(&report),
                                 };
 
                                 if share_tx.send(event).await.is_err() {

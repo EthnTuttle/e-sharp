@@ -95,10 +95,9 @@ impl EhashCdkMint {
         let share_hash_hex = hex::encode(&report.share_hash);
         let pubkey_hex = hex::encode(&report.pubkey);
 
-        // Calculate ehash amount
+        // Calculate ehash amount from difficulty ratio
         let amount = calculate_ehash_amount(
-            report.share_difficulty,
-            report.network_difficulty,
+            report.difficulty_ratio,
             report.block_found,
             &self.config,
         );
@@ -152,6 +151,7 @@ impl EhashCdkMint {
             quote_id = %acquired_quote.id,
             amount = amount,
             pubkey = %&pubkey_hex[..16.min(pubkey_hex.len())],
+            difficulty_ratio = report.difficulty_ratio,
             block_found = report.block_found,
             "Created ehash quote"
         );
@@ -211,12 +211,8 @@ mod tests {
         ShareReportData {
             pubkey: vec![0x02; 33], // Dummy compressed pubkey
             share_hash: vec![0xab; 32],
-            share_difficulty: 1e12,
-            network_difficulty: 1e15,
+            difficulty_ratio: 0.001, // 0.1% of network difficulty
             block_found: false,
-            timestamp: 1700000000,
-            channel_id: 1,
-            sequence_number: 42,
         }
     }
 
