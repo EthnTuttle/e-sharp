@@ -6,11 +6,13 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tracing::info;
 
-use super::{Service, find_binary, write_config_file};
+use super::{find_binary, write_config_file, Service};
 use crate::config::JdcConfig;
 use crate::polling::poll_tcp_port;
 use crate::process::ProcessManager;
-use crate::test_keys::{TEST_AUTHORITY_PUBLIC_KEY, TEST_COINBASE_ADDRESS};
+use crate::test_keys::{
+    test_authority_public_key_hex, TEST_AUTHORITY_PUBLIC_KEY, TEST_COINBASE_ADDRESS,
+};
 
 /// ehash-jdc service.
 pub struct JdcService {
@@ -20,6 +22,8 @@ pub struct JdcService {
     jds_port: u16,
     /// Bitcoin data directory (contains regtest/node.sock for IPC)
     bitcoin_data_dir: PathBuf,
+    /// ehash-mint Sv2 port (for share reporting)
+    mint_sv2_port: Option<u16>,
 }
 
 impl JdcService {
@@ -37,13 +41,34 @@ impl JdcService {
             pool_port,
             jds_port,
             bitcoin_data_dir,
+            mint_sv2_port: None,
         }
     }
 
+    /// Creates a new JDC service with ehash-mint integration.
+    pub fn with_mint(mut self, mint_sv2_port: u16) -> Self {
+        self.mint_sv2_port = Some(mint_sv2_port);
+        self
+    }
+
     async fn write_jdc_config(&self) -> anyhow::Result<PathBuf> {
-        // Note: The [ehash] section with ehash_mint connection will be added once
-        // the JDC fork is updated to support sending EhashShareReport messages.
-        // For now, JDC runs in standard mode without mint integration.
+        // Build the ehash_mint section if configured
+        let ehash_mint_section = match self.mint_sv2_port {
+            Some(port) => format!(
+                r#"
+# ehash-mint integration for ecash token issuance
+[ehash_mint]
+enabled = true
+address = "127.0.0.1"
+port = {port}
+authority_pubkey = "{pub_key}"
+"#,
+                port = port,
+                pub_key = test_authority_public_key_hex()
+            ),
+            None => String::new(),
+        };
+
         let config_content = format!(
             r#"# ehash-jdc configuration for ehash-dev
 listen_address = "0.0.0.0"
@@ -66,13 +91,14 @@ data_dir = "{bitcoin_data_dir}"
 [[coinbase_outputs]]
 output_type = "P2WPKH"
 data = "{coinbase}"
-"#,
+{ehash_mint_section}"#,
             port = self.config.port,
             pool_port = self.pool_port,
             jds_port = self.jds_port,
             pub_key = TEST_AUTHORITY_PUBLIC_KEY,
             bitcoin_data_dir = self.bitcoin_data_dir.display(),
             coinbase = TEST_COINBASE_ADDRESS,
+            ehash_mint_section = ehash_mint_section,
         );
 
         write_config_file(&self.data_dir, "ehash-jdc", &config_content).await

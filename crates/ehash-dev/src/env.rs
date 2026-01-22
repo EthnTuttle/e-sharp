@@ -78,14 +78,13 @@ impl DevEnvironment {
         self.start_service(&jds).await?;
 
         // 4. Start ehash-jdc (connects to bitcoin-node via IPC)
-        let jdc = JdcService::new(
+        let mut jdc = JdcService::new(
             self.config.jdc.clone(),
             self.config.data_dir.clone(),
             self.config.pool.port,
             self.config.jds.port,
             self.config.bitcoind_data_dir(),
         );
-        self.start_service(&jdc).await?;
 
         // 5. Start ehash-mint (receives share reports from JDC)
         if self.config.ehash_mint.enabled {
@@ -94,7 +93,12 @@ impl DevEnvironment {
                 self.config.data_dir.clone(),
             );
             self.start_service(&mint).await?;
+
+            // Configure JDC to connect to mint
+            jdc = jdc.with_mint(self.config.ehash_mint.sv2_port);
         }
+
+        self.start_service(&jdc).await?;
 
         // 6. Start ehash-translator
         let translator = TranslatorService::new(
