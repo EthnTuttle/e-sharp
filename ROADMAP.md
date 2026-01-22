@@ -6,6 +6,7 @@ High-level project goals and status for the ehash mining protocol implementation
 
 ### Completed
 - [x] **ehash-core**: EhashPubkey type, bech32 "hpub" encoding, username parsing
+- [x] **ehash-sv2**: Simplified Sv2 message protocol (ShareReport, BlockFoundReport)
 - [x] **sv2-apps fork patches**: JDC and Translator modified to forward hpub via `user_identity`
 - [x] **ehash-dev**: Test environment orchestration (bitcoind, pool, JDS, JDC, translator, mujina, ehash-mint)
 - [x] **Phase 1**: Simplified fork maintenance (using user_identity instead of TLV extensions)
@@ -47,7 +48,7 @@ The following minimal patches were applied to the sv2-apps fork:
 **JDC (`jd-client`):**
 - Parses hpub from `user_identity` on channel setup
 - Stores channel_id → EhashPubkey mapping
-- Sends `EhashShareReport` to configured ehash-mint endpoint on valid shares
+- Sends share reports to configured ehash-mint endpoint on valid shares
 
 ### Tasks
 - [x] Configure translator to pass through `user_identity` field
@@ -68,7 +69,12 @@ The following minimal patches were applied to the sv2-apps fork:
 ```
 [SV1 Miner] ──> [Translator] ──> [JDC] ──> [Pool]
                                    │
-                          (EhashShareReport)
+                          (async channel)
+                                   │
+                                   v
+                          [ehash-mint task]
+                                   │
+                         (ShareReport/BlockFoundReport)
                                    │
                                    v
                             [ehash-mint]
@@ -78,40 +84,51 @@ The following minimal patches were applied to the sv2-apps fork:
                             [Miner Wallet]
 ```
 
-### EhashShareReport Message
+### ehash-sv2 Message Protocol
 
-Sent from JDC to ehash-mint over Sv2 wire protocol:
+Fire-and-forget design: JDC sends, mint processes, no acknowledgment needed.
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `pubkey` | CompressedPubKey (33 bytes) | Miner's ehash pubkey |
-| `share_hash` | U256 (32 bytes) | Unique share identifier |
-| `share_difficulty` | u64 | Share difficulty (scaled by 1e9) |
-| `network_difficulty` | u64 | Network difficulty (scaled by 1e9) |
-| `block_found` | bool | Whether this share found a block |
-| `timestamp` | u64 | Unix timestamp |
-| `channel_id` | u32 | Channel ID for this share |
+**Wire Format (73 bytes for both message types):**
+```
++-------------------+--------+------------------------------------------+
+| Field             | Bytes  | Description                              |
++-------------------+--------+------------------------------------------+
+| pubkey            | 33     | Miner's compressed secp256k1 pubkey      |
+| share_hash        | 32     | SHA256d hash of the share (deduplication)|
+| difficulty_ratio  | 8      | share_difficulty / network_difficulty    |
++-------------------+--------+------------------------------------------+
+```
+
+**Message Types:**
+- `ShareReport` (0x00): Regular share submission
+- `BlockFoundReport` (0x01): Share that found a block
+
+**Key design decisions:**
+- `difficulty_ratio` pre-computed by JDC (avoids scaling issues with large network difficulty)
+- Block found status encoded in message type (saves 1 byte, cleaner semantics)
+- No timestamp, channel_id, sequence_number (mint doesn't need them)
+- Extension type: 0x0100
 
 ### Amount Calculation
 
 ```
-amount = (share_difficulty / network_difficulty) * base_reward * multiplier
+amount = difficulty_ratio * base_reward * multiplier
 ```
 
-Where `multiplier` is `block_bonus_multiplier` if block_found is true, otherwise 1.
+Where `multiplier` is `block_bonus_multiplier` if BlockFoundReport, otherwise 1.
 Minimum amount is always 1 ehash per valid share.
 
 ### Tasks
-- [x] Create `ehash-mint` crate structure
-- [x] Define `EhashShareReport` message type using binary_sv2
+- [x] Create `ehash-sv2` crate with message protocol
+- [x] Define `ShareReport` and `BlockFoundReport` message types
 - [x] Add `CompressedPubKey` type to stratum fork (33-byte compressed secp256k1)
 - [x] Implement amount calculation with block bonus multiplier
 - [x] Create `QuoteManager` for tracking quotes (in-memory stub)
-- [x] Integrate CDK for actual ecash minting (commit 944d0c1)
+- [x] Integrate CDK for actual ecash minting
 - [x] Create PAID quotes with payment type "ehash" on valid shares
-- [x] Implement Sv2 Noise protocol handshake (commit 07fe949)
-- [x] Implement Sv2 framing with StandardNoiseDecoder (commit 07fe949)
-- [x] Add ehash-mint to ehash-dev orchestration (commit 0015cc2)
+- [x] Implement Sv2 Noise protocol handshake
+- [x] Implement Sv2 framing with StandardNoiseDecoder
+- [x] Add ehash-mint to ehash-dev orchestration
 - [x] Serve standard Cashu HTTP API via cdk-axum
 
 ---
@@ -120,30 +137,56 @@ Minimum amount is always 1 ehash per valid share.
 
 **Goal**: Complete functional flow from SV1 miner through the full stack with validated e2e tests.
 
+### JDC ehash Integration (Completed Infrastructure)
+
+The JDC `ehash_mint` module provides:
+- `EhashPubkeyStore`: Maps (downstream_id, channel_id) → EhashPubkey
+- `ShareReportData`: Internal representation (pubkey + hash + ratio + block_found)
+- Bounded async channel (10k capacity) for non-blocking share reports
+- `start_mint_task()`: Dedicated task for mint communication
+- `create_share_report()`: Helper for creating reports from validation data
+
+**Non-blocking design:**
+1. Share validation happens on hot path
+2. Share data sent through async channel (try_send, non-blocking)
+3. Dedicated task handles Noise connection to mint
+4. If channel full, share report dropped (share already validated by pool)
+
 ### Remaining Work
 
-The ehash-mint is ready to receive `EhashShareReport` messages over Sv2 Noise. The remaining work is in the sv2-apps fork to make JDC send these messages:
+1. **Wire up share validation** - After a share is validated:
+   - Look up the ehash pubkey from `EhashPubkeyStore`
+   - Compute `difficulty_ratio = share_difficulty / network_difficulty`
+   - Call `try_send()` on the report channel
 
-1. **Add ehash-mint config to JDC**: `[ehash_mint]` section with address and port
-2. **Create Sv2 client in JDC**: Connect to ehash-mint using Noise protocol (as initiator)
-3. **Send EhashShareReport on valid shares**: Wire up JDC's share acceptance logic
+2. **Store hpub after channel opens** - Currently parsed but stored with `let _ehash_pubkey = hpub;`
+   - Need to store in `ChannelManagerData` after channel_id is assigned
+
+3. **Establish Noise connection** - The dedicated task currently logs, needs real connection:
+   - Connect to ehash-mint using Noise NX as initiator
+   - Use `NoiseTcpStream<EhashMessage>` for framing
+   - Handle reconnection on failure
+
+### Tasks
+- [x] Add `ehash_mint` config to JDC (sv2-apps fork)
+- [x] Create `EhashPubkeyStore` for channel → pubkey mapping
+- [x] Create async channel for non-blocking share reports
+- [x] Create dedicated task for mint communication
+- [ ] Store hpub in `EhashPubkeyStore` after channel opens
+- [ ] Wire up share validation to send reports through channel
+- [ ] Implement Noise client connection to mint in dedicated task
+- [ ] E2E test: share submitted → quote created → verifiable by pubkey
+- [ ] Add ehash-dev scenario for multi-miner testing
+- [ ] Test block bonus multiplier on block-finding shares
 
 ### Test Scenarios
 - [ ] SV1 miner connects with `hpub1...worker1` username
 - [ ] Translator forwards hpub in upstream channel's `user_identity`
 - [ ] JDC parses pubkey and stores channel mapping
-- [ ] JDC sends `EhashShareReport` to mint on valid share
+- [ ] JDC sends ShareReport to mint on valid share
+- [ ] JDC sends BlockFoundReport when block is found
 - [ ] Mint creates PAID quote for miner's pubkey
 - [ ] Multi-miner scenario with distinct hpubs
-
-### Tasks
-- [ ] Add `ehash_mint_address` config to JDC (sv2-apps fork)
-- [ ] Implement Sv2 Noise client in JDC to connect to mint
-- [ ] Send EhashShareReport messages on valid shares
-- [ ] E2E test: share submitted → quote created → verifiable by pubkey
-- [ ] Add ehash-dev scenario for multi-miner testing
-- [ ] Logging/metrics for pubkey association and quote creation
-- [ ] Test block bonus multiplier on block-finding shares
 
 ---
 
@@ -223,7 +266,7 @@ Extend protocol with:
 ### Tasks
 - [ ] Patch sv2-apps pool to parse hpub from `user_identity` in channel setup
 - [ ] Store channel_id -> pubkey mapping in pool
-- [ ] Pool sends `EhashShareReport` to mint on valid shares
+- [ ] Pool sends ShareReport/BlockFoundReport to mint on valid shares
 - [ ] Block detection and `PayoutReceived` signaling to mint
 - [ ] E2E test: miner -> pool -> mint quote creation -> keyset rotation on block
 
