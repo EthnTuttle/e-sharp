@@ -5,6 +5,7 @@ members = [
     "crates/ehash-cli",
     "crates/ehash-dev",
     "crates/ehash-mint",
+    "crates/ehash-sv2",
     "crates/ehash-utils",
     "crates/portalloc",
 ]
@@ -26,6 +27,7 @@ ehash-core = { path = "crates/ehash-core" }
 ehash-cli = { path = "crates/ehash-cli" }
 ehash-dev = { path = "crates/ehash-dev" }
 ehash-mint = { path = "crates/ehash-mint" }
+ehash-sv2 = { path = "crates/ehash-sv2" }
 ehash-utils = { path = "crates/ehash-utils" }
 portalloc = { path = "crates/portalloc" }
 

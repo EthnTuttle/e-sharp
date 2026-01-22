@@ -1,0 +1,21 @@
+[package]
+name = "ehash-sv2"
+version = "0.1.0"
+edition = "2021"
+description = "Sv2 message types and framing for ehash protocol"
+license = "MIT"
+
+[dependencies]
+# Binary serialization (from workspace)
+binary_sv2.workspace = true
+
+# Sv2 framing (from workspace)
+framing_sv2.workspace = true
+
+# Parser traits (IsSv2Message) (from workspace)
+parsers_sv2.workspace = true
+
+# For Display impls
+hex = "0.4"
+
+[dev-dependencies]

@@ -1442,6 +1442,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ehash-sv2"
+version = "0.1.0"
+dependencies = [
+ "binary_sv2",
+ "framing_sv2",
+ "hex",
+ "parsers_sv2",
+]
+
+[[package]]
 name = "ehash-utils"
 version = "0.1.0"
 dependencies = [
