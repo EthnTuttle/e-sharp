@@ -10,6 +10,7 @@ ehash is a system for issuing ecash tokens (Cashu) for mining shares using Strat
 e#/
 ├── crates/
 │   ├── ehash-core/       # Core types: EhashPubkey, bech32 "hpub" encoding
+│   ├── ehash-sv2/        # Sv2 message protocol for JDC↔mint communication
 │   ├── ehash-mint/       # Ecash mint daemon for share issuance
 │   ├── ehash-dev/        # Development environment orchestrator
 │   ├── ehash-cli/        # CLI tools (extends cdk-cli)
@@ -32,24 +33,46 @@ Core types and utilities:
 - Bech32 "hpub" encoding/decoding (`hpub1...`)
 - Username parsing: `hpub1<bech32>.workername` format
 
+### ehash-sv2
+Sv2 message protocol for JDC-to-mint communication:
+- `ShareReport` (0x00): Regular share submission (73 bytes)
+- `BlockFoundReport` (0x01): Share that found a block (73 bytes)
+- Fire-and-forget design: JDC sends, mint processes, no ack/error
+- Extension type: 0x0100
+
+**Wire format (both message types):**
+```
++-------------------+--------+------------------------------------------+
+| Field             | Bytes  | Description                              |
++-------------------+--------+------------------------------------------+
+| pubkey            | 33     | Miner's compressed secp256k1 pubkey      |
+| share_hash        | 32     | SHA256d hash of the share (deduplication)|
+| difficulty_ratio  | 8      | share_difficulty / network_difficulty    |
++-------------------+--------+------------------------------------------+
+| Total             | 73     |                                          |
++-------------------+--------+------------------------------------------+
+```
+
 ### ehash-mint
 Ecash mint daemon that:
 1. Listens for Sv2 connections from JDC (Noise protocol)
-2. Receives `EhashShareReport` messages with share data
+2. Receives ShareReport/BlockFoundReport messages
 3. Creates pre-paid ecash quotes for valid shares
 4. Serves standard Cashu HTTP API for token operations
 
 **Key files:**
-- `src/sv2/messages.rs` - `EhashShareReport` message type using binary_sv2
 - `src/sv2/listener.rs` - TCP listener for JDC connections
+- `src/sv2/noise_listener.rs` - Noise-encrypted Sv2 listener
 - `src/mint/amount.rs` - Token amount calculation
 - `src/mint/quote.rs` - Quote management
 
 **Amount formula:**
 ```
-amount = (share_difficulty / network_difficulty) * base_reward * multiplier
+amount = difficulty_ratio * base_reward * multiplier
 ```
-Where `multiplier` is `block_bonus_multiplier` if a block was found, otherwise 1.
+Where:
+- `difficulty_ratio` = share_difficulty / network_difficulty (pre-computed by JDC)
+- `multiplier` = `block_bonus_multiplier` if block found, otherwise 1
 
 ### ehash-dev
 Development environment manager (devimint-style):
@@ -97,23 +120,30 @@ just sync-forks     # Sync fork submodules to upstream
 ```
 [SV1 Miner] ---> [Translator] ---> [JDC] ---> [Pool]
                                     |
+                                    v (async channel, non-blocking)
+                              [ehash-mint task]
+                                    |
+                              (Noise TCP)
                                     v
-                              [ehash-mint]
+                              [ehash-mint daemon]
                                     |
                               (Cashu HTTP API)
                                     |
                               [Miner Wallet]
 ```
 
-### EhashShareReport Message
-Sent from JDC to ehash-mint over Sv2:
-- `pubkey`: 33-byte compressed secp256k1 (miner's ehash pubkey)
-- `share_hash`: 32-byte U256 (unique share identifier)
-- `share_difficulty`: u64 (scaled by 1e9)
-- `network_difficulty`: u64 (scaled by 1e9)
-- `block_found`: bool
-- `timestamp`: u64 (unix timestamp)
-- `channel_id`: u32
+### JDC ehash Integration
+
+**Non-blocking design:**
+1. Share validation happens on hot path
+2. Share data sent through async channel (bounded, 10k capacity)
+3. Dedicated task handles Noise connection to mint
+4. If channel full, share report dropped (share already validated by pool)
+
+**Key components in JDC:**
+- `ehash_mint/mod.rs` - Client, pubkey store, share report types
+- `EhashPubkeyStore` - Maps (downstream_id, channel_id) → EhashPubkey
+- `ShareReportData` - Internal representation: pubkey + hash + ratio + block_found
 
 ### Fork Dependencies
 The workspace uses `[patch]` in Cargo.toml to redirect all stratum git dependencies to local forks. This ensures consistent types across all crates.
@@ -124,19 +154,22 @@ See `ROADMAP.md` for detailed phase planning.
 
 **Completed:**
 - ehash-core with EhashPubkey and hpub encoding
-- ehash-mint daemon structure with Sv2 listener
+- ehash-sv2 message protocol (simplified, fire-and-forget)
+- ehash-mint daemon with Sv2 listener and quote management
 - ehash-dev environment orchestration
+- JDC ehash_mint module with async channel design
 - Simplified fork maintenance (user_identity instead of TLV)
 
 **In Progress:**
+- Wire up JDC share validation to send ShareReports
+- Establish Noise connection from JDC to mint
 - CDK integration for actual ecash minting
-- Sv2 Noise protocol for mint listener
-- Keyset lifecycle management
 
 ## Testing
 
 ```bash
 # Unit tests
+cargo test -p ehash-sv2
 cargo test -p ehash-mint
 cargo test -p ehash-core
 
