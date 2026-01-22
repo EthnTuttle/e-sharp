@@ -16,6 +16,7 @@ path = "src/lib.rs"
 [dependencies]
 # Internal crates
 ehash-core = { workspace = true }
+ehash-sv2 = { workspace = true }
 
 # Stratum V2 dependencies
 stratum-apps = { workspace = true }

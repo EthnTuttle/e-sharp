@@ -1,18 +1,17 @@
-//! Sv2 Noise-encrypted TCP listener for EhashShareReport messages.
+//! Sv2 Noise-encrypted TCP listener for ehash messages.
 //!
 //! This module provides a proper Sv2-compliant listener that:
 //! 1. Accepts TCP connections from JDC
 //! 2. Performs Noise NX handshake as responder
 //! 3. Receives encrypted Sv2 frames
-//! 4. Decodes EhashShareReport messages
+//! 4. Decodes ShareReport and NetworkDifficultyUpdate messages
 
 use crate::config::Sv2Config;
 use crate::error::{Error, Result};
 use crate::sv2::listener::{ShareReportData, ShareReportEvent};
-use crate::sv2::messages::{EhashShareReport, DIFFICULTY_SCALE};
+use crate::sv2::{EhashMessage, DIFFICULTY_SCALE};
 
 use async_channel::Sender;
-use binary_sv2::Decodable;
 use codec_sv2::{HandshakeRole, StandardNoiseDecoder, StandardSv2Frame, State};
 use framing_sv2::framing::HandShakeFrame;
 use noise_sv2::{Responder, ELLSWIFT_ENCODING_SIZE};
@@ -159,8 +158,8 @@ async fn handle_noise_connection(
     // Split the stream for reading/writing
     let (mut reader, mut writer) = stream.split();
 
-    // Initialize decoder (encoder not needed for receive-only)
-    let mut decoder = StandardNoiseDecoder::<EhashShareReport<'static>>::new();
+    // Initialize decoder for EhashMessage
+    let mut decoder = StandardNoiseDecoder::<EhashMessage<'static>>::new();
 
     // Initialize state with responder role
     let mut state = State::initialized(HandshakeRole::Responder(responder.clone()));
@@ -240,9 +239,12 @@ async fn handle_noise_connection(
     info!(connection_id, "Noise handshake complete, entering transport mode");
 
     // Reset decoder for transport mode
-    let mut decoder = StandardNoiseDecoder::<EhashShareReport<'static>>::new();
+    let mut decoder = StandardNoiseDecoder::<EhashMessage<'static>>::new();
 
-    // ===== Transport Mode - Receive encrypted share reports =====
+    // Track current network difficulty (updated via NetworkDifficultyUpdate messages)
+    let mut current_network_difficulty: f64 = 1.0;
+
+    // ===== Transport Mode - Receive encrypted ehash messages =====
     loop {
         let expected_len = decoder.writable_len();
         let mut buf = vec![0u8; expected_len];
@@ -260,52 +262,75 @@ async fn handle_noise_connection(
                         match decoder.next_frame(&mut state) {
                             Ok(frame) => {
                                 // Convert to Sv2Frame
-                                let mut sv2_frame: StandardSv2Frame<EhashShareReport<'static>> = frame
+                                let mut sv2_frame: StandardSv2Frame<EhashMessage<'static>> = frame
                                     .try_into()
                                     .map_err(|_| Error::Sv2Protocol("Failed to convert to Sv2Frame".to_string()))?;
 
-                                // Get header and payload
+                                // Get header info
                                 let header = sv2_frame.get_header()
                                     .ok_or_else(|| Error::Sv2Protocol("Missing frame header".to_string()))?;
 
+                                let msg_type = header.msg_type();
+                                let ext_type = header.ext_type();
+
                                 debug!(
                                     connection_id,
-                                    msg_type = header.msg_type(),
-                                    ext_type = header.ext_type(),
+                                    msg_type = msg_type,
+                                    ext_type = ext_type,
                                     "Received Sv2 frame"
                                 );
 
-                                // Parse the EhashShareReport from payload
+                                // Parse payload into EhashMessage
                                 let mut payload_bytes = sv2_frame.payload().to_vec();
-                                let report = EhashShareReport::from_bytes(&mut payload_bytes)
-                                    .map_err(|e| Error::Sv2Protocol(format!("Failed to decode EhashShareReport: {:?}", e)))?;
+                                let message: EhashMessage<'_> = (msg_type, payload_bytes.as_mut_slice())
+                                    .try_into()
+                                    .map_err(|e| Error::Sv2Protocol(format!("Failed to parse EhashMessage: {:?}", e)))?;
 
-                                debug!(
-                                    connection_id,
-                                    channel_id = report.channel_id,
-                                    share_difficulty = report.share_difficulty_f64(),
-                                    block_found = report.block_found,
-                                    "Received share report"
-                                );
+                                match message {
+                                    EhashMessage::ShareReport(report) => {
+                                        debug!(
+                                            connection_id,
+                                            channel_id = report.channel_id,
+                                            share_difficulty = report.share_difficulty_f64(),
+                                            block_found = report.block_found,
+                                            "Received ShareReport"
+                                        );
 
-                                // Convert to ShareReportData and send
-                                let event = ShareReportEvent {
-                                    connection_id,
-                                    report: ShareReportData {
-                                        pubkey: report.pubkey.inner_as_ref().to_vec(),
-                                        share_hash: report.share_hash.inner_as_ref().to_vec(),
-                                        share_difficulty: report.share_difficulty as f64 / DIFFICULTY_SCALE,
-                                        network_difficulty: report.network_difficulty as f64 / DIFFICULTY_SCALE,
-                                        block_found: report.block_found,
-                                        timestamp: report.timestamp,
-                                        channel_id: report.channel_id,
-                                        sequence_number: 0, // Not in new message format
-                                    },
-                                };
+                                        // Create event with current network difficulty
+                                        let event = ShareReportEvent {
+                                            connection_id,
+                                            report: ShareReportData {
+                                                pubkey: report.pubkey.inner_as_ref().to_vec(),
+                                                share_hash: report.share_hash.inner_as_ref().to_vec(),
+                                                share_difficulty: report.share_difficulty as f64 / DIFFICULTY_SCALE,
+                                                network_difficulty: current_network_difficulty,
+                                                block_found: report.block_found,
+                                                timestamp: report.timestamp,
+                                                channel_id: report.channel_id,
+                                                sequence_number: report.sequence_number,
+                                            },
+                                        };
 
-                                if share_tx.send(event).await.is_err() {
-                                    error!(connection_id, "Failed to send share report - channel closed");
-                                    break;
+                                        if share_tx.send(event).await.is_err() {
+                                            error!(connection_id, "Failed to send share report - channel closed");
+                                            break;
+                                        }
+                                    }
+                                    EhashMessage::NetworkDifficultyUpdate(update) => {
+                                        let new_diff = update.network_difficulty as f64 / DIFFICULTY_SCALE;
+                                        info!(
+                                            connection_id,
+                                            old_difficulty = current_network_difficulty,
+                                            new_difficulty = new_diff,
+                                            block_height = update.block_height,
+                                            "NetworkDifficultyUpdate received"
+                                        );
+                                        current_network_difficulty = new_diff;
+                                    }
+                                    EhashMessage::ShareReportAck(_) | EhashMessage::ShareReportError(_) => {
+                                        // These are response messages - shouldn't receive them from JDC
+                                        warn!(connection_id, "Received unexpected response message from JDC");
+                                    }
                                 }
                             }
                             Err(codec_sv2::Error::MissingBytes(_)) => {

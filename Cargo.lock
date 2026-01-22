@@ -1425,6 +1425,7 @@ dependencies = [
  "codec_sv2",
  "config",
  "ehash-core",
+ "ehash-sv2",
  "framing_sv2",
  "futures",
  "hex",

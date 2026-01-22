@@ -41,9 +41,21 @@ pub mod parser;
 
 // Re-export main types
 pub use messages::{
-    NetworkDifficultyUpdate, ShareReport, ShareReportAck, ShareReportError, DIFFICULTY_SCALE,
-    EHASH_EXTENSION_TYPE, MSG_TYPE_NETWORK_DIFFICULTY_UPDATE, MSG_TYPE_SHARE_REPORT,
-    MSG_TYPE_SHARE_REPORT_ACK, MSG_TYPE_SHARE_REPORT_ERROR,
+    NetworkDifficultyUpdate,
+    ShareReport,
+    ShareReportAck,
+    ShareReportError,
+    // Constants
+    CHANNEL_BIT_NETWORK_DIFFICULTY_UPDATE,
+    CHANNEL_BIT_SHARE_REPORT,
+    CHANNEL_BIT_SHARE_REPORT_ACK,
+    CHANNEL_BIT_SHARE_REPORT_ERROR,
+    DIFFICULTY_SCALE,
+    EHASH_EXTENSION_TYPE,
+    MSG_TYPE_NETWORK_DIFFICULTY_UPDATE,
+    MSG_TYPE_SHARE_REPORT,
+    MSG_TYPE_SHARE_REPORT_ACK,
+    MSG_TYPE_SHARE_REPORT_ERROR,
 };
 
 pub use parser::{EhashMessage, EhashMessageTypes, EhashParserError};
