@@ -35,12 +35,41 @@ impl TranslatorService {
         // ensures each miner gets their own upstream channel.
         let config_content = format!(
             r#"# ehash-translator configuration for ehash-dev
+# SV1 downstream connection (miners connect here)
 downstream_address = "0.0.0.0"
 downstream_port = {port}
+
+# Version support
+max_supported_version = 2
+min_supported_version = 2
+
+# Extranonce2 size for downstream miners
+downstream_extranonce2_size = 4
+
+# User identity (empty - miners provide their own via username)
 user_identity = ""
+
+# Each miner gets their own channel (required for per-miner ehash tracking)
 aggregate_channels = false
+
+# Protocol extensions
+supported_extensions = [
+    0x0002,  # Worker-Specific Hashrate Tracking
+]
+required_extensions = [
+    0x0002,  # Worker-Specific Hashrate Tracking
+]
+
+# Difficulty settings
+[downstream_difficulty_config]
+min_individual_miner_hashrate = 1_000_000_000.0
+shares_per_minute = 60.0
 enable_vardiff = false
 
+# Job keepalive interval
+job_keepalive_interval_secs = 60
+
+# Upstream JDC connection
 [[upstreams]]
 address = "127.0.0.1"
 port = {upstream_port}

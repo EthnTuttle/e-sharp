@@ -78,20 +78,38 @@ pub struct EhashMintDaemon {
     settings: Settings,
     /// Quote manager for processing shares
     quote_manager: Arc<QuoteManager>,
-    /// Sv2 listener
-    sv2_listener: Arc<Sv2Listener>,
+    /// Noise Sv2 listener (production, encrypted)
+    noise_listener: Arc<NoiseSv2Listener>,
 }
 
 impl EhashMintDaemon {
     /// Create a new daemon with the given settings.
+    ///
+    /// # Panics
+    /// Panics if the authority keys in the config are invalid.
     pub fn new(settings: Settings) -> Self {
         let quote_manager = Arc::new(QuoteManager::new(settings.mint.clone()));
-        let sv2_listener = Arc::new(Sv2Listener::new(settings.sv2.clone()));
+        
+        // Parse authority keys from config
+        let authority_public_key = settings
+            .sv2
+            .authority_public_key_bytes()
+            .expect("Invalid authority public key in config");
+        let authority_secret_key = settings
+            .sv2
+            .authority_secret_key_bytes()
+            .expect("Invalid authority secret key in config");
+        
+        let noise_listener = Arc::new(NoiseSv2Listener::new(
+            settings.sv2.clone(),
+            authority_public_key,
+            authority_secret_key,
+        ));
 
         Self {
             settings,
             quote_manager,
-            sv2_listener,
+            noise_listener,
         }
     }
 
@@ -109,11 +127,11 @@ impl EhashMintDaemon {
         // Create channel for share reports
         let (share_tx, share_rx) = async_channel::bounded(1000);
 
-        // Start the Sv2 listener
-        let listener = self.sv2_listener.clone();
+        // Start the Noise Sv2 listener
+        let listener = self.noise_listener.clone();
         let listener_handle = tokio::spawn(async move {
             if let Err(e) = listener.run(share_tx).await {
-                error!("Sv2 listener error: {}", e);
+                error!("Noise Sv2 listener error: {}", e);
             }
         });
 
@@ -149,7 +167,7 @@ impl EhashMintDaemon {
         }
 
         // Shutdown
-        self.sv2_listener.shutdown();
+        self.noise_listener.shutdown();
         cleanup_handle.abort();
 
         info!("ehash-mint daemon stopped");
@@ -199,8 +217,8 @@ impl EhashMintDaemon {
         &self.quote_manager
     }
 
-    /// Get the Sv2 listener for external access.
-    pub fn sv2_listener(&self) -> &Arc<Sv2Listener> {
-        &self.sv2_listener
+    /// Get the Noise Sv2 listener for external access.
+    pub fn noise_listener(&self) -> &Arc<NoiseSv2Listener> {
+        &self.noise_listener
     }
 }

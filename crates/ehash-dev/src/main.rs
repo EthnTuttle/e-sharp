@@ -80,6 +80,7 @@ async fn main() -> anyhow::Result<()> {
     // Override data_dir if specified
     if let Some(data_dir) = args.data_dir {
         config.data_dir = data_dir;
+        config.data_dir_is_user_specified = true;
     }
 
     match args.command {

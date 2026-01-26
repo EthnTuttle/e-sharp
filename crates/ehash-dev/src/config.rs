@@ -1,5 +1,7 @@
 //! Configuration for the development environment.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
 use rand::Rng;
@@ -13,6 +15,11 @@ pub struct DevConfig {
     /// Defaults to a unique temp directory per run to avoid lock file issues.
     #[serde(default = "default_data_dir")]
     pub data_dir: PathBuf,
+
+    /// Whether the data_dir was explicitly set by the user (not auto-generated).
+    /// When true, ports are derived deterministically from the data_dir path.
+    #[serde(skip)]
+    pub data_dir_is_user_specified: bool,
 
     /// Path to symlink for easy log access (defaults to .ehash-dev in cwd)
     #[serde(default = "default_link_dir")]
@@ -55,6 +62,7 @@ impl Default for DevConfig {
     fn default() -> Self {
         Self {
             data_dir: default_data_dir(),
+            data_dir_is_user_specified: false,
             link_dir: default_link_dir(),
             bitcoind: BitcoindConfig::default(),
             pool: PoolConfig::default(),
@@ -118,10 +126,14 @@ impl DevConfig {
         Ok(())
     }
 
-    /// Allocates dynamic ports for all services that have port=0 configured.
+    /// Allocates ports for all services.
     ///
-    /// This uses the portalloc crate to cooperatively allocate ports between
-    /// multiple running instances, preventing conflicts.
+    /// When `data_dir_is_user_specified` is true, ports are derived deterministically
+    /// from the data directory path hash. This allows the same ports to be used
+    /// across restarts when using a persistent data directory.
+    ///
+    /// When `data_dir_is_user_specified` is false (auto-generated temp dir),
+    /// ports are allocated dynamically using the portalloc crate.
     ///
     /// Note: Pool and JDC connect to bitcoin-node via IPC socket, so no
     /// template_provider port is needed.
@@ -135,8 +147,20 @@ impl DevConfig {
         // ehash_mint: sv2 + http = 2
         // Total: 12 ports
 
-        let base_port = portalloc::port_alloc(12)?;
-        info!("Allocated port range starting at {}", base_port);
+        let base_port = if self.data_dir_is_user_specified {
+            // Derive deterministic port from data_dir path hash
+            // Use port range 10000-60000 to avoid privileged ports and common services
+            let port = Self::deterministic_port_from_path(&self.data_dir);
+            info!(
+                "Using deterministic port range starting at {} (derived from data_dir)",
+                port
+            );
+            port
+        } else {
+            let port = portalloc::port_alloc(12)?;
+            info!("Allocated dynamic port range starting at {}", port);
+            port
+        };
 
         // Bitcoind ports
         if self.bitcoind.rpc_port == 0 || self.bitcoind.rpc_port == default_bitcoind_rpc_port() {
@@ -197,6 +221,26 @@ impl DevConfig {
         );
 
         Ok(())
+    }
+
+    /// Derives a deterministic base port from a path.
+    ///
+    /// Uses the path's hash to generate a port in the range 10000-59988
+    /// (leaving room for 12 consecutive ports without exceeding 60000).
+    fn deterministic_port_from_path(path: &PathBuf) -> u16 {
+        let mut hasher = DefaultHasher::new();
+        // Use the canonical path if possible, otherwise the original
+        let path_to_hash = path.canonicalize().unwrap_or_else(|_| path.clone());
+        path_to_hash.hash(&mut hasher);
+        let hash = hasher.finish();
+
+        // Map hash to port range 10000-59988 (50000 possible base ports)
+        // This leaves room for 12 consecutive ports (base_port + 11 = max 60000)
+        const MIN_PORT: u16 = 10000;
+        const MAX_BASE_PORT: u16 = 59988;
+        const PORT_RANGE: u16 = MAX_BASE_PORT - MIN_PORT;
+
+        MIN_PORT + ((hash % PORT_RANGE as u64) as u16)
     }
 }
 

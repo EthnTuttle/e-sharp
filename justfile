@@ -38,8 +38,14 @@ build-all:
     cp -f forks/sv2-apps/pool-apps/jd-server/target/release/jd_server target/release/
     
     echo ""
+    echo "Building sv2-apps (miner-apps: ehash-jdc, ehash-translator)..."
+    cargo build --release --manifest-path forks/sv2-apps/miner-apps/Cargo.toml
+    cp -f forks/sv2-apps/miner-apps/target/release/ehash-jdc target/release/
+    cp -f forks/sv2-apps/miner-apps/target/release/ehash-translator target/release/
+    
+    echo ""
     echo "All binaries built successfully!"
-    ls -la target/release/{ehash-jdc,ehash-translator,pool_sv2,jd_server} 2>/dev/null || true
+    ls -la target/release/{ehash-mint,ehash-dev,ehash-jdc,ehash-translator,pool_sv2,jd_server} 2>/dev/null || true
 
 # ============================================================================
 # Development Environment Commands
@@ -49,8 +55,8 @@ build-all:
 dev-build:
     #!/usr/bin/env bash
     set -euo pipefail
-    echo "Building ehash daemons..."
-    cargo build --release -p ehash-dev -p ehash-jdc -p ehash-translator
+    echo "Building ehash workspace (ehash-dev, ehash-mint)..."
+    cargo build --release -p ehash-dev -p ehash-mint
     
     echo "Building sv2-apps (pool)..."
     cargo build --release --manifest-path forks/sv2-apps/pool-apps/Cargo.toml
@@ -59,6 +65,11 @@ dev-build:
     echo "Building sv2-apps (jd-server)..."
     cargo build --release --manifest-path forks/sv2-apps/pool-apps/jd-server/Cargo.toml
     cp -f forks/sv2-apps/pool-apps/jd-server/target/release/jd_server target/release/
+    
+    echo "Building sv2-apps (miner-apps: ehash-jdc, ehash-translator)..."
+    cargo build --release --manifest-path forks/sv2-apps/miner-apps/Cargo.toml
+    cp -f forks/sv2-apps/miner-apps/target/release/ehash-jdc target/release/
+    cp -f forks/sv2-apps/miner-apps/target/release/ehash-translator target/release/
     
     echo "All daemons built."
 

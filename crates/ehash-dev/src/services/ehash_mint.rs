@@ -88,8 +88,8 @@ impl Service for EhashMintService {
     }
 
     async fn wait_ready(&self, timeout: Duration) -> anyhow::Result<()> {
-        // Wait for the HTTP API to be ready
-        poll_tcp_port(self.name(), "127.0.0.1", self.config.http_port, timeout).await
+        // Wait for the Sv2 listener to be ready (HTTP API not yet implemented)
+        poll_tcp_port(self.name(), "127.0.0.1", self.config.sv2_port, timeout).await
     }
 
     fn port(&self) -> Option<u16> {

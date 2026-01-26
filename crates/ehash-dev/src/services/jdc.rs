@@ -11,7 +11,7 @@ use crate::config::JdcConfig;
 use crate::polling::poll_tcp_port;
 use crate::process::ProcessManager;
 use crate::test_keys::{
-    test_authority_public_key_hex, TEST_AUTHORITY_PUBLIC_KEY, TEST_COINBASE_ADDRESS,
+    TEST_AUTHORITY_PUBLIC_KEY, TEST_AUTHORITY_SECRET_KEY, TEST_COINBASE_ADDRESS,
 };
 
 /// ehash-jdc service.
@@ -64,40 +64,69 @@ port = {port}
 authority_pubkey = "{pub_key}"
 "#,
                 port = port,
-                pub_key = test_authority_public_key_hex()
+                // Use Base58 format (same as pool/jds authority pubkey)
+                pub_key = TEST_AUTHORITY_PUBLIC_KEY
             ),
             None => String::new(),
         };
 
         let config_content = format!(
             r#"# ehash-jdc configuration for ehash-dev
-listen_address = "0.0.0.0"
-listen_port = {port}
+listening_address = "0.0.0.0:{port}"
+
+# Version support
+max_supported_version = 2
+min_supported_version = 2
+
+# Auth keys for noise encryption (downstream connections)
+authority_public_key = "{pub_key}"
+authority_secret_key = "{sec_key}"
+cert_validity_sec = 3600
+
+# User identity for pool connection
 user_identity = "ehash-dev-jdc"
 
+# Share settings
+shares_per_minute = 6.0
+share_batch_size = 10
+
+# JDC mode
+mode = "FULLTEMPLATE"
+
+# Coinbase signature
+jdc_signature = "ehash-dev"
+
+# Solo mining fallback coinbase (regtest address)
+coinbase_reward_script = "addr({coinbase})"
+
+# Protocol extensions
+supported_extensions = [
+    0x0002,  # Worker-Specific Hashrate Tracking
+]
+required_extensions = []
+
+# Upstreams (Pool and JDS)
 [[upstreams]]
+authority_pubkey = "{pub_key}"
 pool_address = "127.0.0.1"
 pool_port = {pool_port}
 jds_address = "127.0.0.1"
 jds_port = {jds_port}
-authority_pubkey = "{pub_key}"
 
-# Connect directly to bitcoin-node via IPC (no sv2-tp needed)
-[template_provider]
-type = "bitcoin_core"
+# Bitcoin Core IPC config (connects directly to bitcoin-node)
+[template_provider_type.BitcoinCoreIpc]
 network = "regtest"
 data_dir = "{bitcoin_data_dir}"
-
-[[coinbase_outputs]]
-output_type = "P2WPKH"
-data = "{coinbase}"
+fee_threshold = 100
+min_interval = 5
 {ehash_mint_section}"#,
             port = self.config.port,
+            pub_key = TEST_AUTHORITY_PUBLIC_KEY,
+            sec_key = TEST_AUTHORITY_SECRET_KEY,
+            coinbase = TEST_COINBASE_ADDRESS,
             pool_port = self.pool_port,
             jds_port = self.jds_port,
-            pub_key = TEST_AUTHORITY_PUBLIC_KEY,
             bitcoin_data_dir = self.bitcoin_data_dir.display(),
-            coinbase = TEST_COINBASE_ADDRESS,
             ehash_mint_section = ehash_mint_section,
         );
 
