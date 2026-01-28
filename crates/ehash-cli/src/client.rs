@@ -138,7 +138,7 @@ impl MintClient {
     /// Queries quotes by pubkey using NUT-28 authentication.
     ///
     /// The signature is computed over:
-    /// `SHA256("quote_lookup" || pubkey || timestamp || unit || state)`
+    /// `SHA256("quote_lookup" || pubkey_bytes || timestamp_string || unit || state)`
     pub async fn query_quotes_by_pubkey(
         &self,
         wallet: &Wallet,
@@ -146,13 +146,14 @@ impl MintClient {
         state: QuoteState,
     ) -> Result<Vec<Quote>> {
         let pubkey_hex = wallet.public_key_hex();
+        let pubkey_bytes = wallet.public_key_bytes();
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .context("System time before Unix epoch")?
             .as_secs();
 
-        // Build signature message
-        let message = build_signature_message(&pubkey_hex, timestamp, unit, state);
+        // Build signature message using raw pubkey bytes (not hex)
+        let message = build_signature_message(&pubkey_bytes, timestamp, unit, state);
         let signature = wallet.sign_schnorr(&message);
 
         let request = QuoteLookupRequest {
@@ -223,22 +224,31 @@ impl MintClient {
 
 /// Builds the message to sign for quote lookup.
 ///
-/// Format: SHA256("quote_lookup" || pubkey || timestamp || unit || state)
+/// Format: SHA256("quote_lookup" || pubkey_bytes || timestamp_string || unit || state)
+/// Note: timestamp is encoded as decimal string, not binary
 fn build_signature_message(
-    pubkey_hex: &str,
+    pubkey_bytes: &[u8],
     timestamp: u64,
     unit: Option<&str>,
     state: QuoteState,
 ) -> [u8; 32] {
     let mut hasher = Sha256::new();
-    hasher.update(b"quote_lookup");
-    hasher.update(pubkey_hex.as_bytes());
-    hasher.update(timestamp.to_be_bytes());
 
+    // Prefix
+    hasher.update(b"quote_lookup");
+
+    // Pubkey (raw bytes, not hex)
+    hasher.update(pubkey_bytes);
+
+    // Timestamp as string (decimal)
+    hasher.update(timestamp.to_string().as_bytes());
+
+    // Unit (empty string if None, so we just skip update if None)
     if let Some(u) = unit {
         hasher.update(u.as_bytes());
     }
 
+    // State (empty string if None)
     if let Some(s) = state.as_str() {
         hasher.update(s.as_bytes());
     }
@@ -271,9 +281,10 @@ mod tests {
 
     #[test]
     fn test_signature_message() {
-        let msg1 = build_signature_message("abc", 12345, None, QuoteState::All);
-        let msg2 = build_signature_message("abc", 12345, Some("sat"), QuoteState::All);
-        let msg3 = build_signature_message("abc", 12345, None, QuoteState::Paid);
+        let pubkey = [0x02u8; 33]; // Dummy pubkey bytes
+        let msg1 = build_signature_message(&pubkey, 12345, None, QuoteState::All);
+        let msg2 = build_signature_message(&pubkey, 12345, Some("sat"), QuoteState::All);
+        let msg3 = build_signature_message(&pubkey, 12345, None, QuoteState::Paid);
 
         // All should be different
         assert_ne!(msg1, msg2);
@@ -281,7 +292,7 @@ mod tests {
         assert_ne!(msg2, msg3);
 
         // Same inputs should produce same output
-        let msg1_again = build_signature_message("abc", 12345, None, QuoteState::All);
+        let msg1_again = build_signature_message(&pubkey, 12345, None, QuoteState::All);
         assert_eq!(msg1, msg1_again);
     }
 }

@@ -1,0 +1,129 @@
+//! Integration test for the mint HTTP API.
+//!
+//! This test runs the ehash-mint binary and tests the NUT-28 quote lookup API.
+//! It's a lighter-weight test that doesn't require the full mining stack.
+
+use std::process::Stdio;
+use std::time::Duration;
+
+use ehash_cli::{MintClient, QuoteState};
+use ehash_tests::helpers::{test_wallet_with_hpub, wait_for_mint_api};
+
+use tokio::process::{Child, Command};
+use tokio::time::timeout;
+use tracing::info;
+
+/// Test timeout.
+const TEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Initialize tracing for tests.
+fn init_tracing() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .try_init();
+}
+
+/// Start ehash-mint from the built binary.
+async fn start_mint(data_dir: &std::path::Path, http_port: u16, sv2_port: u16) -> anyhow::Result<Child> {
+    // Create config file
+    let config_path = data_dir.join("mint.toml");
+    let config_content = format!(
+        r#"
+[sv2]
+listen_host = "127.0.0.1"
+listen_port = {}
+# Using test keys (not for production!)
+authority_public_key = "9a003c5a9183db1b057cdf5c48c31546c7e9a07a6e0494dce6d974dd45821a3c"
+authority_secret_key = "4b1e3f2b62df15d5acd3c8e3e3e5f0d4c7b6a59483726150f9d2e1c0b9a8f7e6"
+
+[mint]
+listen_host = "127.0.0.1"
+listen_port = {}
+name = "Test Mint"
+description = "Test mint for integration testing"
+base_reward = 1000000
+block_bonus_multiplier = 100
+quote_expiry_secs = 86400
+
+[database]
+type = "sqlite"
+path = "{}"
+"#,
+        sv2_port,
+        http_port,
+        data_dir.join("mint.db").display()
+    );
+    tokio::fs::write(&config_path, &config_content).await?;
+
+    // Find the ehash-mint binary
+    let mint_bin = std::env::var("EHASH_MINT_BIN")
+        .unwrap_or_else(|_| "target/release/ehash-mint".to_string());
+
+    info!("Starting ehash-mint from: {}", mint_bin);
+    info!("Config: {}", config_path.display());
+
+    let child = Command::new(&mint_bin)
+        .arg("--config")
+        .arg(&config_path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    Ok(child)
+}
+
+/// Test that the mint HTTP API starts and responds to requests.
+///
+/// Run with: cargo test -p ehash-tests --test integration_mint_api -- --nocapture --ignored
+#[tokio::test]
+#[ignore] // Requires ehash-mint binary
+async fn test_mint_api_starts() -> anyhow::Result<()> {
+    init_tracing();
+
+    timeout(TEST_TIMEOUT, async {
+        // Create temp directory
+        let temp_dir = tempfile::tempdir()?;
+        let data_dir = temp_dir.path();
+
+        // Start mint
+        let http_port = 18092;
+        let sv2_port = 18266;
+        let mut mint = start_mint(data_dir, http_port, sv2_port).await?;
+
+        // Wait for API to be ready
+        let mint_url = format!("http://127.0.0.1:{}", http_port);
+        info!("Waiting for mint API at {}...", mint_url);
+
+        match wait_for_mint_api(&mint_url, Duration::from_secs(30)).await {
+            Ok(()) => info!("Mint API is ready!"),
+            Err(e) => {
+                mint.kill().await.ok();
+                return Err(e);
+            }
+        }
+
+        // Test wallet
+        let (wallet, hpub) = test_wallet_with_hpub();
+        info!("Test wallet hpub: {}", hpub);
+
+        // Query quotes (should be empty initially)
+        let client = MintClient::new(&mint_url);
+        let quotes = client
+            .query_quotes_by_pubkey(&wallet, None, QuoteState::All)
+            .await?;
+
+        info!("Found {} quotes (expected 0 initially)", quotes.len());
+        assert_eq!(quotes.len(), 0, "Should have no quotes initially");
+
+        // Cleanup
+        mint.kill().await.ok();
+        info!("Test passed!");
+
+        Ok(())
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("Test timed out"))?
+}

@@ -63,9 +63,14 @@ impl Wallet {
         EhashPubkey::new(compressed).expect("valid compressed pubkey from secp256k1")
     }
 
+    /// Returns the compressed public key as 33 bytes.
+    pub fn public_key_bytes(&self) -> [u8; 33] {
+        self.public_key().serialize()
+    }
+
     /// Returns the public key as hex.
     pub fn public_key_hex(&self) -> String {
-        hex::encode(self.public_key().serialize())
+        hex::encode(self.public_key_bytes())
     }
 
     /// Returns the public key as bech32 hpub format.

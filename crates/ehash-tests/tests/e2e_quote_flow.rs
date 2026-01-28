@@ -1,0 +1,161 @@
+//! E2E test: Mine shares -> Query quotes -> Verify
+//!
+//! This test:
+//! 1. Starts the full ehash-dev environment (bitcoind, pool, JDS, JDC, translator, ehash-mint)
+//! 2. Starts mujina miner with a test hpub
+//! 3. Waits for shares to be mined and quotes to be created
+//! 4. Queries quotes via NUT-28 API and verifies them
+
+use std::time::Duration;
+
+use ehash_cli::{MintClient, QuoteState};
+use ehash_dev::config::DevConfig;
+use ehash_dev::env::DevEnvironment;
+use ehash_tests::helpers::{start_mujina, test_wallet_with_hpub, wait_for_mint_api, wait_for_quotes};
+
+use tokio::time::timeout;
+use tracing::{info, warn};
+
+/// Timeout for the entire test.
+const TEST_TIMEOUT: Duration = Duration::from_secs(180); // 3 minutes
+
+/// Initialize tracing for tests.
+fn init_tracing() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .try_init();
+}
+
+/// E2E test: Mine shares, query quotes, verify
+///
+/// This test requires the following binaries to be available in PATH:
+/// - bitcoin-node (Bitcoin Core with IPC support)
+/// - pool_sv2
+/// - jd_server
+/// - ehash-jdc
+/// - ehash-translator
+/// - ehash-mint
+/// - mujina-minerd
+///
+/// Run with: cargo test -p ehash-tests --test e2e_quote_flow -- --nocapture
+#[tokio::test]
+#[ignore] // Requires full environment - run explicitly with --ignored
+async fn test_mine_shares_and_query_quotes() -> anyhow::Result<()> {
+    init_tracing();
+
+    // Wrap entire test in timeout
+    timeout(TEST_TIMEOUT, async {
+        info!("Starting E2E test: mine shares -> query quotes -> verify");
+
+        // Create test wallet with deterministic keys
+        let (wallet, hpub) = test_wallet_with_hpub();
+        info!("Test wallet hpub: {}", hpub);
+        info!("Test wallet pubkey: {}", wallet.public_key_hex());
+
+        // Configure environment
+        let mut config = DevConfig::default();
+        config.ehash_mint.enabled = true;
+        
+        // Use a lower forced rate for faster testing
+        config.mujina.forced_rate = 10; // 10 shares/min
+        config.mujina.threads = 1;
+
+        // Start the environment
+        info!("Starting ehash-dev environment...");
+        let mut env = DevEnvironment::new(config.clone());
+        env.start().await?;
+
+        // Get the allocated ports
+        let mint_http_port = config.ehash_mint.http_port;
+        let mint_url = format!("http://127.0.0.1:{}", mint_http_port);
+        info!("Mint HTTP URL: {}", mint_url);
+
+        // Wait for mint API to be ready
+        info!("Waiting for mint API to be ready...");
+        wait_for_mint_api(&mint_url, Duration::from_secs(30)).await?;
+
+        // Start mujina miner
+        info!("Starting mujina miner...");
+        let mut miner = start_mujina(&config, &hpub, "test-worker").await?;
+
+        // Wait for at least 2 quotes to be created
+        info!("Waiting for quotes to be created...");
+        let quotes = match wait_for_quotes(&mint_url, &wallet, 2, Duration::from_secs(120)).await {
+            Ok(q) => q,
+            Err(e) => {
+                warn!("Failed to get quotes: {}", e);
+                // Still try to clean up
+                miner.kill().await.ok();
+                env.stop().await.ok();
+                return Err(e);
+            }
+        };
+
+        // Verify quotes
+        info!("Verifying {} quotes...", quotes.len());
+        for quote in &quotes {
+            info!(
+                "Quote: id={}, amount={}, state={}, unit={}",
+                quote.quote, quote.amount, quote.state, quote.unit
+            );
+
+            // Verify quote properties
+            assert!(!quote.quote.is_empty(), "Quote ID should not be empty");
+            assert!(quote.amount > 0, "Quote amount should be > 0");
+            assert_eq!(quote.state, "PAID", "Quote state should be PAID");
+            assert_eq!(quote.unit, "ehash", "Quote unit should be ehash");
+        }
+
+        // Query quotes with different filters
+        info!("Testing quote queries with filters...");
+        let client = MintClient::new(&mint_url);
+
+        // Query all states
+        let all_quotes = client
+            .query_quotes_by_pubkey(&wallet, None, QuoteState::All)
+            .await?;
+        info!("All quotes: {}", all_quotes.len());
+        assert!(all_quotes.len() >= 2, "Should have at least 2 quotes");
+
+        // Query with unit filter
+        let ehash_quotes = client
+            .query_quotes_by_pubkey(&wallet, Some("ehash"), QuoteState::All)
+            .await?;
+        info!("Ehash quotes: {}", ehash_quotes.len());
+        assert_eq!(
+            all_quotes.len(),
+            ehash_quotes.len(),
+            "All quotes should be ehash unit"
+        );
+
+        // Clean up
+        info!("Test passed! Cleaning up...");
+        miner.kill().await.ok();
+        env.stop().await?;
+
+        info!("E2E test completed successfully!");
+        Ok(())
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("Test timed out"))?
+}
+
+/// Quick smoke test that just verifies the test wallet is correct.
+#[test]
+fn test_wallet_determinism() {
+    let (wallet1, hpub1) = test_wallet_with_hpub();
+    let (wallet2, hpub2) = test_wallet_with_hpub();
+
+    assert_eq!(hpub1, hpub2, "Test wallet should be deterministic");
+    assert_eq!(
+        wallet1.public_key_hex(),
+        wallet2.public_key_hex(),
+        "Public keys should match"
+    );
+
+    println!("Test wallet hpub: {}", hpub1);
+    println!("Test wallet pubkey: {}", wallet1.public_key_hex());
+}

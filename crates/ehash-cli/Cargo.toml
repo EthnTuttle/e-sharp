@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "CLI for managing ehash setups (extends cdk-cli)"
 
+[lib]
+name = "ehash_cli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "ehash"
 path = "src/main.rs"

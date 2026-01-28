@@ -8,13 +8,16 @@ use crate::error::{Error, Result};
 use crate::mint::amount::calculate_ehash_amount;
 use crate::sv2::listener::ShareReportData;
 
+use bitcoin::bip32::{ChildNumber, DerivationPath};
 use cdk::mint::{Mint, MintBuilder};
 use cdk::nuts::{CurrencyUnit, PaymentMethod, PublicKey};
 use cdk_common::mint::MintQuote;
 use cdk_common::payment::PaymentIdentifier;
 use cdk_common::Amount;
+use cdk_signatory::db_signatory::DbSignatory;
 use cdk_sqlite::MintSqliteDatabase;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::{info, warn};
@@ -26,6 +29,20 @@ pub const EHASH_PAYMENT_METHOD: &str = "ehash";
 /// Using Custom unit since ehash is not a standard currency.
 pub fn ehash_unit() -> CurrencyUnit {
     CurrencyUnit::Custom("ehash".to_string())
+}
+
+/// Derivation index for ehash unit (used in BIP32 path).
+/// Using 100 to avoid collision with standard units (sat=0, msat=1, usd=2, eur=3, auth=4).
+const EHASH_DERIVATION_INDEX: u32 = 100;
+
+/// Create a custom derivation path for ehash unit.
+/// Path: m/0'/100'/0' (purpose/unit/index)
+fn ehash_derivation_path(index: u32) -> DerivationPath {
+    DerivationPath::from(vec![
+        ChildNumber::from_hardened_idx(0).expect("0 is valid"),
+        ChildNumber::from_hardened_idx(EHASH_DERIVATION_INDEX).expect("100 is valid"),
+        ChildNumber::from_hardened_idx(index).expect("index is valid"),
+    ])
 }
 
 /// Get current unix timestamp.
@@ -57,31 +74,58 @@ impl EhashCdkMint {
     pub async fn new(config: MintConfig, db_path: PathBuf, seed: [u8; 32]) -> Result<Self> {
         info!("Initializing ehash CDK mint at {:?}", db_path);
 
-        // Create SQLite database - MintSqliteDatabase::new accepts PathBuf
+        // Create SQLite database
         let db = MintSqliteDatabase::new(db_path.clone())
             .await
             .map_err(|e| Error::Database(e.to_string()))?;
         let db = Arc::new(db);
 
-        // Build the mint
-        let mut builder = MintBuilder::new(db.clone());
+        let unit = ehash_unit();
 
-        // Configure mint info
-        builder = builder
+        // Configure supported units with ehash
+        // Tuple is (input_fee_ppk, max_order) where max_order defines denomination range 2^0 to 2^(max_order-1)
+        let mut supported_units: HashMap<CurrencyUnit, (u64, u8)> = HashMap::new();
+        supported_units.insert(unit.clone(), (0, 32)); // No fees, denominations up to 2^31
+
+        // Custom derivation path for ehash (since CurrencyUnit::Custom doesn't have a derivation_index)
+        let mut custom_paths: HashMap<CurrencyUnit, DerivationPath> = HashMap::new();
+        custom_paths.insert(unit.clone(), ehash_derivation_path(0));
+
+        // Create the signatory manually with ehash support
+        let signatory = DbSignatory::new(db.clone(), &seed, supported_units, custom_paths.clone())
+            .await
+            .map_err(|e| Error::Database(format!("Failed to create signatory: {}", e)))?;
+
+        let signatory = Arc::new(cdk_signatory::embedded::Service::new(Arc::new(signatory)));
+
+        // Build the mint with the pre-configured signatory
+        let builder = MintBuilder::new(db.clone())
             .with_name(config.name.clone())
-            .with_description(config.description.clone());
+            .with_description(config.description.clone())
+            .with_custom_derivation_paths(custom_paths);
 
-        // Build the mint with seed
         let mint = builder
-            .build_with_seed(db, &seed)
+            .build_with_signatory(signatory)
             .await
             .map_err(|e| Error::Database(e.to_string()))?;
 
         let mint = Arc::new(mint);
 
+        // Verify keyset was created
+        let keysets = mint.keysets();
+        info!("Found {} keysets after initialization", keysets.keysets.len());
+        for k in &keysets.keysets {
+            info!("  Keyset: id={}, unit={:?}, active={}", k.id, k.unit, k.active);
+        }
+
+        let has_ehash_keyset = keysets.keysets.iter().any(|k| k.unit == unit && k.active);
+        if !has_ehash_keyset {
+            return Err(Error::Database("Failed to create ehash keyset".to_string()));
+        }
+
         info!(
             name = %config.name,
-            "Ehash CDK mint initialized"
+            "Ehash CDK mint initialized with ehash keyset"
         );
 
         Ok(Self { mint, config })

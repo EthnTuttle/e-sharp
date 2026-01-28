@@ -29,6 +29,7 @@ noise_sv2 = { workspace = true }
 cdk = { workspace = true }
 cdk-common = { workspace = true }
 cdk-axum = { workspace = true }
+cdk-signatory = { workspace = true }
 cdk-sqlite = { workspace = true }
 
 # Async runtime

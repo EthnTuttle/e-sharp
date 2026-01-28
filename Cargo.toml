@@ -6,6 +6,7 @@ members = [
     "crates/ehash-dev",
     "crates/ehash-mint",
     "crates/ehash-sv2",
+    "crates/ehash-tests",
     "crates/ehash-utils",
     "crates/portalloc",
 ]
@@ -43,6 +44,7 @@ stratum-apps = { path = "forks/sv2-apps/stratum-apps" }
 cdk = { git = "https://github.com/PioneerHash/cdk.git", branch = "main", default-features = false, features = ["mint"] }
 cdk-common = { git = "https://github.com/PioneerHash/cdk.git", branch = "main", default-features = false, features = ["mint"] }
 cdk-axum = { git = "https://github.com/PioneerHash/cdk.git", branch = "main", default-features = false }
+cdk-signatory = { git = "https://github.com/PioneerHash/cdk.git", branch = "main" }
 cdk-sqlite = { git = "https://github.com/PioneerHash/cdk.git", branch = "main", default-features = false, features = ["mint"] }
 
 # Additional dependencies for ehash-mint

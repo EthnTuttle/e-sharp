@@ -3,13 +3,10 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
-mod client;
-mod config;
-mod wallet;
-
-use client::{MintClient, QuoteState};
-use config::{get_mint_url, load_config, save_config};
-use wallet::{load_wallet, save_wallet, wallet_exists, Wallet};
+use ehash_cli::client::{MintClient, QuoteState};
+use ehash_cli::config::{get_mint_url, load_config, save_config};
+use ehash_cli::wallet::{load_wallet, save_wallet, wallet_exists, Wallet};
+use ehash_cli::{config, wallet};
 
 #[derive(Parser)]
 #[command(name = "ehash")]
