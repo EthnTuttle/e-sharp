@@ -72,8 +72,9 @@ pub fn load_config() -> Result<Config> {
 /// Gets the mint URL with the following priority:
 /// 1. CLI --mint flag (override_url)
 /// 2. EHASH_MINT_URL environment variable
-/// 3. Config file (~/.ehash/config.toml)
-/// 4. Default (http://127.0.0.1:3338)
+/// 3. Auto-detect from .ehash-dev/config/ehash-mint.toml (if exists)
+/// 4. Config file (~/.ehash/config.toml)
+/// 5. Default (http://127.0.0.1:3338)
 pub fn get_mint_url(override_url: Option<&str>) -> Result<String> {
     // 1. CLI flag takes precedence
     if let Some(url) = override_url {
@@ -85,9 +86,51 @@ pub fn get_mint_url(override_url: Option<&str>) -> Result<String> {
         return Ok(env_url);
     }
 
-    // 3. Config file or default
+    // 3. Auto-detect from ehash-dev config (for dev environment convenience)
+    if let Some(url) = detect_dev_mint_url() {
+        return Ok(url);
+    }
+
+    // 4. Config file or default
     let config = load_config()?;
     Ok(config.mint_url)
+}
+
+/// Attempts to detect the mint URL from the ehash-dev config file.
+/// Returns None if the file doesn't exist or can't be parsed.
+fn detect_dev_mint_url() -> Option<String> {
+    let dev_config_path = std::path::Path::new(".ehash-dev/config/ehash-mint.toml");
+    if !dev_config_path.exists() {
+        return None;
+    }
+
+    let content = std::fs::read_to_string(dev_config_path).ok()?;
+
+    // Parse the TOML to find [mint] section's listen_port
+    // The file has two listen_port entries: one in [sv2], one in [mint]
+    // We need the one in [mint] section
+    let mut in_mint_section = false;
+    let mut host = "127.0.0.1".to_string();
+    let mut port: Option<u16> = None;
+
+    for line in content.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_mint_section = line == "[mint]";
+        } else if in_mint_section {
+            if line.starts_with("listen_host") {
+                if let Some(value) = line.split('=').nth(1) {
+                    host = value.trim().trim_matches('"').to_string();
+                }
+            } else if line.starts_with("listen_port") {
+                if let Some(value) = line.split('=').nth(1) {
+                    port = value.trim().parse().ok();
+                }
+            }
+        }
+    }
+
+    port.map(|p| format!("http://{}:{}", host, p))
 }
 
 #[cfg(test)]

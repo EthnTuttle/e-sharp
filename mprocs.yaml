@@ -14,21 +14,10 @@
 
 procs:
   # Interactive fish shell inside nix develop for dev commands
-  # Waits for mint config, then sets env vars so 'ehash' commands work automatically
+  # Sets EHASH_WALLET_PATH for the dev wallet
+  # EHASH_MINT_URL is auto-detected from .ehash-dev/config/ehash-mint.toml by ehash-cli
   user:
-    shell: |
-      bash -c '
-        echo "Waiting for ehash-dev to start..."
-        while [ ! -f .ehash-dev/config/ehash-mint.toml ]; do sleep 0.5; done
-        MINT_PORT=$(grep "^listen_port" .ehash-dev/config/ehash-mint.toml | tail -1 | cut -d= -f2 | tr -d " ")
-        export EHASH_WALLET_PATH=.ehash-dev/wallet.json
-        export EHASH_MINT_URL="http://127.0.0.1:$MINT_PORT"
-        echo "Environment configured:"
-        echo "  EHASH_WALLET_PATH=$EHASH_WALLET_PATH"
-        echo "  EHASH_MINT_URL=$EHASH_MINT_URL"
-        echo ""
-        exec nix develop --command fish
-      '
+    shell: "EHASH_WALLET_PATH=.ehash-dev/wallet.json nix develop --command fish"
     stop: SIGTERM
 
   # Orchestrator - runs ehash-dev up inside nix develop
