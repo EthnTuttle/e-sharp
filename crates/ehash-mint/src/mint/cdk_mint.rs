@@ -154,7 +154,7 @@ impl EhashCdkMint {
         let miner_pubkey = parse_compressed_pubkey(&report.pubkey);
 
         // Create the quote - Amount is created via From<u64>
-        let mut quote = MintQuote::new(
+        let quote = MintQuote::new(
             None, // Auto-generate quote ID
             format!("ehash:share:{}", share_hash_hex),
             unit.clone(),
@@ -170,20 +170,27 @@ impl EhashCdkMint {
             vec![],
         );
 
-        // Add the payment to mark as paid
-        quote
-            .add_payment(Amount::from(amount), share_hash_hex.clone(), Some(now))
-            .map_err(|e| Error::QuoteCreation(e.to_string()))?;
-
-        // Store in database
+        // Store quote in database first (without payment)
         let localstore = self.mint.localstore();
         let mut tx = localstore
             .begin_transaction()
             .await
             .map_err(|e| Error::Database(e.to_string()))?;
 
-        let acquired_quote = tx
-            .add_mint_quote(quote.clone())
+        let mut acquired_quote = tx
+            .add_mint_quote(quote)
+            .await
+            .map_err(|e| Error::Database(e.to_string()))?;
+
+        // Now add the payment to mark as paid
+        // This must happen after add_mint_quote because update_mint_quote
+        // uses the changes tracking system that only persists after insert
+        acquired_quote
+            .add_payment(Amount::from(amount), share_hash_hex.clone(), Some(now))
+            .map_err(|e| Error::QuoteCreation(e.to_string()))?;
+
+        // Update the quote to persist the payment (sets amount_paid)
+        tx.update_mint_quote(&mut acquired_quote)
             .await
             .map_err(|e| Error::Database(e.to_string()))?;
 
@@ -197,10 +204,11 @@ impl EhashCdkMint {
             pubkey = %&pubkey_hex[..16.min(pubkey_hex.len())],
             difficulty_ratio = report.difficulty_ratio,
             block_found = report.block_found,
+            state = ?acquired_quote.state(),
             "Created ehash quote"
         );
 
-        Ok(quote)
+        Ok(acquired_quote.inner())
     }
 
     /// Get the underlying CDK mint for HTTP API integration.
