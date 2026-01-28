@@ -1,18 +1,37 @@
 //! ehash-cli: CLI for managing ehash wallets and interacting with mints.
 
+use std::path::PathBuf;
+
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 use ehash_cli::client::{MintClient, QuoteState};
 use ehash_cli::config::{get_mint_url, load_config, save_config};
-use ehash_cli::wallet::{load_wallet, save_wallet, wallet_exists, Wallet};
+use ehash_cli::wallet::{load_wallet_from, save_wallet_to, wallet_exists_at, Wallet};
 use ehash_cli::{config, wallet};
+
+/// Get the wallet path from CLI args, env var, or default.
+fn get_wallet_path(cli_path: Option<&PathBuf>) -> Result<PathBuf> {
+    if let Some(path) = cli_path {
+        return Ok(path.clone());
+    }
+
+    if let Ok(env_path) = std::env::var("EHASH_WALLET_PATH") {
+        return Ok(PathBuf::from(env_path));
+    }
+
+    wallet::wallet_path()
+}
 
 #[derive(Parser)]
 #[command(name = "ehash")]
 #[command(about = "CLI for managing ehash wallets and interacting with mints")]
 #[command(version)]
 struct Cli {
+    /// Path to wallet file (default: ~/.ehash/wallet.json, or EHASH_WALLET_PATH env var)
+    #[arg(long, global = true, env = "EHASH_WALLET_PATH")]
+    wallet_path: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Commands,
 }
@@ -98,50 +117,50 @@ async fn main() -> Result<()> {
     }
 
     let cli = Cli::parse();
+    let wallet_path = get_wallet_path(cli.wallet_path.as_ref())?;
 
     match cli.command {
-        Commands::Wallet { command } => handle_wallet_command(command).await,
-        Commands::Quotes { command } => handle_quotes_command(command).await,
+        Commands::Wallet { command } => handle_wallet_command(command, &wallet_path).await,
+        Commands::Quotes { command } => handle_quotes_command(command, &wallet_path).await,
         Commands::Config { command } => handle_config_command(command).await,
     }
 }
 
-async fn handle_wallet_command(command: WalletCommands) -> Result<()> {
+async fn handle_wallet_command(command: WalletCommands, wallet_path: &PathBuf) -> Result<()> {
     match command {
         WalletCommands::Init { force } => {
-            if wallet_exists()? && !force {
+            if wallet_exists_at(wallet_path) && !force {
                 anyhow::bail!(
                     "Wallet already exists at {:?}. Use --force to overwrite.",
-                    wallet::wallet_path()?
+                    wallet_path
                 );
             }
 
             let wallet = Wallet::generate();
-            save_wallet(&wallet)?;
+            save_wallet_to(&wallet, wallet_path)?;
 
             println!("Wallet initialized successfully!");
             println!();
             println!("Public key (hex): {}", wallet.public_key_hex());
             println!("Public key (hpub): {}", wallet.public_key_hpub());
             println!();
-            println!(
-                "Wallet saved to: {:?}",
-                wallet::wallet_path()?
-            );
+            println!("Wallet saved to: {:?}", wallet_path);
             println!();
             println!("IMPORTANT: Back up your wallet file! Loss of this file means loss of funds.");
 
             Ok(())
         }
         WalletCommands::Show => {
-            if !wallet_exists()? {
+            if !wallet_exists_at(wallet_path) {
                 anyhow::bail!(
-                    "No wallet found. Run 'ehash wallet init' to create one."
+                    "No wallet found at {:?}. Run 'ehash wallet init' to create one.",
+                    wallet_path
                 );
             }
 
-            let wallet = load_wallet()?;
+            let wallet = load_wallet_from(wallet_path)?;
 
+            println!("Wallet path:       {:?}", wallet_path);
             println!("Public key (hex):  {}", wallet.public_key_hex());
             println!("Public key (hpub): {}", wallet.public_key_hpub());
 
@@ -151,14 +170,14 @@ async fn handle_wallet_command(command: WalletCommands) -> Result<()> {
             // Validate the key before checking if wallet exists
             let wallet = Wallet::from_hex(&key).context("Invalid secret key format")?;
 
-            if wallet_exists()? {
+            if wallet_exists_at(wallet_path) {
                 anyhow::bail!(
                     "Wallet already exists at {:?}. Delete it first or use a different location.",
-                    wallet::wallet_path()?
+                    wallet_path
                 );
             }
 
-            save_wallet(&wallet)?;
+            save_wallet_to(&wallet, wallet_path)?;
 
             println!("Wallet imported successfully!");
             println!();
@@ -170,16 +189,17 @@ async fn handle_wallet_command(command: WalletCommands) -> Result<()> {
     }
 }
 
-async fn handle_quotes_command(command: QuotesCommands) -> Result<()> {
+async fn handle_quotes_command(command: QuotesCommands, wallet_path: &PathBuf) -> Result<()> {
     match command {
         QuotesCommands::List { mint, state, unit } => {
-            if !wallet_exists()? {
+            if !wallet_exists_at(wallet_path) {
                 anyhow::bail!(
-                    "No wallet found. Run 'ehash wallet init' to create one."
+                    "No wallet found at {:?}. Run 'ehash wallet init' to create one.",
+                    wallet_path
                 );
             }
 
-            let wallet = load_wallet()?;
+            let wallet = load_wallet_from(wallet_path)?;
             let mint_url = get_mint_url(mint.as_deref())?;
 
             let state = QuoteState::from_str(&state)

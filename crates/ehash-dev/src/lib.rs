@@ -32,8 +32,10 @@ pub mod polling;
 pub mod process;
 pub mod services;
 pub mod test_keys;
+pub mod wallet;
 
 pub use config::DevConfig;
 pub use env::DevEnvironment;
 pub use process::{ProcessHandle, ProcessManager};
 pub use test_keys::*;
+pub use wallet::init_or_load_wallet;

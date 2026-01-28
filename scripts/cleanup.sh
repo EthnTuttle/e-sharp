@@ -25,14 +25,17 @@ done
 echo "Cleaning up ehash-dev processes..."
 
 # List of process patterns to kill
+# Note: bitcoin-node doesn't have "ehash-dev" in its args (only -datadir=/tmp/...)
+# so we match by the unique temp directory pattern instead
 PATTERNS=(
-    "bitcoin-node.*ehash-dev"
+    "bitcoin-node.*ehash-dev-"
     "bitcoind.*ehash-dev"
     "sv2-tp"
     "pool_sv2"
     "jd_server"
     "ehash-jdc"
     "ehash-translator"
+    "ehash-mint"
     "mujina-minerd"
     "ehash-dev up"
     "nix develop.*ehash-dev"

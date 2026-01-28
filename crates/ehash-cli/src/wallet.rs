@@ -47,6 +47,13 @@ impl Wallet {
         Ok(Self::from_secret_key(secret_key))
     }
 
+    /// Creates a wallet from a 32-byte seed.
+    pub fn from_seed(seed: &[u8; 32]) -> Result<Self> {
+        let secret_key =
+            SecretKey::from_slice(seed).context("Invalid seed (must produce valid secret key)")?;
+        Ok(Self::from_secret_key(secret_key))
+    }
+
     /// Returns the public key.
     pub fn public_key(&self) -> PublicKey {
         self.keypair.public_key()
@@ -112,17 +119,30 @@ pub fn wallet_path() -> Result<PathBuf> {
     Ok(config_dir()?.join("wallet.json"))
 }
 
-/// Checks if a wallet exists.
+/// Checks if a wallet exists at the default path.
 pub fn wallet_exists() -> Result<bool> {
     Ok(wallet_path()?.exists())
 }
 
-/// Saves a wallet to disk.
+/// Checks if a wallet exists at the specified path.
+pub fn wallet_exists_at(path: &std::path::Path) -> bool {
+    path.exists()
+}
+
+/// Saves a wallet to the default path.
 pub fn save_wallet(wallet: &Wallet) -> Result<()> {
     let dir = config_dir()?;
     fs::create_dir_all(&dir).context("Failed to create config directory")?;
+    save_wallet_to(wallet, &wallet_path()?)
+}
 
-    let path = wallet_path()?;
+/// Saves a wallet to the specified path.
+pub fn save_wallet_to(wallet: &Wallet, path: &std::path::Path) -> Result<()> {
+    // Ensure parent directory exists
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).context("Failed to create wallet directory")?;
+    }
+
     let data = wallet.to_wallet_data();
     let json = serde_json::to_string_pretty(&data)?;
 
@@ -135,21 +155,25 @@ pub fn save_wallet(wallet: &Wallet) -> Result<()> {
             .create(true)
             .truncate(true)
             .mode(0o600)
-            .open(&path)?;
+            .open(path)?;
         std::io::Write::write_all(&mut file, json.as_bytes())?;
     }
     #[cfg(not(unix))]
     {
-        fs::write(&path, json)?;
+        fs::write(path, json)?;
     }
 
     Ok(())
 }
 
-/// Loads a wallet from disk.
+/// Loads a wallet from the default path.
 pub fn load_wallet() -> Result<Wallet> {
-    let path = wallet_path()?;
-    let json = fs::read_to_string(&path).context("Failed to read wallet file")?;
+    load_wallet_from(&wallet_path()?)
+}
+
+/// Loads a wallet from the specified path.
+pub fn load_wallet_from(path: &std::path::Path) -> Result<Wallet> {
+    let json = fs::read_to_string(path).context("Failed to read wallet file")?;
     let data: WalletData = serde_json::from_str(&json).context("Invalid wallet file format")?;
     Wallet::from_wallet_data(&data)
 }

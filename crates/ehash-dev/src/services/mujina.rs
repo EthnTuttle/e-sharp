@@ -8,20 +8,22 @@ use tracing::info;
 use super::{Service, find_binary};
 use crate::config::MujinaConfig;
 use crate::process::ProcessManager;
-use crate::test_keys::TEST_EHASH_HPUB;
 
 /// Mujina miner service for CPU mining in the dev environment.
 pub struct MujinaService {
     config: MujinaConfig,
     translator_port: u16,
+    /// The miner's hpub (from the dev wallet).
+    hpub: String,
 }
 
 impl MujinaService {
     /// Creates a new mujina service.
-    pub fn new(config: MujinaConfig, translator_port: u16) -> Self {
+    pub fn new(config: MujinaConfig, translator_port: u16, hpub: String) -> Self {
         Self {
             config,
             translator_port,
+            hpub,
         }
     }
 }
@@ -37,7 +39,7 @@ impl Service for MujinaService {
 
         // Build environment variable values
         let pool_url = format!("stratum+tcp://127.0.0.1:{}", self.translator_port);
-        let pool_user = format!("{}.mujina", TEST_EHASH_HPUB);
+        let pool_user = format!("{}.mujina", self.hpub);
         let threads = self.config.threads.to_string();
         let forced_rate = self.config.forced_rate.to_string();
 
@@ -54,8 +56,8 @@ impl Service for MujinaService {
         manager.spawn(self.name(), &bin, &[], env, None).await?;
 
         info!(
-            "mujina started (CPU mining, {} threads, target {} shares/min)",
-            self.config.threads, self.config.forced_rate
+            "mujina started (CPU mining, {} threads, target {} shares/min, user={})",
+            self.config.threads, self.config.forced_rate, pool_user
         );
         Ok(())
     }

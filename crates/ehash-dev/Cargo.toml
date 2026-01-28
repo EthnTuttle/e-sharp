@@ -15,12 +15,14 @@ path = "src/main.rs"
 
 [dependencies]
 ehash-core = { workspace = true }
+ehash-cli = { workspace = true }
 ehash-utils = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 serde = { workspace = true }
 anyhow = { workspace = true }
+sha2 = "0.10"
 
 # CLI
 clap = { version = "4.5", features = ["derive"] }

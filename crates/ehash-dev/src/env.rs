@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use ehash_cli::Wallet;
 use tracing::{error, info};
 
 use crate::config::DevConfig;
@@ -15,6 +16,7 @@ use crate::services::{
     pool::PoolService,
     translator::TranslatorService,
 };
+use crate::wallet::init_or_load_wallet;
 
 /// Default timeout for services to become ready.
 const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(60);
@@ -23,13 +25,24 @@ const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(60);
 pub struct DevEnvironment {
     config: DevConfig,
     manager: ProcessManager,
+    /// The wallet for this development environment.
+    wallet: Option<Wallet>,
 }
 
 impl DevEnvironment {
     /// Creates a new development environment.
     pub fn new(config: DevConfig) -> Self {
         let manager = ProcessManager::new(config.logs_dir());
-        Self { config, manager }
+        Self {
+            config,
+            manager,
+            wallet: None,
+        }
+    }
+
+    /// Returns the wallet's hpub if initialized.
+    pub fn wallet_hpub(&self) -> Option<String> {
+        self.wallet.as_ref().map(|w| w.public_key_hpub())
     }
 
     /// Starts all services in the correct order.
@@ -42,6 +55,12 @@ impl DevEnvironment {
 
         // Ensure data directory exists
         tokio::fs::create_dir_all(&self.config.data_dir).await?;
+
+        // Initialize or load wallet (deterministic based on data_dir)
+        let wallet = init_or_load_wallet(&self.config.data_dir)?;
+        let wallet_hpub = wallet.public_key_hpub();
+        self.wallet = Some(wallet);
+        info!("Wallet hpub: {}", wallet_hpub);
 
         // Create symlink for easy log access (.ehash-dev -> /tmp/ehash-dev-xxx)
         if let Err(e) = self.config.create_symlink() {
@@ -165,6 +184,16 @@ impl DevEnvironment {
             "Logs:               {}/logs/",
             self.config.link_dir.display()
         );
+
+        // Show wallet info
+        if let Some(hpub) = self.wallet_hpub() {
+            println!();
+            println!("Wallet hpub:        {}", hpub);
+            println!(
+                "Wallet file:        {}/wallet.json",
+                self.config.link_dir.display()
+            );
+        }
         println!();
 
         for name in self.manager.names().to_vec() {
@@ -218,6 +247,20 @@ impl DevEnvironment {
                 .join("regtest/node.sock")
                 .display()
         );
+
+        // Print CLI hints
+        if self.config.ehash_mint.enabled {
+            println!("\n=== CLI Usage ===\n");
+            println!(
+                "Query quotes:  ehash-cli --wallet-path {}/wallet.json quotes list --mint http://127.0.0.1:{}",
+                self.config.link_dir.display(),
+                self.config.ehash_mint.http_port
+            );
+            println!(
+                "Show wallet:   ehash-cli --wallet-path {}/wallet.json wallet show",
+                self.config.link_dir.display()
+            );
+        }
         println!();
     }
 

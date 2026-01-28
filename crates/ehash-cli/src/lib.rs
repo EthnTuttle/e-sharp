@@ -10,4 +10,7 @@ pub mod config;
 pub mod wallet;
 
 pub use client::{MintClient, Quote, QuoteLookupRequest, QuoteLookupResponse, QuoteState};
-pub use wallet::Wallet;
+pub use wallet::{
+    load_wallet, load_wallet_from, save_wallet, save_wallet_to, wallet_exists, wallet_exists_at,
+    wallet_path, Wallet,
+};

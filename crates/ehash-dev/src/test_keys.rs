@@ -19,7 +19,10 @@ pub const TEST_COINBASE_ADDRESS: &str = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7ky
 
 /// Test ehash pubkey (bech32m encoded with "hpub" HRP).
 /// This is the generator point G encoded as a compressed pubkey.
-/// Used as a default hpub for miners that don't specify one.
+///
+/// DEPRECATED: The dev environment now creates a deterministic wallet instead.
+/// This constant is kept only for unit tests.
+#[allow(dead_code)]
 pub const TEST_EHASH_HPUB: &str =
     "hpub1qfumuen7l8wthtz45p3ftn58pvrs9xlumvkuu2xet8egzkcklqtes9s6pqw";
 
