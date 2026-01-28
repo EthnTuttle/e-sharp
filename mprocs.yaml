@@ -50,37 +50,30 @@ procs:
     stop: SIGTERM
 
   # Mujina miner - runs directly in mprocs for interactive control
-  # Waits for translator config to get the port, then starts mining
+  # Waits for wallet and translator config, then starts mining with the dev wallet's hpub
   mujina:
     shell: |
       nix develop --command bash -c '
-        echo "Waiting for translator config..."
-        while [ ! -f .ehash-dev/config/ehash-translator.toml ]; do sleep 0.5; done
+        echo "Waiting for wallet and translator config..."
+        while [ ! -f .ehash-dev/wallet.json ] || [ ! -f .ehash-dev/config/ehash-translator.toml ]; do sleep 0.5; done
+        
+        # Extract hpub from wallet using ehash-cli
+        HPUB=$(ehash-cli --wallet-path .ehash-dev/wallet.json wallet show 2>/dev/null | grep "hpub:" | awk "{print \$3}")
+        if [ -z "$HPUB" ]; then
+          echo "ERROR: Could not extract hpub from wallet"
+          exit 1
+        fi
+        
         PORT=$(grep "^downstream_port" .ehash-dev/config/ehash-translator.toml | cut -d= -f2 | tr -d " ")
+        echo "Wallet hpub: $HPUB"
         echo "Translator port: $PORT"
         echo "Starting mujina-minerd..."
         export MUJINA_POOL_URL="stratum+tcp://127.0.0.1:$PORT"
-        export MUJINA_POOL_USER="hpub1qfumuen7l8wthtz45p3ftn58pvrs9xlumvkuu2xet8egzkcklqtes9s6pqw.mujina"
+        export MUJINA_POOL_USER="${HPUB}.mujina"
         export MUJINA_POOL_PASS="x"
         export MUJINA_CPUMINER_THREADS="2"
         export MUJINA_POOL_FORCED_RATE="6"
         export RUST_LOG="mujina_miner=info"
         exec mujina-minerd
-      '
-    stop: SIGTERM
-
-  # Interactive shell for mujina-cli commands
-  mujina-cli:
-    shell: |
-      nix develop --command bash -c '
-        echo "Waiting for mujina API..."
-        while ! curl -s http://127.0.0.1:7785/ >/dev/null 2>&1; do sleep 1; done
-        echo "Mujina API ready at http://127.0.0.1:7785"
-        echo ""
-        echo "Available commands:"
-        echo "  mujina-cli echo <msg>   - Echo a message"
-        echo "  curl http://127.0.0.1:7785/  - Check API"
-        echo ""
-        exec fish
       '
     stop: SIGTERM

@@ -237,11 +237,16 @@
             echo "Bitcoin:  $(bitcoind --version 2>&1 | head -1)"
             echo "mprocs:   $(mprocs --version)"
             echo "mujina:   $(which mujina-minerd >/dev/null 2>&1 && echo 'available' || echo 'not found')"
+            echo "ehash:    $(which ehash >/dev/null 2>&1 && echo 'available' || echo 'run: just build')"
             echo ""
             echo "Commands:"
             echo "  just dev       - Start dev environment with TUI (recommended)"
             echo "  just dev-up    - Start dev environment (no TUI)"
             echo "  just dev-fund  - Generate regtest blocks"
+            echo ""
+            echo "After 'just dev', use ehash-cli with:"
+            echo "  ehash --wallet-path .ehash-dev/wallet.json wallet show"
+            echo "  ehash --wallet-path .ehash-dev/wallet.json quotes list --mint http://127.0.0.1:<port>"
             echo ""
           '';
         };
