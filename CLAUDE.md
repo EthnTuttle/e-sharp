@@ -13,7 +13,7 @@ e#/
 │   ├── ehash-sv2/        # Sv2 message protocol for JDC↔mint communication
 │   ├── ehash-mint/       # Ecash mint daemon for share issuance
 │   ├── ehash-dev/        # Development environment orchestrator
-│   ├── ehash-cli/        # CLI tools (extends cdk-cli)
+│   ├── ehash-cli/        # CLI wallet: quote queries, token minting, balance
 │   ├── ehash-utils/      # Shared utilities
 │   └── portalloc/        # Dynamic port allocation for tests
 ├── forks/
@@ -155,15 +155,15 @@ See `ROADMAP.md` for detailed phase planning.
 **Completed:**
 - ehash-core with EhashPubkey and hpub encoding
 - ehash-sv2 message protocol (simplified, fire-and-forget)
-- ehash-mint daemon with Sv2 listener and quote management
-- ehash-dev environment orchestration
-- JDC ehash_mint module with async channel design
+- ehash-mint daemon with Sv2 listener, CDK integration, and quote management
+- ehash-dev environment orchestration with deterministic wallet
+- JDC ehash_mint module with async channel design and Noise connection
 - Simplified fork maintenance (user_identity instead of TLV)
+- NUT-28 quote discovery endpoint with Schnorr authentication
+- ehash-cli wallet with quote queries and token redemption
 
 **In Progress:**
-- Wire up JDC share validation to send ShareReports
-- Establish Noise connection from JDC to mint
-- CDK integration for actual ecash minting
+- E2E integration tests: mine shares -> query quotes -> redeem -> verify balance
 
 ## Testing
 

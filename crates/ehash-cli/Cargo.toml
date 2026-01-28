@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 ehash-core = { workspace = true }
 ehash-utils = { workspace = true }
+cashu = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
@@ -31,3 +32,5 @@ dirs = "6"
 toml = "0.8"
 sha2 = "0.10"
 chrono = { version = "0.4", features = ["serde"] }
+rand = "0.8"
+base64 = "0.22"

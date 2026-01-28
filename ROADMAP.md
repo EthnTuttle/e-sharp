@@ -16,7 +16,7 @@ High-level project goals and status for the ehash mining protocol implementation
 
 ### In Progress
 - [ ] **Phase 3 Testing**: E2E integration tests with ehash-dev
-- [ ] **Phase 6 Testing**: E2E test: mine shares -> query quotes -> redeem
+- [ ] **Phase 6 Testing**: E2E test: mine shares -> query quotes -> redeem -> verify balance
 
 ---
 
@@ -296,9 +296,9 @@ Extend protocol with:
 
 ---
 
-## Phase 6: NUT-28 Quote Discovery ✅ COMPLETE
+## Phase 6: NUT-28 Quote Discovery & Token Redemption ✅ COMPLETE
 
-**Goal**: Implement NUT-28 (third-party mint quotes) so miners can discover their unpaid quotes at the mint by pubkey.
+**Goal**: Implement NUT-28 (third-party mint quotes) so miners can discover their quotes and redeem them for ecash tokens.
 
 **Reference**: https://github.com/cashubtc/nuts/pull/329
 
@@ -335,10 +335,23 @@ Signature message: `SHA256("quote_lookup" || pubkey || timestamp || unit || stat
 - `ehash wallet import <key>` - Import existing secret key
 - `ehash quotes list [--mint <url>] [--state <state>]` - Query quotes by pubkey
 - `ehash quotes show <quote_id>` - Show quote details
+- `ehash mint <quote_id>` - Redeem a specific quote for tokens
+- `ehash mint --all` - Redeem all PAID quotes for tokens
+- `ehash balance` - Show token balance
 - `ehash config show/set` - Configuration management
+
+**Token Redemption Flow** (`crates/ehash-cli/src/mint.rs`):
+1. Query active ehash keyset from mint (`GET /v1/keysets`)
+2. Get keyset public keys (`GET /v1/keys/{keyset_id}`)
+3. Generate `PreMintSecrets` (random secrets + blinding factors)
+4. Send mint request (`POST /v1/mint/ehash`) with blinded messages
+5. Receive blind signatures from mint
+6. Unblind signatures to construct proofs using `construct_proofs()`
+7. Store proofs in `tokens.json` alongside wallet
 
 **Storage**:
 - Wallet: `~/.ehash/wallet.json` (keypair)
+- Tokens: `~/.ehash/tokens.json` (ecash proofs)
 - Config: `~/.ehash/config.toml` (mint_url, etc.)
 
 ### Tasks
@@ -348,7 +361,11 @@ Signature message: `SHA256("quote_lookup" || pubkey || timestamp || unit || stat
 - [x] `ehash-cli quotes list` command for miners to discover their quotes
 - [x] QuoteManager integrated with CDK Mint for real quote storage
 - [x] HTTP server started alongside Sv2 listener in daemon
-- [ ] E2E test: mine shares -> query quotes by pubkey -> redeem
+- [x] Token minting module with CDK integration (`MintRedeemer`)
+- [x] `ehash mint` command for quote redemption
+- [x] `ehash balance` command for token balance display
+- [x] Token storage (`TokenStore` with `tokens.json`)
+- [ ] E2E test: mine shares -> query quotes by pubkey -> redeem -> verify balance
 
 ---
 

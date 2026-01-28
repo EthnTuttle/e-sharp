@@ -1364,12 +1364,15 @@ name = "ehash-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
+ "cashu",
  "chrono",
  "clap 4.5.54",
  "dirs 6.0.0",
  "ehash-core",
  "ehash-utils",
  "hex",
+ "rand 0.8.5",
  "reqwest 0.11.27",
  "secp256k1 0.28.2",
  "serde",

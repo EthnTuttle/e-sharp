@@ -7,6 +7,7 @@ use clap::{Parser, Subcommand};
 
 use ehash_cli::client::{MintClient, QuoteState};
 use ehash_cli::config::{get_mint_url, load_config, save_config};
+use ehash_cli::mint::{token_store_path, MintRedeemer, StoredProof, TokenStore};
 use ehash_cli::wallet::{load_wallet_from, save_wallet_to, wallet_exists_at, Wallet};
 use ehash_cli::{config, wallet};
 
@@ -48,6 +49,19 @@ enum Commands {
         #[command(subcommand)]
         command: QuotesCommands,
     },
+    /// Mint tokens from paid quotes.
+    Mint {
+        /// Mint URL (overrides config).
+        #[arg(short, long)]
+        mint: Option<String>,
+        /// Mint all paid quotes (instead of specifying a quote ID).
+        #[arg(long)]
+        all: bool,
+        /// Specific quote ID to mint.
+        quote_id: Option<String>,
+    },
+    /// Show token balance.
+    Balance,
     /// Configuration commands.
     Config {
         #[command(subcommand)]
@@ -122,6 +136,12 @@ async fn main() -> Result<()> {
     match cli.command {
         Commands::Wallet { command } => handle_wallet_command(command, &wallet_path).await,
         Commands::Quotes { command } => handle_quotes_command(command, &wallet_path).await,
+        Commands::Mint {
+            mint,
+            all,
+            quote_id,
+        } => handle_mint_command(mint, all, quote_id, &wallet_path).await,
+        Commands::Balance => handle_balance_command(&wallet_path).await,
         Commands::Config { command } => handle_config_command(command).await,
     }
 }
@@ -310,4 +330,167 @@ async fn handle_config_command(command: ConfigCommands) -> Result<()> {
             Ok(())
         }
     }
+}
+
+async fn handle_mint_command(
+    mint: Option<String>,
+    all: bool,
+    quote_id: Option<String>,
+    wallet_path: &PathBuf,
+) -> Result<()> {
+    if !wallet_exists_at(wallet_path) {
+        anyhow::bail!(
+            "No wallet found at {:?}. Run 'ehash wallet init' to create one.",
+            wallet_path
+        );
+    }
+
+    // Validate arguments
+    if !all && quote_id.is_none() {
+        anyhow::bail!("Either --all or a quote ID must be specified.\n\nUsage:\n  ehash mint <QUOTE_ID>   # Mint a specific quote\n  ehash mint --all        # Mint all paid quotes");
+    }
+
+    if all && quote_id.is_some() {
+        anyhow::bail!("Cannot specify both --all and a quote ID");
+    }
+
+    let wallet = load_wallet_from(wallet_path)?;
+    let mint_url = get_mint_url(mint.as_deref())?;
+    let token_path = token_store_path(wallet_path);
+
+    // Load existing token store
+    let mut token_store = TokenStore::load(&token_path)?;
+
+    // Create clients
+    let client = MintClient::new(&mint_url);
+    let redeemer = MintRedeemer::new(&mint_url);
+
+    // Get keyset info upfront
+    println!("Connecting to mint at {}...", mint_url);
+    let keyset_id = redeemer
+        .get_ehash_keyset_id()
+        .await
+        .context("Failed to get ehash keyset")?;
+    let keys = redeemer
+        .get_keyset_keys(&keyset_id)
+        .await
+        .context("Failed to get keyset keys")?;
+
+    // Collect quotes to mint
+    let quotes_to_mint = if all {
+        // Query all PAID quotes
+        println!("Querying paid quotes for {}...", wallet.public_key_hpub());
+        let quotes = client
+            .query_quotes_by_pubkey(&wallet, Some("ehash"), QuoteState::Paid)
+            .await?;
+
+        if quotes.is_empty() {
+            println!("No paid quotes found to mint.");
+            return Ok(());
+        }
+
+        println!("Found {} paid quote(s) to mint.", quotes.len());
+        quotes
+    } else {
+        // Get specific quote
+        let qid = quote_id.unwrap();
+        let detail = client.get_quote(&qid).await?;
+
+        if detail.state != "PAID" {
+            anyhow::bail!(
+                "Quote {} is {} (must be PAID to mint tokens)",
+                qid,
+                detail.state
+            );
+        }
+
+        // Convert to Quote type
+        vec![ehash_cli::client::Quote {
+            quote: detail.quote,
+            amount: detail.amount,
+            unit: detail.unit,
+            state: detail.state,
+            expiry: detail.expiry,
+            created_at: detail.created_at,
+            description: detail.description,
+        }]
+    };
+
+    // Mint each quote
+    let mut total_minted = 0u64;
+    let mut success_count = 0;
+    let mut fail_count = 0;
+
+    for quote in &quotes_to_mint {
+        println!();
+        println!("Minting quote {}...", quote.quote);
+
+        match redeemer.mint_tokens(quote, keyset_id, &keys).await {
+            Ok(proofs) => {
+                let amount: u64 = proofs.iter().map(|p| u64::from(p.amount)).sum();
+                total_minted += amount;
+                success_count += 1;
+
+                // Convert to stored proofs
+                let stored: Vec<StoredProof> = proofs
+                    .iter()
+                    .map(|p| StoredProof::from_proof(p, &mint_url))
+                    .collect();
+
+                token_store.add_proofs(stored);
+
+                println!("  Minted {} ehash ({} proofs)", amount, proofs.len());
+            }
+            Err(e) => {
+                fail_count += 1;
+                eprintln!("  Failed: {}", e);
+            }
+        }
+    }
+
+    // Save token store
+    token_store.save(&token_path)?;
+
+    // Summary
+    println!();
+    println!("{}", "=".repeat(50));
+    println!("Minting complete!");
+    println!("  Successful: {} quote(s)", success_count);
+    if fail_count > 0 {
+        println!("  Failed:     {} quote(s)", fail_count);
+    }
+    println!("  Total minted: {} ehash", total_minted);
+    println!();
+    println!("Token balance: {} ehash", token_store.balance());
+    println!("Tokens saved to: {:?}", token_path);
+
+    Ok(())
+}
+
+async fn handle_balance_command(wallet_path: &PathBuf) -> Result<()> {
+    let token_path = token_store_path(wallet_path);
+    let token_store = TokenStore::load(&token_path)?;
+
+    println!("Token Balance");
+    println!("{}", "-".repeat(50));
+
+    if token_store.proofs.is_empty() {
+        println!("No tokens found.");
+        println!();
+        println!("Token store: {:?}", token_path);
+        return Ok(());
+    }
+
+    // Show balance by mint
+    let by_mint = token_store.balance_by_mint();
+    for (mint_url, balance) in &by_mint {
+        println!("{}: {} ehash", mint_url, balance);
+    }
+
+    println!();
+    println!("Total: {} ehash ({} proofs)", token_store.balance(), token_store.proofs.len());
+    println!();
+    println!("Token store: {:?}", token_path);
+
+    Ok(())
 }
