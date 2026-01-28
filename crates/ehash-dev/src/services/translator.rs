@@ -53,12 +53,11 @@ user_identity = ""
 aggregate_channels = false
 
 # Protocol extensions
-supported_extensions = [
-    0x0002,  # Worker-Specific Hashrate Tracking
-]
-required_extensions = [
-    0x0002,  # Worker-Specific Hashrate Tracking
-]
+# Note: We don't use Worker-Specific Hashrate Tracking (0x0002) because its user_identity
+# TLV is limited to 32 bytes, which is too short for hpubs. Instead, we use
+# RegisterChannelPubkey to communicate the miner's hpub to JDC.
+supported_extensions = []
+required_extensions = []
 
 # Difficulty settings
 [downstream_difficulty_config]

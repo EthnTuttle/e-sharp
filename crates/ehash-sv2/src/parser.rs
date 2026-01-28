@@ -18,8 +18,9 @@ use framing_sv2::{framing::Sv2Frame, header::Header};
 use parsers_sv2::IsSv2Message;
 
 use crate::messages::{
-    BlockFoundReport, ShareReport, CHANNEL_BIT_BLOCK_FOUND_REPORT, CHANNEL_BIT_SHARE_REPORT,
-    EHASH_EXTENSION_TYPE, MSG_TYPE_BLOCK_FOUND_REPORT, MSG_TYPE_SHARE_REPORT,
+    BlockFoundReport, RegisterChannelPubkey, ShareReport, CHANNEL_BIT_BLOCK_FOUND_REPORT,
+    CHANNEL_BIT_REGISTER_CHANNEL_PUBKEY, CHANNEL_BIT_SHARE_REPORT, EHASH_EXTENSION_TYPE,
+    MSG_TYPE_BLOCK_FOUND_REPORT, MSG_TYPE_REGISTER_CHANNEL_PUBKEY, MSG_TYPE_SHARE_REPORT,
 };
 
 /// Error type for ehash message parsing.
@@ -62,6 +63,7 @@ impl From<binary_sv2::Error> for EhashParserError {
 pub enum EhashMessageTypes {
     ShareReport = MSG_TYPE_SHARE_REPORT,
     BlockFoundReport = MSG_TYPE_BLOCK_FOUND_REPORT,
+    RegisterChannelPubkey = MSG_TYPE_REGISTER_CHANNEL_PUBKEY,
 }
 
 impl TryFrom<u8> for EhashMessageTypes {
@@ -71,6 +73,7 @@ impl TryFrom<u8> for EhashMessageTypes {
         match v {
             MSG_TYPE_SHARE_REPORT => Ok(Self::ShareReport),
             MSG_TYPE_BLOCK_FOUND_REPORT => Ok(Self::BlockFoundReport),
+            MSG_TYPE_REGISTER_CHANNEL_PUBKEY => Ok(Self::RegisterChannelPubkey),
             _ => Err(EhashParserError::UnexpectedMessage(v)),
         }
     }
@@ -84,6 +87,7 @@ impl TryFrom<u8> for EhashMessageTypes {
 /// # Message Types
 /// - `ShareReport` (0x00): Regular share submission
 /// - `BlockFoundReport` (0x01): Share that found a valid Bitcoin block
+/// - `RegisterChannelPubkey` (0x02): Register hpub for a channel (translator→JDC)
 ///
 /// # Design
 /// - Fire-and-forget: JDC sends, mint processes, no acknowledgments
@@ -94,6 +98,8 @@ pub enum EhashMessage<'a> {
     ShareReport(ShareReport<'a>),
     /// Block found report from JDC to mint (share found a block!).
     BlockFoundReport(BlockFoundReport<'a>),
+    /// Register a pubkey for a channel (translator to JDC).
+    RegisterChannelPubkey(RegisterChannelPubkey<'a>),
 }
 
 impl fmt::Display for EhashMessage<'_> {
@@ -101,6 +107,7 @@ impl fmt::Display for EhashMessage<'_> {
         match self {
             Self::ShareReport(m) => write!(f, "{}", m),
             Self::BlockFoundReport(m) => write!(f, "{}", m),
+            Self::RegisterChannelPubkey(m) => write!(f, "{}", m),
         }
     }
 }
@@ -111,6 +118,7 @@ impl EhashMessage<'_> {
         match self {
             Self::ShareReport(m) => EhashMessage::ShareReport(m.into_static()),
             Self::BlockFoundReport(m) => EhashMessage::BlockFoundReport(m.into_static()),
+            Self::RegisterChannelPubkey(m) => EhashMessage::RegisterChannelPubkey(m.into_static()),
         }
     }
 
@@ -119,11 +127,13 @@ impl EhashMessage<'_> {
         matches!(self, Self::BlockFoundReport(_))
     }
 
-    /// Get the difficulty ratio from either message type.
-    pub fn difficulty_ratio(&self) -> f64 {
+    /// Get the difficulty ratio from share report types.
+    /// Returns None for non-share messages.
+    pub fn difficulty_ratio(&self) -> Option<f64> {
         match self {
-            Self::ShareReport(m) => m.difficulty_ratio(),
-            Self::BlockFoundReport(m) => m.difficulty_ratio(),
+            Self::ShareReport(m) => Some(m.difficulty_ratio()),
+            Self::BlockFoundReport(m) => Some(m.difficulty_ratio()),
+            Self::RegisterChannelPubkey(_) => None,
         }
     }
 
@@ -132,14 +142,17 @@ impl EhashMessage<'_> {
         match self {
             Self::ShareReport(m) => m.pubkey_bytes(),
             Self::BlockFoundReport(m) => m.pubkey_bytes(),
+            Self::RegisterChannelPubkey(m) => m.pubkey_bytes(),
         }
     }
 
-    /// Get the share hash bytes from either message type.
-    pub fn share_hash_bytes(&self) -> &[u8] {
+    /// Get the share hash bytes from share report types.
+    /// Returns None for non-share messages.
+    pub fn share_hash_bytes(&self) -> Option<&[u8]> {
         match self {
-            Self::ShareReport(m) => m.share_hash_bytes(),
-            Self::BlockFoundReport(m) => m.share_hash_bytes(),
+            Self::ShareReport(m) => Some(m.share_hash_bytes()),
+            Self::BlockFoundReport(m) => Some(m.share_hash_bytes()),
+            Self::RegisterChannelPubkey(_) => None,
         }
     }
 }
@@ -153,6 +166,7 @@ impl IsSv2Message for EhashMessage<'_> {
         match self {
             Self::ShareReport(_) => MSG_TYPE_SHARE_REPORT,
             Self::BlockFoundReport(_) => MSG_TYPE_BLOCK_FOUND_REPORT,
+            Self::RegisterChannelPubkey(_) => MSG_TYPE_REGISTER_CHANNEL_PUBKEY,
         }
     }
 
@@ -160,6 +174,7 @@ impl IsSv2Message for EhashMessage<'_> {
         match self {
             Self::ShareReport(_) => CHANNEL_BIT_SHARE_REPORT,
             Self::BlockFoundReport(_) => CHANNEL_BIT_BLOCK_FOUND_REPORT,
+            Self::RegisterChannelPubkey(_) => CHANNEL_BIT_REGISTER_CHANNEL_PUBKEY,
         }
     }
 
@@ -177,6 +192,7 @@ impl GetSize for EhashMessage<'_> {
         match self {
             Self::ShareReport(m) => m.get_size(),
             Self::BlockFoundReport(m) => m.get_size(),
+            Self::RegisterChannelPubkey(m) => m.get_size(),
         }
     }
 }
@@ -190,6 +206,7 @@ impl<'decoder> From<EhashMessage<'decoder>> for EncodableField<'decoder> {
         match m {
             EhashMessage::ShareReport(a) => a.into(),
             EhashMessage::BlockFoundReport(a) => a.into(),
+            EhashMessage::RegisterChannelPubkey(a) => a.into(),
         }
     }
 }
@@ -228,6 +245,10 @@ impl<'a> TryFrom<(u8, &'a mut [u8])> for EhashMessage<'a> {
             EhashMessageTypes::BlockFoundReport => {
                 let message: BlockFoundReport<'a> = from_bytes(v.1)?;
                 Ok(EhashMessage::BlockFoundReport(message))
+            }
+            EhashMessageTypes::RegisterChannelPubkey => {
+                let message: RegisterChannelPubkey<'a> = from_bytes(v.1)?;
+                Ok(EhashMessage::RegisterChannelPubkey(message))
             }
         }
     }
@@ -288,6 +309,12 @@ impl<'a> From<BlockFoundReport<'a>> for EhashMessage<'a> {
     }
 }
 
+impl<'a> From<RegisterChannelPubkey<'a>> for EhashMessage<'a> {
+    fn from(v: RegisterChannelPubkey<'a>) -> Self {
+        EhashMessage::RegisterChannelPubkey(v)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,9 +330,13 @@ mod tests {
             EhashMessageTypes::try_from(0x01).unwrap(),
             EhashMessageTypes::BlockFoundReport
         );
-        // 0x02 and beyond are invalid
-        assert!(EhashMessageTypes::try_from(0x02).is_err());
+        assert_eq!(
+            EhashMessageTypes::try_from(0x02).unwrap(),
+            EhashMessageTypes::RegisterChannelPubkey
+        );
+        // 0x03 and beyond are invalid
         assert!(EhashMessageTypes::try_from(0x03).is_err());
+        assert!(EhashMessageTypes::try_from(0xff).is_err());
     }
 
     #[test]
@@ -365,7 +396,34 @@ mod tests {
         let msg = EhashMessage::ShareReport(report);
 
         assert_eq!(msg.pubkey_bytes().len(), 33);
-        assert_eq!(msg.share_hash_bytes().len(), 32);
-        assert!((msg.difficulty_ratio() - ratio).abs() < 1e-15);
+        assert_eq!(msg.share_hash_bytes().unwrap().len(), 32);
+        assert!((msg.difficulty_ratio().unwrap() - ratio).abs() < 1e-15);
+    }
+
+    #[test]
+    fn test_register_channel_pubkey() {
+        let pubkey: CompressedPubKey = vec![0x02u8; 33].try_into().unwrap();
+        let msg = RegisterChannelPubkey::new(42, pubkey);
+
+        assert_eq!(msg.channel_id, 42);
+        assert_eq!(msg.pubkey_bytes().len(), 33);
+
+        let ehash_msg = EhashMessage::RegisterChannelPubkey(msg);
+        assert_eq!(ehash_msg.message_type(), MSG_TYPE_REGISTER_CHANNEL_PUBKEY);
+        assert!(!ehash_msg.channel_bit());
+        assert_eq!(ehash_msg.extension_type(), EHASH_EXTENSION_TYPE);
+        // RegisterChannelPubkey doesn't have share_hash or difficulty_ratio
+        assert!(ehash_msg.share_hash_bytes().is_none());
+        assert!(ehash_msg.difficulty_ratio().is_none());
+    }
+
+    #[test]
+    fn test_register_channel_pubkey_size() {
+        let pubkey: CompressedPubKey = vec![0x02u8; 33].try_into().unwrap();
+        let msg = RegisterChannelPubkey::new(1, pubkey);
+        let ehash_msg = EhashMessage::RegisterChannelPubkey(msg);
+
+        // RegisterChannelPubkey: channel_id(4) + pubkey(33) = 37
+        assert_eq!(ehash_msg.get_size(), 37);
     }
 }

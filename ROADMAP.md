@@ -11,9 +11,10 @@ High-level project goals and status for the ehash mining protocol implementation
 - [x] **ehash-dev**: Test environment orchestration (bitcoind, pool, JDS, JDC, translator, mujina, ehash-mint)
 - [x] **Phase 1**: Simplified fork maintenance (using user_identity instead of TLV extensions)
 - [x] **ehash-mint crate**: Full implementation with CDK, Sv2 Noise, and HTTP API
+- [x] **Phase 3**: JDC → Mint connection with Noise protocol, buffering, and fallback
 
 ### In Progress
-- [ ] **Phase 3**: JDC → Mint E2E Flow - Connect JDC to send share reports to mint
+- [ ] **Phase 3 Testing**: E2E integration tests with ehash-dev
 
 ---
 
@@ -133,15 +134,16 @@ Minimum amount is always 1 ehash per valid share.
 
 ---
 
-## Phase 3: JDC <> Mint E2E Flow ⏳ IN PROGRESS
+## Phase 3: JDC <> Mint E2E Flow ✅ COMPLETE (Testing In Progress)
 
 **Goal**: Complete functional flow from SV1 miner through the full stack with validated e2e tests.
 
-### JDC ehash Integration (Completed Infrastructure)
+### JDC ehash Integration
 
 The JDC `ehash_mint` module provides:
 - `EhashPubkeyStore`: Maps (downstream_id, channel_id) → EhashPubkey
 - `ShareReportData`: Internal representation (pubkey + hash + ratio + block_found)
+- `ShareReportSender`: Enum with Active/Inactive variants for clean no-op when not configured
 - Bounded async channel (10k capacity) for non-blocking share reports
 - `start_mint_task()`: Dedicated task for mint communication
 - `create_share_report()`: Helper for creating reports from validation data
@@ -150,31 +152,51 @@ The JDC `ehash_mint` module provides:
 1. Share validation happens on hot path
 2. Share data sent through async channel (try_send, non-blocking)
 3. Dedicated task handles Noise connection to mint
-4. If channel full, share report dropped (share already validated by pool)
+4. Aggressive retry (1s initial, 5s max backoff) with buffering (10k reports)
+5. Fallback to JSON log file after 30s of connection failure with full buffer
 
-### Remaining Work
+**JDC share reporting flow:**
+1. Share validated → capture `share_hash` and `block_found` from `ShareValidationResult`
+2. Look up ehash pubkey from `EhashPubkeyStore` using (downstream_id, channel_id)
+3. Calculate `difficulty_ratio = channel_target.difficulty_float() / network_target.difficulty_float()`
+4. Create `ShareReportData` and call `try_send()` on the report sender
+5. Dedicated task converts to wire format and sends over Noise connection
 
-1. **Wire up share validation** - After a share is validated:
-   - Look up the ehash pubkey from `EhashPubkeyStore`
-   - Compute `difficulty_ratio = share_difficulty / network_difficulty`
-   - Call `try_send()` on the report channel
+**ehash-mint Noise listener:**
+1. Accept TCP connections from JDC
+2. Perform Noise NX handshake as responder (using authority keypair)
+3. Decode incoming `ShareReport`/`BlockFoundReport` frames
+4. Route to share processing channel for quote creation
 
-2. **Store hpub after channel opens** - Currently parsed but stored with `let _ehash_pubkey = hpub;`
-   - Need to store in `ChannelManagerData` after channel_id is assigned
+### Structured JSON Logging
 
-3. **Establish Noise connection** - The dedicated task currently logs, needs real connection:
-   - Connect to ehash-mint using Noise NX as initiator
-   - Use `NoiseTcpStream<EhashMessage>` for framing
-   - Handle reconnection on failure
+Both sides emit structured JSON logs for integration testing:
+
+**JDC events:**
+- `ehash.report.queued` - Report entered channel
+- `ehash.report.sent` - Report sent to mint
+- `ehash.report.buffered` - Report buffered (connection down)
+- `ehash.connection.established` - Noise connection succeeded
+- `ehash.connection.failed` - Connection attempt failed
+- `ehash.fallback.written` - Report written to fallback file
+
+**ehash-mint events:**
+- `ehash.connection.accepted` - New JDC connection
+- `ehash.handshake.complete` - Noise handshake succeeded
+- `ehash.report.received` - ShareReport/BlockFoundReport received
+- `ehash.report.processed` - Report sent to processing channel
 
 ### Tasks
 - [x] Add `ehash_mint` config to JDC (sv2-apps fork)
 - [x] Create `EhashPubkeyStore` for channel → pubkey mapping
 - [x] Create async channel for non-blocking share reports
 - [x] Create dedicated task for mint communication
-- [ ] Store hpub in `EhashPubkeyStore` after channel opens
-- [ ] Wire up share validation to send reports through channel
-- [ ] Implement Noise client connection to mint in dedicated task
+- [x] Store hpub in `EhashPubkeyStore` after channel opens
+- [x] Wire up share validation to send reports through channel
+- [x] Implement Noise client connection to mint in dedicated task
+- [x] Add buffering with aggressive retry and file fallback
+- [x] Add structured JSON logging for integration testing
+- [x] ehash-mint Noise listener with frame decoding
 - [ ] E2E test: share submitted → quote created → verifiable by pubkey
 - [ ] Add ehash-dev scenario for multi-miner testing
 - [ ] Test block bonus multiplier on block-finding shares

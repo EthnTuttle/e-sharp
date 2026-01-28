@@ -12,7 +12,6 @@ use crate::services::{
     ehash_mint::EhashMintService,
     jdc::JdcService,
     jds::JdsService,
-    mujina::MujinaService,
     pool::PoolService,
     translator::TranslatorService,
 };
@@ -108,9 +107,7 @@ impl DevEnvironment {
         );
         self.start_service(&translator).await?;
 
-        // 7. Start mujina miner (CPU mining for testing)
-        let mujina = MujinaService::new(self.config.mujina.clone(), self.config.translator.port);
-        self.start_service(&mujina).await?;
+        // Note: mujina is started separately via mprocs for interactive control
 
         info!("All services started successfully!");
         self.print_status();

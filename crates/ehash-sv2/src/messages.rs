@@ -27,11 +27,21 @@ pub const MSG_TYPE_SHARE_REPORT: u8 = 0x00;
 /// Message type for BlockFoundReport (share that found a block).
 pub const MSG_TYPE_BLOCK_FOUND_REPORT: u8 = 0x01;
 
+/// Message type for RegisterChannelPubkey (register hpub for a channel).
+pub const MSG_TYPE_REGISTER_CHANNEL_PUBKEY: u8 = 0x02;
+
 /// Channel bit for share report (connection-level, not channel-specific).
 pub const CHANNEL_BIT_SHARE_REPORT: bool = false;
 
 /// Channel bit for block found report (connection-level, not channel-specific).
 pub const CHANNEL_BIT_BLOCK_FOUND_REPORT: bool = false;
+
+/// Channel bit for register channel pubkey (connection-level).
+pub const CHANNEL_BIT_REGISTER_CHANNEL_PUBKEY: bool = false;
+
+/// Size of RegisterChannelPubkey on the wire (37 bytes).
+/// 4 (channel_id) + 33 (pubkey)
+pub const REGISTER_CHANNEL_PUBKEY_SIZE: usize = 37;
 
 /// Size of ShareReport/BlockFoundReport on the wire (73 bytes).
 /// 33 (pubkey) + 32 (share_hash) + 8 (difficulty_ratio as f64)
@@ -235,6 +245,83 @@ impl fmt::Display for BlockFoundReport<'_> {
             pubkey_hex,
             share_hash_hex,
             self.difficulty_ratio(),
+        )
+    }
+}
+
+/// Register a pubkey for an already-opened channel.
+///
+/// Sent from translator to JDC after `mining.authorize` is received,
+/// to associate the miner's hpub with their channel for ehash token issuance.
+///
+/// This message solves the timing problem where the channel must be opened
+/// before the miner's authorize message is received (to provide extranonce
+/// in the subscribe response), but the hpub is only known after authorize.
+///
+/// # Wire Format
+/// ```text
+/// +------------+--------+--------------------------------+
+/// | Field      | Bytes  | Description                    |
+/// +------------+--------+--------------------------------+
+/// | channel_id | 4      | Channel ID (little-endian u32) |
+/// | pubkey     | 33     | Compressed secp256k1 pubkey    |
+/// +------------+--------+--------------------------------+
+/// | Total      | 37     |                                |
+/// +------------+--------+--------------------------------+
+/// ```
+///
+/// # Timing
+/// JDC must receive this message within 5 seconds of channel open,
+/// otherwise the downstream is disconnected. Shares received before
+/// this message are buffered and processed once the pubkey is registered.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct RegisterChannelPubkey<'decoder> {
+    /// Channel ID to associate with this pubkey.
+    pub channel_id: u32,
+    /// Miner's compressed secp256k1 public key (33 bytes).
+    /// This is the hpub parsed from the miner's authorize request.
+    pub pubkey: CompressedPubKey<'decoder>,
+}
+
+impl<'a> RegisterChannelPubkey<'a> {
+    /// Create a new RegisterChannelPubkey message.
+    ///
+    /// # Arguments
+    /// * `channel_id` - The channel ID to associate with this pubkey
+    /// * `pubkey` - Miner's compressed secp256k1 public key (33 bytes)
+    pub fn new(channel_id: u32, pubkey: CompressedPubKey<'a>) -> Self {
+        Self { channel_id, pubkey }
+    }
+
+    /// Get the pubkey bytes as a slice.
+    pub fn pubkey_bytes(&self) -> &[u8] {
+        self.pubkey.inner_as_ref()
+    }
+
+    /// Get the pubkey as a hex string.
+    pub fn pubkey_hex(&self) -> String {
+        self.pubkey
+            .inner_as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+}
+
+impl fmt::Display for RegisterChannelPubkey<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let pubkey_hex: String = self
+            .pubkey
+            .inner_as_ref()
+            .iter()
+            .take(8)
+            .map(|b| format!("{b:02x}"))
+            .collect();
+
+        write!(
+            f,
+            "RegisterChannelPubkey(channel_id={}, pubkey={}...)",
+            self.channel_id, pubkey_hex
         )
     }
 }

@@ -5,6 +5,21 @@
 //! 2. Performs Noise NX handshake as responder
 //! 3. Receives encrypted Sv2 frames
 //! 4. Decodes ShareReport and BlockFoundReport messages
+//!
+//! # Wire Format
+//!
+//! After the Noise handshake, messages are standard Sv2 frames with:
+//! - Extension type: 0x0100 (EHASH_EXTENSION_TYPE)
+//! - Message type: 0x00 (ShareReport) or 0x01 (BlockFoundReport)
+//! - Payload: 73 bytes (pubkey + share_hash + difficulty_ratio)
+//!
+//! # Structured Logging
+//!
+//! Key events are logged as JSON for integration testing:
+//! - `ehash.connection.accepted` - New JDC connection
+//! - `ehash.handshake.complete` - Noise handshake succeeded
+//! - `ehash.report.received` - ShareReport/BlockFoundReport received
+//! - `ehash.report.processed` - Report sent to processing channel
 
 use crate::config::Sv2Config;
 use crate::error::{Error, Result};
@@ -12,32 +27,60 @@ use crate::sv2::listener::{ShareReportData, ShareReportEvent};
 use crate::sv2::EhashMessage;
 
 use async_channel::Sender;
-use codec_sv2::{HandshakeRole, StandardNoiseDecoder, StandardSv2Frame, State};
+use codec_sv2::{HandshakeRole, StandardEitherFrame, StandardNoiseDecoder, StandardSv2Frame, State};
 use framing_sv2::framing::HandShakeFrame;
 use noise_sv2::{Responder, ELLSWIFT_ENCODING_SIZE};
 use std::convert::TryInto;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use tracing::{debug, error, info, warn};
 
+/// Get current Unix timestamp in seconds.
+fn unix_timestamp() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Log a structured JSON event for ehash integration testing.
+macro_rules! ehash_log {
+    ($event:expr, $($key:tt : $value:expr),* $(,)?) => {
+        {
+            let json = serde_json::json!({
+                "event": $event,
+                "ts": unix_timestamp(),
+                $($key: $value),*
+            });
+            info!(target: "ehash_json", "{}", json);
+        }
+    };
+}
+
 /// Certificate validity duration for Noise handshake (24 hours).
 const CERT_VALIDITY_SECS: u64 = 86400;
 
 /// Sv2 Noise listener that accepts encrypted connections from JDC.
+///
+/// This listener:
+/// - Binds to a TCP socket and accepts incoming connections
+/// - Performs Noise NX handshake as the responder
+/// - Spawns a task per connection to handle message receiving
+/// - Routes decoded ShareReport/BlockFoundReport messages to the processing channel
 pub struct NoiseSv2Listener {
     /// Configuration
     config: Sv2Config,
-    /// Authority public key (32 bytes)
+    /// Authority public key (32 bytes, x-only)
     authority_public_key: [u8; 32],
     /// Authority private key (32 bytes)
     authority_private_key: [u8; 32],
     /// Connection ID counter
     connection_id_counter: AtomicU64,
-    /// Shutdown signal
+    /// Shutdown signal sender
     shutdown_tx: broadcast::Sender<()>,
     /// Running flag
     running: AtomicBool,
@@ -47,8 +90,8 @@ impl NoiseSv2Listener {
     /// Create a new Noise Sv2 listener.
     ///
     /// # Arguments
-    /// * `config` - Sv2 configuration
-    /// * `authority_public_key` - 32-byte authority public key (x-only)
+    /// * `config` - Sv2 configuration (listen address, etc.)
+    /// * `authority_public_key` - 32-byte authority public key (x-only secp256k1)
     /// * `authority_private_key` - 32-byte authority private key
     pub fn new(
         config: Sv2Config,
@@ -66,18 +109,26 @@ impl NoiseSv2Listener {
         }
     }
 
-    /// Get a shutdown receiver.
+    /// Get a shutdown receiver for coordinating shutdown.
     pub fn shutdown_receiver(&self) -> broadcast::Receiver<()> {
         self.shutdown_tx.subscribe()
     }
 
-    /// Signal shutdown.
+    /// Signal shutdown to the listener and all active connections.
     pub fn shutdown(&self) {
         self.running.store(false, Ordering::SeqCst);
         let _ = self.shutdown_tx.send(());
     }
 
-    /// Run the listener.
+    /// Check if the listener is running.
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
+    }
+
+    /// Run the listener, accepting connections and processing messages.
+    ///
+    /// This method blocks until shutdown is signaled or a fatal error occurs.
+    /// Share reports are sent to `share_report_tx` for processing by the mint.
     pub async fn run(self: Arc<Self>, share_report_tx: Sender<ShareReportEvent>) -> Result<()> {
         let listen_addr = self.config.listen_address();
         info!("Starting Noise Sv2 listener at {}", listen_addr);
@@ -90,19 +141,31 @@ impl NoiseSv2Listener {
         self.running.store(true, Ordering::SeqCst);
         let mut shutdown_rx = self.shutdown_tx.subscribe();
 
+        info!(
+            authority_pubkey = hex::encode(&self.authority_public_key),
+            "Noise Sv2 listener ready"
+        );
+
         while self.running.load(Ordering::SeqCst) {
             tokio::select! {
+                biased;
+
                 _ = shutdown_rx.recv() => {
                     info!("Noise Sv2 listener received shutdown signal");
                     break;
                 }
+
                 accept_result = listener.accept() => {
                     match accept_result {
                         Ok((stream, peer_addr)) => {
                             let connection_id = self.connection_id_counter.fetch_add(1, Ordering::SeqCst);
                             info!(connection_id, %peer_addr, "New JDC connection");
+                            ehash_log!("ehash.connection.accepted",
+                                "connection_id": connection_id,
+                                "peer_addr": peer_addr.to_string()
+                            );
 
-                            // Create responder for this connection
+                            // Create a fresh responder for this connection
                             let responder = match Responder::from_authority_kp(
                                 &self.authority_public_key,
                                 &self.authority_private_key,
@@ -118,17 +181,21 @@ impl NoiseSv2Listener {
                             let share_tx = share_report_tx.clone();
                             let mut shutdown = self.shutdown_tx.subscribe();
 
+                            // Spawn connection handler task
                             tokio::spawn(async move {
-                                if let Err(e) = handle_noise_connection(
+                                match handle_noise_connection(
                                     connection_id,
                                     stream,
                                     responder,
                                     share_tx,
                                     &mut shutdown,
                                 ).await {
-                                    warn!(connection_id, "Connection ended with error: {}", e);
-                                } else {
-                                    debug!(connection_id, "Connection closed cleanly");
+                                    Ok(()) => {
+                                        debug!(connection_id, "Connection closed cleanly");
+                                    }
+                                    Err(e) => {
+                                        warn!(connection_id, error = %e, "Connection ended with error");
+                                    }
                                 }
                             });
                         }
@@ -140,201 +207,364 @@ impl NoiseSv2Listener {
             }
         }
 
+        self.running.store(false, Ordering::SeqCst);
         info!("Noise Sv2 listener stopped");
         Ok(())
     }
 }
 
 /// Handle a single Noise-encrypted JDC connection.
+///
+/// This function:
+/// 1. Performs the Noise NX handshake as responder
+/// 2. Enters transport mode and reads encrypted Sv2 frames
+/// 3. Decodes ShareReport/BlockFoundReport messages
+/// 4. Sends them to the processing channel
 async fn handle_noise_connection(
     connection_id: u64,
-    mut stream: TcpStream,
+    stream: TcpStream,
     responder: Box<Responder>,
     share_tx: Sender<ShareReportEvent>,
     shutdown_rx: &mut broadcast::Receiver<()>,
 ) -> Result<()> {
     info!(connection_id, "Starting Noise handshake");
 
-    // Split the stream for reading/writing
-    let (mut reader, mut writer) = stream.split();
+    // Split the stream for concurrent read/write during handshake
+    let (mut reader, mut writer) = stream.into_split();
 
-    // Initialize decoder for EhashMessage
+    // Initialize decoder for handshake phase
     let mut decoder = StandardNoiseDecoder::<EhashMessage<'static>>::new();
 
-    // Initialize state with responder role
-    let mut state = State::initialized(HandshakeRole::Responder(responder.clone()));
+    // Create responder state for handshake
+    let role = HandshakeRole::Responder(responder.clone());
+    let mut state = State::initialized(role.clone());
+    let mut initiator_state = State::not_initialized(&role);
 
-    // Create a state for receiving handshake messages
-    let mut initiator_state = State::not_initialized(&HandshakeRole::Responder(responder));
+    // Buffer for accumulating partial reads
+    let mut frame_buf = Vec::new();
+    let mut bytes_read = 0usize;
 
     // ===== Noise Handshake (Responder side) =====
-    // Step 1: Receive initiator's ephemeral public key (64 bytes ElligatorSwift encoded)
+    // As responder, we:
+    // 1. Receive the initiator's ephemeral public key (64 bytes ElligatorSwift)
+    // 2. Process it with step_1() which returns our response and transport state
+    // 3. Send our response back to the initiator
+
     loop {
-        // Read into decoder buffer
         let expected_len = decoder.writable_len();
-        let mut buf = vec![0u8; expected_len];
 
-        tokio::select! {
-            _ = shutdown_rx.recv() => {
-                info!(connection_id, "Shutdown during handshake");
-                return Ok(());
-            }
-            read_result = reader.read_exact(&mut buf) => {
-                match read_result {
-                    Ok(_) => {
-                        decoder.writable().copy_from_slice(&buf);
+        // Resize buffer if needed
+        if frame_buf.len() != expected_len {
+            frame_buf.resize(expected_len, 0);
+            bytes_read = 0;
+        }
 
-                        match decoder.next_frame(&mut initiator_state) {
-                            Ok(frame) => {
-                                debug!(connection_id, "Received first handshake message");
+        // Read until we have enough bytes
+        while bytes_read < expected_len {
+            tokio::select! {
+                biased;
 
-                                // Convert to handshake frame
-                                let handshake_frame: HandShakeFrame = frame
-                                    .try_into()
-                                    .map_err(|_| Error::NoiseHandshake("Invalid handshake frame".to_string()))?;
+                _ = shutdown_rx.recv() => {
+                    info!(connection_id, "Shutdown during handshake");
+                    return Ok(());
+                }
 
-                                // Extract payload
-                                let payload: [u8; ELLSWIFT_ENCODING_SIZE] = handshake_frame
-                                    .get_payload_when_handshaking()
-                                    .try_into()
-                                    .map_err(|_| Error::NoiseHandshake("Invalid handshake payload size".to_string()))?;
-
-                                // Process step_1 - this returns (response, transport_state)
-                                let (response, transport_state) = state
-                                    .step_1(payload)
-                                    .map_err(|e| Error::NoiseHandshake(format!("step_1 failed: {:?}", e)))?;
-
-                                // Send response to initiator
-                                let response_bytes = response.get_payload_when_handshaking();
-                                writer.write_all(&response_bytes).await.map_err(Error::Io)?;
-                                writer.flush().await.map_err(Error::Io)?;
-
-                                debug!(connection_id, "Sent handshake response");
-
-                                // Transition to transport mode
-                                state = transport_state;
-                                break;
-                            }
-                            Err(codec_sv2::Error::MissingBytes(_)) => {
-                                // Need more bytes, continue reading
-                                debug!(connection_id, "Waiting for more handshake bytes");
-                            }
-                            Err(e) => {
-                                return Err(Error::NoiseHandshake(format!("Handshake decode error: {:?}", e)));
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        if e.kind() == std::io::ErrorKind::UnexpectedEof {
+                read_result = reader.read(&mut frame_buf[bytes_read..]) => {
+                    match read_result {
+                        Ok(0) => {
                             debug!(connection_id, "Connection closed during handshake");
                             return Ok(());
                         }
-                        return Err(Error::Io(e));
+                        Ok(n) => {
+                            bytes_read += n;
+                            debug!(connection_id, bytes_read, expected_len, "Handshake read progress");
+                        }
+                        Err(e) => {
+                            if e.kind() == std::io::ErrorKind::UnexpectedEof {
+                                debug!(connection_id, "Connection closed during handshake");
+                                return Ok(());
+                            }
+                            return Err(Error::Io(e));
+                        }
                     }
                 }
+            }
+        }
+
+        // Copy to decoder and try to decode
+        decoder.writable().copy_from_slice(&frame_buf[..]);
+        bytes_read = 0;
+
+        match decoder.next_frame(&mut initiator_state) {
+            Ok(frame) => {
+                debug!(connection_id, "Received initiator handshake message");
+
+                // Convert to handshake frame
+                let handshake_frame: HandShakeFrame = frame
+                    .try_into()
+                    .map_err(|_| Error::NoiseHandshake("Invalid handshake frame".to_string()))?;
+
+                // Extract the ElligatorSwift-encoded ephemeral public key
+                let payload: [u8; ELLSWIFT_ENCODING_SIZE] = handshake_frame
+                    .get_payload_when_handshaking()
+                    .try_into()
+                    .map_err(|_| {
+                        Error::NoiseHandshake(format!(
+                            "Invalid handshake payload size: expected {}, got {}",
+                            ELLSWIFT_ENCODING_SIZE,
+                            handshake_frame.get_payload_when_handshaking().len()
+                        ))
+                    })?;
+
+                // Process step_1: generate response and transition to transport state
+                let (response_frame, transport_state) = state
+                    .step_1(payload)
+                    .map_err(|e| Error::NoiseHandshake(format!("Noise step_1 failed: {:?}", e)))?;
+
+                // Send response to initiator
+                let response_bytes = response_frame.get_payload_when_handshaking();
+                writer.write_all(&response_bytes).await.map_err(Error::Io)?;
+                writer.flush().await.map_err(Error::Io)?;
+
+                debug!(
+                    connection_id,
+                    response_len = response_bytes.len(),
+                    "Sent handshake response"
+                );
+
+                // Transition to transport mode
+                state = transport_state;
+                break;
+            }
+            Err(codec_sv2::Error::MissingBytes(n)) => {
+                debug!(connection_id, missing_bytes = n, "Need more handshake bytes");
+                // Continue reading
+            }
+            Err(e) => {
+                return Err(Error::NoiseHandshake(format!(
+                    "Handshake decode error: {:?}",
+                    e
+                )));
             }
         }
     }
 
     info!(connection_id, "Noise handshake complete, entering transport mode");
+    ehash_log!("ehash.handshake.complete",
+        "connection_id": connection_id
+    );
 
-    // Reset decoder for transport mode
+    // Reset decoder and buffer for transport mode
     let mut decoder = StandardNoiseDecoder::<EhashMessage<'static>>::new();
+    let mut frame_buf = Vec::new();
+    let mut bytes_read = 0usize;
 
-    // ===== Transport Mode - Receive encrypted ehash messages =====
+    // ===== Transport Mode =====
+    // Read encrypted Sv2 frames containing ehash messages
     loop {
         let expected_len = decoder.writable_len();
-        let mut buf = vec![0u8; expected_len];
 
-        tokio::select! {
-            _ = shutdown_rx.recv() => {
-                info!(connection_id, "Shutdown signal received");
-                break;
-            }
-            read_result = reader.read_exact(&mut buf) => {
-                match read_result {
-                    Ok(_) => {
-                        decoder.writable().copy_from_slice(&buf);
+        // Resize buffer if needed
+        if frame_buf.len() != expected_len {
+            frame_buf.resize(expected_len, 0);
+            bytes_read = 0;
+        }
 
-                        match decoder.next_frame(&mut state) {
-                            Ok(frame) => {
-                                // Convert to Sv2Frame
-                                let mut sv2_frame: StandardSv2Frame<EhashMessage<'static>> = frame
-                                    .try_into()
-                                    .map_err(|_| Error::Sv2Protocol("Failed to convert to Sv2Frame".to_string()))?;
+        // Read until we have enough bytes
+        while bytes_read < expected_len {
+            tokio::select! {
+                biased;
 
-                                // Get header info
-                                let header = sv2_frame.get_header()
-                                    .ok_or_else(|| Error::Sv2Protocol("Missing frame header".to_string()))?;
+                _ = shutdown_rx.recv() => {
+                    info!(connection_id, "Shutdown signal received");
+                    return Ok(());
+                }
 
-                                let msg_type = header.msg_type();
-                                let ext_type = header.ext_type();
-
-                                debug!(
-                                    connection_id,
-                                    msg_type = msg_type,
-                                    ext_type = ext_type,
-                                    "Received Sv2 frame"
-                                );
-
-                                // Parse payload into EhashMessage
-                                let mut payload_bytes = sv2_frame.payload().to_vec();
-                                let message: EhashMessage<'_> = (msg_type, payload_bytes.as_mut_slice())
-                                    .try_into()
-                                    .map_err(|e| Error::Sv2Protocol(format!("Failed to parse EhashMessage: {:?}", e)))?;
-
-                                // Create ShareReportData from the message
-                                let report_data = match &message {
-                                    EhashMessage::ShareReport(report) => {
-                                        debug!(
-                                            connection_id,
-                                            difficulty_ratio = report.difficulty_ratio(),
-                                            "Received ShareReport"
-                                        );
-                                        ShareReportData::from_share_report(report)
-                                    }
-                                    EhashMessage::BlockFoundReport(report) => {
-                                        info!(
-                                            connection_id,
-                                            difficulty_ratio = report.difficulty_ratio(),
-                                            "Received BlockFoundReport 💰"
-                                        );
-                                        ShareReportData::from_block_found_report(report)
-                                    }
-                                };
-
-                                // Send to processing channel
-                                let event = ShareReportEvent {
-                                    connection_id,
-                                    report: report_data,
-                                };
-
-                                if share_tx.send(event).await.is_err() {
-                                    error!(connection_id, "Failed to send share report - channel closed");
-                                    break;
-                                }
-                            }
-                            Err(codec_sv2::Error::MissingBytes(_)) => {
-                                // Need more bytes, continue reading
-                            }
-                            Err(e) => {
-                                warn!(connection_id, "Frame decode error: {:?}", e);
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        if e.kind() == std::io::ErrorKind::UnexpectedEof {
+                read_result = reader.read(&mut frame_buf[bytes_read..]) => {
+                    match read_result {
+                        Ok(0) => {
                             debug!(connection_id, "Connection closed by peer");
-                        } else {
-                            error!(connection_id, "Read error: {}", e);
+                            return Ok(());
                         }
-                        break;
+                        Ok(n) => {
+                            bytes_read += n;
+                        }
+                        Err(e) => {
+                            if e.kind() == std::io::ErrorKind::UnexpectedEof {
+                                debug!(connection_id, "Connection closed by peer (EOF)");
+                                return Ok(());
+                            }
+                            error!(connection_id, error = %e, "Read error");
+                            return Err(Error::Io(e));
+                        }
                     }
                 }
             }
         }
+
+        // Copy to decoder and try to decode
+        decoder.writable().copy_from_slice(&frame_buf[..]);
+        bytes_read = 0;
+
+        match decoder.next_frame(&mut state) {
+            Ok(frame) => {
+                // Process the decoded frame
+                if let Err(e) = process_frame(connection_id, frame, &share_tx).await {
+                    warn!(connection_id, error = %e, "Failed to process frame");
+                    // Continue processing other frames
+                }
+            }
+            Err(codec_sv2::Error::MissingBytes(_)) => {
+                // Need more data, continue reading
+                continue;
+            }
+            Err(e) => {
+                warn!(connection_id, error = ?e, "Frame decode error");
+                // Non-fatal: continue trying to read more frames
+            }
+        }
+    }
+}
+
+/// Process a decoded Sv2 frame containing an ehash message.
+async fn process_frame(
+    connection_id: u64,
+    frame: StandardEitherFrame<EhashMessage<'static>>,
+    share_tx: &Sender<ShareReportEvent>,
+) -> Result<()> {
+    // Convert to Sv2Frame
+    let mut sv2_frame: StandardSv2Frame<EhashMessage<'static>> = frame
+        .try_into()
+        .map_err(|_| Error::Sv2Protocol("Failed to convert to Sv2Frame".to_string()))?;
+
+    // Get header info for logging
+    let header = sv2_frame
+        .get_header()
+        .ok_or_else(|| Error::Sv2Protocol("Missing frame header".to_string()))?;
+
+    let msg_type = header.msg_type();
+    let ext_type = header.ext_type();
+
+    debug!(
+        connection_id,
+        msg_type,
+        ext_type,
+        "Processing Sv2 frame"
+    );
+
+    // Parse payload into EhashMessage
+    let mut payload_bytes = sv2_frame.payload().to_vec();
+    let message: EhashMessage<'_> = (msg_type, payload_bytes.as_mut_slice())
+        .try_into()
+        .map_err(|e| Error::Sv2Protocol(format!("Failed to parse EhashMessage: {:?}", e)))?;
+
+    // Create ShareReportData from the message
+    let report_data = match &message {
+        EhashMessage::ShareReport(report) => {
+            let share_hash_hex = report.share_hash_hex();
+            let pubkey_hex = report.pubkey_hex();
+            debug!(
+                connection_id,
+                difficulty_ratio = report.difficulty_ratio(),
+                pubkey = %pubkey_hex,
+                "Received ShareReport"
+            );
+            ehash_log!("ehash.report.received",
+                "connection_id": connection_id,
+                "share_hash": share_hash_hex,
+                "pubkey": pubkey_hex,
+                "difficulty_ratio": report.difficulty_ratio(),
+                "block_found": false
+            );
+            ShareReportData::from_share_report(report)
+        }
+        EhashMessage::BlockFoundReport(report) => {
+            let share_hash_hex = report.share_hash_hex();
+            let pubkey_hex = report.pubkey_hex();
+            // Block found is noteworthy - log at info level
+            info!(
+                connection_id,
+                difficulty_ratio = report.difficulty_ratio(),
+                pubkey = %pubkey_hex,
+                share_hash = %share_hash_hex,
+                "Received BlockFoundReport"
+            );
+            ehash_log!("ehash.report.received",
+                "connection_id": connection_id,
+                "share_hash": share_hash_hex,
+                "pubkey": pubkey_hex,
+                "difficulty_ratio": report.difficulty_ratio(),
+                "block_found": true
+            );
+            ShareReportData::from_block_found_report(report)
+        }
+        EhashMessage::RegisterChannelPubkey(_) => {
+            // RegisterChannelPubkey is for translator→JDC communication, not for the mint.
+            // If we receive it here, log and ignore.
+            debug!(
+                connection_id,
+                "Ignoring RegisterChannelPubkey message (handled by JDC, not mint)"
+            );
+            return Ok(());
+        }
+    };
+
+    // Send to processing channel
+    let event = ShareReportEvent {
+        connection_id,
+        report: report_data.clone(),
+    };
+
+    share_tx
+        .send(event)
+        .await
+        .map_err(|_| Error::ChannelSend)?;
+
+    ehash_log!("ehash.report.processed",
+        "connection_id": connection_id,
+        "share_hash": hex::encode(&report_data.share_hash[..8]),
+        "block_found": report_data.block_found
+    );
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_noise_listener_creation() {
+        let config = Sv2Config {
+            listen_host: "127.0.0.1".to_string(),
+            listen_port: 34266,
+            authority_public_key: "0".repeat(64),
+            authority_secret_key: "0".repeat(64),
+        };
+
+        let pubkey = [0u8; 32];
+        let privkey = [0u8; 32];
+
+        let listener = NoiseSv2Listener::new(config, pubkey, privkey);
+        assert!(!listener.is_running());
     }
 
-    info!(connection_id, "Connection handler ended");
-    Ok(())
+    #[test]
+    fn test_shutdown_signaling() {
+        let config = Sv2Config {
+            listen_host: "127.0.0.1".to_string(),
+            listen_port: 34266,
+            authority_public_key: "0".repeat(64),
+            authority_secret_key: "0".repeat(64),
+        };
+
+        let listener = NoiseSv2Listener::new(config, [0u8; 32], [0u8; 32]);
+        let mut rx = listener.shutdown_receiver();
+
+        listener.shutdown();
+
+        // Should receive shutdown signal
+        assert!(rx.try_recv().is_ok());
+        assert!(!listener.is_running());
+    }
 }

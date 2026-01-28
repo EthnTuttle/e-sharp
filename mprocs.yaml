@@ -23,27 +23,64 @@ procs:
     shell: "nix develop --command ehash-dev up"
     stop: SIGTERM
 
-  # Log tailers for each service (wait for log files to exist)
+  # Log tailers for each service
+  # Remove stale log first, then wait for fresh one and tail it
   bitcoind:
-    shell: "while [ ! -f .ehash-dev/logs/bitcoind.log ]; do sleep 0.5; done; tail -n 100 -F .ehash-dev/logs/bitcoind.log"
+    shell: "rm -f .ehash-dev/logs/bitcoind.log; while [ ! -f .ehash-dev/logs/bitcoind.log ]; do sleep 0.5; done; tail -F .ehash-dev/logs/bitcoind.log"
     stop: SIGTERM
 
   pool:
-    shell: "while [ ! -f .ehash-dev/logs/pool.log ]; do sleep 0.5; done; tail -n 100 -F .ehash-dev/logs/pool.log"
+    shell: "rm -f .ehash-dev/logs/pool.log; while [ ! -f .ehash-dev/logs/pool.log ]; do sleep 0.5; done; tail -F .ehash-dev/logs/pool.log"
     stop: SIGTERM
 
   jds:
-    shell: "while [ ! -f .ehash-dev/logs/jds.log ]; do sleep 0.5; done; tail -n 100 -F .ehash-dev/logs/jds.log"
+    shell: "rm -f .ehash-dev/logs/jds.log; while [ ! -f .ehash-dev/logs/jds.log ]; do sleep 0.5; done; tail -F .ehash-dev/logs/jds.log"
     stop: SIGTERM
 
   ehash-jdc:
-    shell: "while [ ! -f .ehash-dev/logs/ehash-jdc.log ]; do sleep 0.5; done; tail -n 100 -F .ehash-dev/logs/ehash-jdc.log"
+    shell: "rm -f .ehash-dev/logs/ehash-jdc.log; while [ ! -f .ehash-dev/logs/ehash-jdc.log ]; do sleep 0.5; done; tail -F .ehash-dev/logs/ehash-jdc.log"
     stop: SIGTERM
 
   ehash-translator:
-    shell: "while [ ! -f .ehash-dev/logs/ehash-translator.log ]; do sleep 0.5; done; tail -n 100 -F .ehash-dev/logs/ehash-translator.log"
+    shell: "rm -f .ehash-dev/logs/ehash-translator.log; while [ ! -f .ehash-dev/logs/ehash-translator.log ]; do sleep 0.5; done; tail -F .ehash-dev/logs/ehash-translator.log"
     stop: SIGTERM
 
+  ehash-mint:
+    shell: "rm -f .ehash-dev/logs/ehash-mint.log; while [ ! -f .ehash-dev/logs/ehash-mint.log ]; do sleep 0.5; done; tail -F .ehash-dev/logs/ehash-mint.log"
+    stop: SIGTERM
+
+  # Mujina miner - runs directly in mprocs for interactive control
+  # Waits for translator config to get the port, then starts mining
   mujina:
-    shell: "while [ ! -f .ehash-dev/logs/mujina.log ]; do sleep 0.5; done; tail -n 100 -F .ehash-dev/logs/mujina.log"
+    shell: |
+      nix develop --command bash -c '
+        echo "Waiting for translator config..."
+        while [ ! -f .ehash-dev/config/ehash-translator.toml ]; do sleep 0.5; done
+        PORT=$(grep "^downstream_port" .ehash-dev/config/ehash-translator.toml | cut -d= -f2 | tr -d " ")
+        echo "Translator port: $PORT"
+        echo "Starting mujina-minerd..."
+        export MUJINA_POOL_URL="stratum+tcp://127.0.0.1:$PORT"
+        export MUJINA_POOL_USER="hpub1qfumuen7l8wthtz45p3ftn58pvrs9xlumvkuu2xet8egzkcklqtes9s6pqw.mujina"
+        export MUJINA_POOL_PASS="x"
+        export MUJINA_CPUMINER_THREADS="2"
+        export MUJINA_POOL_FORCED_RATE="6"
+        export RUST_LOG="mujina_miner=info"
+        exec mujina-minerd
+      '
+    stop: SIGTERM
+
+  # Interactive shell for mujina-cli commands
+  mujina-cli:
+    shell: |
+      nix develop --command bash -c '
+        echo "Waiting for mujina API..."
+        while ! curl -s http://127.0.0.1:7785/ >/dev/null 2>&1; do sleep 1; done
+        echo "Mujina API ready at http://127.0.0.1:7785"
+        echo ""
+        echo "Available commands:"
+        echo "  mujina-cli echo <msg>   - Echo a message"
+        echo "  curl http://127.0.0.1:7785/  - Check API"
+        echo ""
+        exec fish
+      '
     stop: SIGTERM

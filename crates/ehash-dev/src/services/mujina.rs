@@ -47,7 +47,6 @@ impl Service for MujinaService {
             ("MUJINA_POOL_USER", &pool_user),
             ("MUJINA_POOL_PASS", "x"),
             ("MUJINA_CPUMINER_THREADS", &threads),
-            ("MUJINA_USB_DISABLE", "1"),
             ("MUJINA_POOL_FORCED_RATE", &forced_rate),
             ("RUST_LOG", "mujina_miner=info"),
         ];
