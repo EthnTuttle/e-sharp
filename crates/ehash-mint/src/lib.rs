@@ -4,7 +4,7 @@
 //! 1. Listens for Sv2 connections from JDC using Noise protocol
 //! 2. Receives EhashShareReport messages containing mining share data
 //! 3. Creates pre-paid ecash quotes for each valid share
-//! 4. (Future) Serves Cashu HTTP API for token redemption
+//! 4. Serves Cashu HTTP API for token redemption (including NUT-28 quote discovery)
 //!
 //! # Architecture
 //!
@@ -14,13 +14,13 @@
 //! │                                                             │
 //! │  ┌─────────────┐    ┌──────────────┐    ┌───────────────┐  │
 //! │  │ Sv2Listener │───>│ QuoteManager │───>│ CDK Mint      │  │
-//! │  │ (Noise TCP) │    │ (amount calc)│    │ (future)      │  │
+//! │  │ (Noise TCP) │    │ (amount calc)│    │ (ecash ops)   │  │
 //! │  └─────────────┘    └──────────────┘    └───────────────┘  │
 //! │        ^                                       │            │
 //! │        │                                       v            │
 //! │        │                              ┌───────────────┐     │
 //! │  JDC connections                      │ HTTP API      │     │
-//! │  (EhashShareReport)                   │ (future)      │     │
+//! │  (ShareReport)                        │ (Cashu+NUT28) │     │
 //! │                                       └───────────────┘     │
 //! └─────────────────────────────────────────────────────────────┘
 //! ```
@@ -65,7 +65,10 @@ pub mod sv2;
 pub use cli::CliArgs;
 pub use config::Settings;
 pub use error::{Error, Result};
-pub use http::HttpServer;
+pub use http::{
+    HttpServer, PostMintQuotesByPubkeyRequest, PostMintQuotesByPubkeyResponse,
+    INVALID_SIGNATURE_ERROR_CODE,
+};
 pub use mint::{calculate_ehash_amount, EhashCdkMint, QuoteManager, QuoteRecord, EHASH_PAYMENT_METHOD, ehash_unit};
 pub use sv2::{NoiseSv2Listener, ShareReport, Sv2Listener};
 
@@ -115,17 +118,47 @@ impl EhashMintDaemon {
 
     /// Run the daemon.
     ///
-    /// This starts the Sv2 listener and share processing loop.
+    /// This starts the Sv2 listener, HTTP server, and share processing loop.
     /// Returns when shutdown is signaled or a fatal error occurs.
     pub async fn run(self) -> Result<()> {
         info!("Starting ehash-mint daemon");
         info!("Sv2 listener: {}:{}", self.settings.sv2.listen_host, self.settings.sv2.listen_port);
-        info!("Mint API: {}:{}", self.settings.mint.listen_host, self.settings.mint.listen_port);
+        info!("HTTP API: {}:{}", self.settings.mint.listen_host, self.settings.mint.listen_port);
+        info!("Database: {:?}", self.settings.database.path);
         info!("Base reward: {} ehash", self.settings.mint.base_reward);
         info!("Block bonus: {}x", self.settings.mint.block_bonus_multiplier);
 
+        // Initialize CDK mint for HTTP API and share processing
+        // Use a deterministic seed derived from the authority secret key for now
+        // TODO: Make seed configurable or use proper key derivation
+        let seed = self.settings.sv2.authority_secret_key_bytes()
+            .expect("Already validated in new()");
+        
+        let cdk_mint = Arc::new(EhashCdkMint::new(
+            self.settings.mint.clone(),
+            self.settings.database.path.clone(),
+            seed,
+        ).await?);
+        
+        info!("CDK mint initialized: {}", cdk_mint.info().0);
+
+        // Connect the CDK mint to the QuoteManager for share processing
+        self.quote_manager.set_cdk_mint(Arc::clone(&cdk_mint)).await;
+
         // Create channel for share reports
         let (share_tx, share_rx) = async_channel::bounded(1000);
+
+        // Start the HTTP server
+        let http_server = HttpServer::new(
+            &self.settings.mint,
+            Arc::clone(cdk_mint.mint()),
+            Arc::clone(&self.quote_manager),
+        );
+        let http_handle = tokio::spawn(async move {
+            if let Err(e) = http_server.run().await {
+                error!("HTTP server error: {}", e);
+            }
+        });
 
         // Start the Noise Sv2 listener
         let listener = self.noise_listener.clone();
@@ -157,6 +190,9 @@ impl EhashMintDaemon {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {
                 info!("Received shutdown signal");
+            }
+            _ = http_handle => {
+                warn!("HTTP server stopped unexpectedly");
             }
             _ = listener_handle => {
                 warn!("Sv2 listener stopped unexpectedly");

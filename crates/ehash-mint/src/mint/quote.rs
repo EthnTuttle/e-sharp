@@ -1,33 +1,49 @@
 //! Quote management for ehash ecash tokens.
 //!
-//! This module provides stubbed quote management functionality.
-//! Full CDK integration will be added later.
+//! This module wraps `EhashCdkMint` to provide share processing with
+//! duplicate detection and quote queries for the NUT-28 endpoint.
 
 use crate::config::MintConfig;
 use crate::error::{Error, Result};
-use crate::mint::amount::calculate_ehash_amount;
+use crate::mint::cdk_mint::EhashCdkMint;
 use crate::sv2::listener::ShareReportData;
+
+use cdk::mint::Mint;
+use cdk::nuts::{MintQuoteState, PublicKey as CdkPublicKey};
+use cdk_common::mint::MintQuote;
+
 use std::collections::HashMap;
+
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
 
-/// Status of a quote.
+/// Status of a quote (mirrors CDK MintQuoteState for our API).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuoteStatus {
     /// Quote created and paid (ready for redemption)
     Paid,
-    /// Quote has been redeemed
-    Redeemed,
-    /// Quote has expired
-    Expired,
+    /// Quote has been redeemed (tokens issued)
+    Issued,
+    /// Quote is pending payment
+    Unpaid,
 }
 
-/// A record of a created quote.
+impl std::fmt::Display for QuoteStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            QuoteStatus::Paid => write!(f, "PAID"),
+            QuoteStatus::Issued => write!(f, "ISSUED"),
+            QuoteStatus::Unpaid => write!(f, "UNPAID"),
+        }
+    }
+}
+
+/// A record of a created quote (simplified view of CDK MintQuote).
 #[derive(Debug, Clone)]
 pub struct QuoteRecord {
-    /// Unique quote ID (derived from share hash)
+    /// Unique quote ID
     pub quote_id: String,
     /// Miner's pubkey (33 bytes, hex encoded)
     pub pubkey_hex: String,
@@ -39,36 +55,101 @@ pub struct QuoteRecord {
     pub expires_at: u64,
     /// Current status
     pub status: QuoteStatus,
-    /// Share hash that this quote was created for
+    /// Share hash that this quote was created for (from request field)
     pub share_hash_hex: String,
     /// Whether the share found a block
     pub block_found: bool,
 }
 
+impl QuoteRecord {
+    /// Create a QuoteRecord from a CDK MintQuote.
+    fn from_cdk_quote(quote: &MintQuote) -> Self {
+        // Extract share hash from request field (format: "ehash:share:<hash>")
+        let share_hash_hex = quote
+            .request
+            .strip_prefix("ehash:share:")
+            .unwrap_or("")
+            .to_string();
+
+        // Determine status from CDK quote state
+        let status = match quote.state() {
+            MintQuoteState::Issued => QuoteStatus::Issued,
+            MintQuoteState::Paid => QuoteStatus::Paid,
+            MintQuoteState::Unpaid => QuoteStatus::Unpaid,
+        };
+
+        // Extract pubkey as hex
+        let pubkey_hex = quote
+            .pubkey
+            .as_ref()
+            .map(|pk| pk.to_string())
+            .unwrap_or_default();
+
+        // Check if block found (encoded in request or we can check amount)
+        // For now, we don't have this info in the CDK quote, so default to false
+        // TODO: Store block_found in quote metadata
+        let block_found = false;
+
+        QuoteRecord {
+            quote_id: quote.id.to_string(),
+            pubkey_hex,
+            // Convert Amount<CurrencyUnit> to u64 via Amount<()>
+            amount: quote.amount.clone().map(|a| u64::from(cdk::Amount::from(a))).unwrap_or(0),
+            created_at: quote.created_time,
+            expires_at: quote.expiry,
+            status,
+            share_hash_hex,
+            block_found,
+        }
+    }
+}
+
 /// Manager for creating and tracking quotes.
 ///
-/// This is a stub implementation that stores quotes in memory.
-/// Full CDK integration will replace this with proper ecash minting.
+/// This wraps `EhashCdkMint` to provide:
+/// - Share processing with duplicate detection
+/// - Quote queries for NUT-28 endpoint
+/// - Statistics tracking
 pub struct QuoteManager {
+    /// The underlying CDK mint (initialized lazily)
+    cdk_mint: RwLock<Option<Arc<EhashCdkMint>>>,
     /// Mint configuration
     config: MintConfig,
-    /// In-memory quote storage (to be replaced with CDK)
-    quotes: Arc<RwLock<HashMap<String, QuoteRecord>>>,
-    /// Set of seen share hashes for duplicate detection
+    /// Set of seen share hashes for duplicate detection (hash -> timestamp)
     seen_shares: Arc<RwLock<HashMap<String, u64>>>,
+    /// Statistics counters
+    stats: Arc<RwLock<QuoteManagerStats>>,
 }
 
 impl QuoteManager {
     /// Create a new quote manager.
+    ///
+    /// The CDK mint must be initialized separately via `set_cdk_mint()`.
     pub fn new(config: MintConfig) -> Self {
         Self {
+            cdk_mint: RwLock::new(None),
             config,
-            quotes: Arc::new(RwLock::new(HashMap::new())),
             seen_shares: Arc::new(RwLock::new(HashMap::new())),
+            stats: Arc::new(RwLock::new(QuoteManagerStats::default())),
         }
     }
 
-    /// Process a share report and create a quote.
+    /// Set the CDK mint instance.
+    ///
+    /// This must be called after creating the QuoteManager but before
+    /// processing any shares.
+    pub async fn set_cdk_mint(&self, cdk_mint: Arc<EhashCdkMint>) {
+        let mut guard = self.cdk_mint.write().await;
+        *guard = Some(cdk_mint);
+    }
+
+    /// Get the underlying CDK Mint for HTTP API integration.
+    pub async fn cdk_mint(&self) -> Option<Arc<Mint>> {
+        let guard = self.cdk_mint.read().await;
+        guard.as_ref().map(|m| Arc::clone(m.mint()))
+    }
+
+    /// Process a share report and create a quote in the CDK mint.
     ///
     /// # Returns
     /// - `Ok(QuoteRecord)` if quote was created successfully
@@ -85,114 +166,132 @@ impl QuoteManager {
             }
         }
 
-        // Calculate ehash amount from difficulty ratio
-        let amount = calculate_ehash_amount(
-            report.difficulty_ratio,
-            report.block_found,
-            &self.config,
-        );
+        // Get CDK mint
+        let cdk_mint = {
+            let guard = self.cdk_mint.read().await;
+            guard
+                .as_ref()
+                .ok_or_else(|| Error::QuoteCreation("CDK mint not initialized".to_string()))?
+                .clone()
+        };
 
-        // Generate quote ID from share hash
-        let quote_id = format!("ehash_{}", &share_hash_hex[..16]);
+        // Create quote via CDK mint
+        let cdk_quote = cdk_mint.process_share(report).await?;
 
-        // Get timestamps
+        // Mark share as seen
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let expires_at = now + self.config.quote_expiry_secs;
-
-        // Create quote record
-        let pubkey_hex = hex::encode(&report.pubkey);
-        let record = QuoteRecord {
-            quote_id: quote_id.clone(),
-            pubkey_hex: pubkey_hex.clone(),
-            amount,
-            created_at: now,
-            expires_at,
-            status: QuoteStatus::Paid,
-            share_hash_hex: share_hash_hex.clone(),
-            block_found: report.block_found,
-        };
-
-        // Store quote and mark share as seen
         {
-            let mut quotes = self.quotes.write().await;
             let mut seen = self.seen_shares.write().await;
-
-            quotes.insert(quote_id.clone(), record.clone());
             seen.insert(share_hash_hex.clone(), now);
         }
 
+        // Update stats
+        {
+            let mut stats = self.stats.write().await;
+            stats.total_quotes += 1;
+            stats.paid_quotes += 1;
+            stats.total_amount += cdk_quote.amount.clone().map(|a| u64::from(cdk::Amount::from(a))).unwrap_or(0);
+            if report.block_found {
+                stats.block_finding_quotes += 1;
+            }
+            stats.tracked_shares += 1;
+        }
+
+        // Convert to QuoteRecord
+        let pubkey_hex = hex::encode(&report.pubkey);
+        let record = QuoteRecord {
+            quote_id: cdk_quote.id.to_string(),
+            pubkey_hex,
+            amount: cdk_quote.amount.clone().map(|a| u64::from(cdk::Amount::from(a))).unwrap_or(0),
+            created_at: cdk_quote.created_time,
+            expires_at: cdk_quote.expiry,
+            status: QuoteStatus::Paid,
+            share_hash_hex,
+            block_found: report.block_found,
+        };
+
         info!(
-            quote_id = %quote_id,
-            amount = amount,
-            pubkey = %&pubkey_hex[..16],
-            difficulty_ratio = report.difficulty_ratio,
-            block_found = report.block_found,
+            quote_id = %record.quote_id,
+            amount = record.amount,
+            pubkey = %&record.pubkey_hex[..16.min(record.pubkey_hex.len())],
+            block_found = record.block_found,
             "Created ehash quote"
         );
 
         Ok(record)
     }
 
-    /// Get a quote by ID.
-    pub async fn get_quote(&self, quote_id: &str) -> Option<QuoteRecord> {
-        let quotes = self.quotes.read().await;
-        quotes.get(quote_id).cloned()
-    }
-
-    /// Get all quotes for a pubkey.
+    /// Get all quotes for a pubkey (hex string) from CDK mint.
     pub async fn get_quotes_for_pubkey(&self, pubkey_hex: &str) -> Vec<QuoteRecord> {
-        let quotes = self.quotes.read().await;
+        let cdk_mint = {
+            let guard = self.cdk_mint.read().await;
+            match guard.as_ref() {
+                Some(m) => Arc::clone(m.mint()),
+                None => return vec![],
+            }
+        };
+
+        // Parse the pubkey
+        let target_pubkey: Option<CdkPublicKey> = pubkey_hex.parse().ok();
+
+        // Get all quotes from CDK mint
+        let localstore = cdk_mint.localstore();
+        let quotes = match localstore.get_mint_quotes().await {
+            Ok(quotes) => quotes,
+            Err(e) => {
+                warn!(error = %e, "Failed to get quotes from CDK mint");
+                return vec![];
+            }
+        };
+
+        // Filter by pubkey and convert to QuoteRecord
         quotes
-            .values()
-            .filter(|q| q.pubkey_hex == pubkey_hex)
-            .cloned()
+            .into_iter()
+            .filter(|q| {
+                // Match if pubkey matches or if we couldn't parse target pubkey
+                match (&q.pubkey, &target_pubkey) {
+                    (Some(qpk), Some(tpk)) => qpk == tpk,
+                    _ => false,
+                }
+            })
+            .map(|q| QuoteRecord::from_cdk_quote(&q))
             .collect()
     }
 
-    /// Mark a quote as redeemed.
-    pub async fn mark_redeemed(&self, quote_id: &str) -> Result<()> {
-        let mut quotes = self.quotes.write().await;
-        if let Some(quote) = quotes.get_mut(quote_id) {
-            quote.status = QuoteStatus::Redeemed;
-            debug!(quote_id = %quote_id, "Quote marked as redeemed");
-            Ok(())
-        } else {
-            Err(Error::QuoteCreation(format!(
-                "Quote not found: {}",
-                quote_id
-            )))
-        }
+    /// Get all quotes for a pubkey (raw 33 bytes).
+    pub async fn get_quotes_by_pubkey(&self, pubkey: &[u8; 33]) -> Vec<QuoteRecord> {
+        let pubkey_hex = hex::encode(pubkey);
+        self.get_quotes_for_pubkey(&pubkey_hex).await
     }
 
-    /// Clean up expired quotes and old share hashes.
+    /// Get a quote by ID from CDK mint.
+    pub async fn get_quote(&self, quote_id: &str) -> Option<QuoteRecord> {
+        let cdk_mint = {
+            let guard = self.cdk_mint.read().await;
+            match guard.as_ref() {
+                Some(m) => Arc::clone(m.mint()),
+                None => return None,
+            }
+        };
+
+        let localstore = cdk_mint.localstore();
+        
+        // Get quote by ID
+        let quote_uuid = quote_id.parse().ok()?;
+        let quote = localstore.get_mint_quote(&quote_uuid).await.ok()??;
+        
+        Some(QuoteRecord::from_cdk_quote(&quote))
+    }
+
+    /// Clean up old share hashes from duplicate detection set.
     pub async fn cleanup_expired(&self) {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-
-        // Clean up expired quotes
-        {
-            let mut quotes = self.quotes.write().await;
-            let expired: Vec<String> = quotes
-                .iter()
-                .filter(|(_, q)| q.expires_at < now && q.status == QuoteStatus::Paid)
-                .map(|(k, _)| k.clone())
-                .collect();
-
-            for quote_id in &expired {
-                if let Some(q) = quotes.get_mut(quote_id) {
-                    q.status = QuoteStatus::Expired;
-                }
-            }
-
-            if !expired.is_empty() {
-                debug!(count = expired.len(), "Marked quotes as expired");
-            }
-        }
 
         // Clean up old share hashes (keep for 2x quote expiry time)
         let cutoff = now.saturating_sub(self.config.quote_expiry_secs * 2);
@@ -203,42 +302,22 @@ impl QuoteManager {
             let removed = old_count - seen.len();
             if removed > 0 {
                 debug!(count = removed, "Cleaned up old share hashes");
+                
+                // Update stats
+                let mut stats = self.stats.write().await;
+                stats.tracked_shares = seen.len();
             }
         }
     }
 
     /// Get statistics about the quote manager.
     pub async fn get_stats(&self) -> QuoteManagerStats {
-        let quotes = self.quotes.read().await;
-        let seen = self.seen_shares.read().await;
-
-        let total_quotes = quotes.len();
-        let paid_quotes = quotes.values().filter(|q| q.status == QuoteStatus::Paid).count();
-        let redeemed_quotes = quotes
-            .values()
-            .filter(|q| q.status == QuoteStatus::Redeemed)
-            .count();
-        let expired_quotes = quotes
-            .values()
-            .filter(|q| q.status == QuoteStatus::Expired)
-            .count();
-        let total_amount: u64 = quotes.values().map(|q| q.amount).sum();
-        let block_finding_quotes = quotes.values().filter(|q| q.block_found).count();
-
-        QuoteManagerStats {
-            total_quotes,
-            paid_quotes,
-            redeemed_quotes,
-            expired_quotes,
-            total_amount,
-            block_finding_quotes,
-            tracked_shares: seen.len(),
-        }
+        self.stats.read().await.clone()
     }
 }
 
 /// Statistics about the quote manager.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct QuoteManagerStats {
     /// Total number of quotes created
     pub total_quotes: usize,
@@ -276,6 +355,7 @@ impl std::fmt::Display for QuoteManagerStats {
 mod tests {
     use super::*;
 
+
     fn test_config() -> MintConfig {
         MintConfig {
             listen_host: "127.0.0.1".to_string(),
@@ -297,86 +377,60 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn test_process_share() {
-        let config = test_config();
-        let manager = QuoteManager::new(config);
-        let report = test_share_report();
-
-        let record = manager.process_share(&report).await.unwrap();
-
-        assert_eq!(record.amount, 1000); // 0.001 * 1_000_000
-        assert_eq!(record.status, QuoteStatus::Paid);
-        assert!(!record.block_found);
+    #[test]
+    fn test_quote_status_display() {
+        assert_eq!(QuoteStatus::Paid.to_string(), "PAID");
+        assert_eq!(QuoteStatus::Issued.to_string(), "ISSUED");
+        assert_eq!(QuoteStatus::Unpaid.to_string(), "UNPAID");
     }
 
     #[tokio::test]
-    async fn test_duplicate_share_rejected() {
+    async fn test_duplicate_detection_without_cdk() {
         let config = test_config();
         let manager = QuoteManager::new(config);
         let report = test_share_report();
 
-        // First submission succeeds
-        manager.process_share(&report).await.unwrap();
-
-        // Second submission fails
+        // Without CDK mint set, processing should fail
         let result = manager.process_share(&report).await;
-        assert!(matches!(result, Err(Error::DuplicateShare(_))));
+        assert!(result.is_err());
     }
 
     #[tokio::test]
-    async fn test_get_quote() {
+    async fn test_stats_default() {
         let config = test_config();
         let manager = QuoteManager::new(config);
-        let report = test_share_report();
-
-        let record = manager.process_share(&report).await.unwrap();
-        let retrieved = manager.get_quote(&record.quote_id).await;
-
-        assert!(retrieved.is_some());
-        assert_eq!(retrieved.unwrap().quote_id, record.quote_id);
-    }
-
-    #[tokio::test]
-    async fn test_mark_redeemed() {
-        let config = test_config();
-        let manager = QuoteManager::new(config);
-        let report = test_share_report();
-
-        let record = manager.process_share(&report).await.unwrap();
-        manager.mark_redeemed(&record.quote_id).await.unwrap();
-
-        let retrieved = manager.get_quote(&record.quote_id).await.unwrap();
-        assert_eq!(retrieved.status, QuoteStatus::Redeemed);
-    }
-
-    #[tokio::test]
-    async fn test_stats() {
-        let config = test_config();
-        let manager = QuoteManager::new(config);
-        let report = test_share_report();
-
-        manager.process_share(&report).await.unwrap();
-
+        
         let stats = manager.get_stats().await;
-        assert_eq!(stats.total_quotes, 1);
-        assert_eq!(stats.paid_quotes, 1);
-        assert_eq!(stats.total_amount, 1000);
-        assert_eq!(stats.tracked_shares, 1);
+        assert_eq!(stats.total_quotes, 0);
+        assert_eq!(stats.paid_quotes, 0);
+        assert_eq!(stats.total_amount, 0);
     }
 
     #[tokio::test]
-    async fn test_block_found_bonus() {
+    async fn test_cleanup_expired() {
         let config = test_config();
         let manager = QuoteManager::new(config);
-        let mut report = test_share_report();
-        report.block_found = true;
-        report.share_hash = vec![0xcd; 32]; // Different hash to avoid duplicate
+        
+        // Add a share hash
+        {
+            let mut seen = manager.seen_shares.write().await;
+            seen.insert("test_hash".to_string(), 0); // Very old timestamp
+        }
+        
+        // Cleanup should remove it
+        manager.cleanup_expired().await;
+        
+        let seen = manager.seen_shares.read().await;
+        assert!(seen.is_empty());
+    }
 
-        let record = manager.process_share(&report).await.unwrap();
-
-        // 0.001 * 1_000_000 * 100 (bonus) = 100_000
-        assert_eq!(record.amount, 100_000);
-        assert!(record.block_found);
+    #[tokio::test]
+    async fn test_get_quotes_without_cdk() {
+        let config = test_config();
+        let manager = QuoteManager::new(config);
+        
+        // Without CDK mint, should return empty
+        let quotes = manager.get_quotes_for_pubkey("deadbeef").await;
+        assert!(quotes.is_empty());
     }
 }

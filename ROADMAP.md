@@ -6,15 +6,17 @@ High-level project goals and status for the ehash mining protocol implementation
 
 ### Completed
 - [x] **ehash-core**: EhashPubkey type, bech32 "hpub" encoding, username parsing
-- [x] **ehash-sv2**: Simplified Sv2 message protocol (ShareReport, BlockFoundReport)
+- [x] **ehash-sv2**: Simplified Sv2 message protocol (ShareReport, BlockFoundReport, RegisterChannelPubkey)
 - [x] **sv2-apps fork patches**: JDC and Translator modified to forward hpub via `user_identity`
 - [x] **ehash-dev**: Test environment orchestration (bitcoind, pool, JDS, JDC, translator, mujina, ehash-mint)
 - [x] **Phase 1**: Simplified fork maintenance (using user_identity instead of TLV extensions)
 - [x] **ehash-mint crate**: Full implementation with CDK, Sv2 Noise, and HTTP API
 - [x] **Phase 3**: JDC → Mint connection with Noise protocol, buffering, and fallback
+- [x] **Phase 6**: NUT-28 quote discovery endpoint and ehash-cli wallet
 
 ### In Progress
 - [ ] **Phase 3 Testing**: E2E integration tests with ehash-dev
+- [ ] **Phase 6 Testing**: E2E test: mine shares -> query quotes -> redeem
 
 ---
 
@@ -294,7 +296,7 @@ Extend protocol with:
 
 ---
 
-## Phase 6: NUT-28 Quote Discovery
+## Phase 6: NUT-28 Quote Discovery ✅ COMPLETE
 
 **Goal**: Implement NUT-28 (third-party mint quotes) so miners can discover their unpaid quotes at the mint by pubkey.
 
@@ -302,7 +304,7 @@ Extend protocol with:
 
 ### NUT-28 Endpoint
 ```
-POST /v1/mint/quote/{method}/pubkey
+POST /v1/mint/quote/ehash/pubkey
 ```
 
 Request:
@@ -318,11 +320,34 @@ Request:
 
 Signature message: `SHA256("quote_lookup" || pubkey || timestamp || unit || state)`
 
+### Implementation Details
+
+**ehash-mint HTTP Server** (`crates/ehash-mint/src/http/`):
+- NUT-28 endpoint at `POST /v1/mint/quote/ehash/pubkey`
+- BIP340 Schnorr signature verification using `bitcoin::secp256k1`
+- Timestamp freshness check (5 minute window)
+- Filters: pubkey (required), unit (optional), state (optional)
+- Returns list of `MintQuoteResponse` objects
+
+**ehash-cli Wallet** (`crates/ehash-cli/`):
+- `ehash wallet init` - Generate new secp256k1 keypair
+- `ehash wallet show` - Display pubkey in hex and hpub format
+- `ehash wallet import <key>` - Import existing secret key
+- `ehash quotes list [--mint <url>] [--state <state>]` - Query quotes by pubkey
+- `ehash quotes show <quote_id>` - Show quote details
+- `ehash config show/set` - Configuration management
+
+**Storage**:
+- Wallet: `~/.ehash/wallet.json` (keypair)
+- Config: `~/.ehash/config.toml` (mint_url, etc.)
+
 ### Tasks
-- [ ] Implement NUT-28 endpoint in ehash-mint
-- [ ] BIP340 signature verification for quote lookup requests
-- [ ] Filter quotes by pubkey, unit, state
-- [ ] `ehash-cli quotes list` command for miners to discover their quotes
+- [x] Implement NUT-28 endpoint in ehash-mint
+- [x] BIP340 signature verification for quote lookup requests
+- [x] Filter quotes by pubkey, unit, state
+- [x] `ehash-cli quotes list` command for miners to discover their quotes
+- [x] QuoteManager integrated with CDK Mint for real quote storage
+- [x] HTTP server started alongside Sv2 listener in daemon
 - [ ] E2E test: mine shares -> query quotes by pubkey -> redeem
 
 ---
