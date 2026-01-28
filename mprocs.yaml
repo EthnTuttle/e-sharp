@@ -14,8 +14,9 @@
 
 procs:
   # Interactive fish shell inside nix develop for dev commands
+  # Sets EHASH_WALLET_PATH so 'ehash' commands use the dev wallet by default
   user:
-    shell: "nix develop --command fish"
+    shell: "EHASH_WALLET_PATH=.ehash-dev/wallet.json nix develop --command fish"
     stop: SIGTERM
 
   # Orchestrator - runs ehash-dev up inside nix develop
