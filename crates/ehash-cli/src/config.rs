@@ -69,12 +69,23 @@ pub fn load_config() -> Result<Config> {
     Ok(config)
 }
 
-/// Gets the mint URL, preferring the provided override.
+/// Gets the mint URL with the following priority:
+/// 1. CLI --mint flag (override_url)
+/// 2. EHASH_MINT_URL environment variable
+/// 3. Config file (~/.ehash/config.toml)
+/// 4. Default (http://127.0.0.1:3338)
 pub fn get_mint_url(override_url: Option<&str>) -> Result<String> {
+    // 1. CLI flag takes precedence
     if let Some(url) = override_url {
         return Ok(url.to_string());
     }
 
+    // 2. Environment variable
+    if let Ok(env_url) = std::env::var("EHASH_MINT_URL") {
+        return Ok(env_url);
+    }
+
+    // 3. Config file or default
     let config = load_config()?;
     Ok(config.mint_url)
 }
