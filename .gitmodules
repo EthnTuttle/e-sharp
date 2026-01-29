@@ -7,3 +7,6 @@
 [submodule "forks/sv2-apps"]
 	path = forks/sv2-apps
 	url = https://github.com/PioneerHash/sv2-apps.git
+[submodule "forks/mujina"]
+	path = forks/mujina
+	url = git@github.com:PioneerHash/mujina.git

@@ -8,9 +8,13 @@
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    mujina = {
+      url = "github:PioneerHash/mujina";
+      flake = false;
+    };
   };
 
-  outputs = { self, nixpkgs, flake-utils, rust-overlay }:
+  outputs = { self, nixpkgs, flake-utils, rust-overlay, mujina }:
     flake-utils.lib.eachDefaultSystem (system:
       let
         overlays = [ (import rust-overlay) ];
@@ -76,21 +80,20 @@
 
         # Mujina miner - open source Bitcoin mining software
         # Supports CPU mining for testing and Bitaxe hardware via USB
-        # https://github.com/256foundation/mujina
+        # https://github.com/PioneerHash/mujina (fork of 256foundation/mujina)
+        #
+        # The source comes from the 'mujina' flake input. To test a local branch:
+        #   1. cd forks/mujina && git checkout your-branch
+        #   2. nix build --override-input mujina path:./forks/mujina
+        # Or update flake.lock to point to your branch:
+        #   nix flake lock --update-input mujina --override-input mujina github:PioneerHash/mujina/your-branch
         # 
         # Note: mujina doesn't have Cargo.lock in repo, so we provide one
-        mujinaMinerSrc = pkgs.fetchFromGitHub {
-          owner = "256foundation";
-          repo = "mujina";
-          rev = "9c6259ab048c990dd66906a951e142ba8db52f42";
-          hash = "sha256-qMI5sFYbC1ded4F9ktENIirloYFW00YpLqV6IGMxrK0=";
-        };
-
         mujinaMiner = pkgs.rustPlatform.buildRustPackage rec {
           pname = "mujina-miner";
-          version = "unstable-2026-01-12";
+          version = "unstable-2026-01-28";
 
-          src = mujinaMinerSrc;
+          src = mujina;
 
           # Copy our generated Cargo.lock into the source since upstream doesn't ship one
           postPatch = ''

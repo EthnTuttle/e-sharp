@@ -18,6 +18,22 @@
         "type": "github"
       }
     },
+    "mujina": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1769652454,
+        "narHash": "sha256-DYTxJzsEH9sZ8bDY/bph9H+sTad1TPr4hWyWfYbdPAU=",
+        "owner": "PioneerHash",
+        "repo": "mujina",
+        "rev": "73e4b00064abf919b885cef8cef7097760e3314e",
+        "type": "github"
+      },
+      "original": {
+        "owner": "PioneerHash",
+        "repo": "mujina",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1768305791,
@@ -37,6 +53,7 @@
     "root": {
       "inputs": {
         "flake-utils": "flake-utils",
+        "mujina": "mujina",
         "nixpkgs": "nixpkgs",
         "rust-overlay": "rust-overlay"
       }
