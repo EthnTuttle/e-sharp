@@ -21,12 +21,10 @@
     "mujina": {
       "flake": false,
       "locked": {
-        "lastModified": 1769653947,
-        "narHash": "sha256-VdK8U5STYwTqiKtOISEpJia926nTSF0WKai8LYrcgMQ=",
-        "owner": "PioneerHash",
-        "repo": "mujina",
-        "rev": "5894054262cd0679baec60c7820d4ce8b8014640",
-        "type": "github"
+        "lastModified": 1769655871,
+        "narHash": "sha256-50r7gl3x5lNLD6mfDgdBHIctrlxQAMeOK3Lls5QWKdE=",
+        "path": "/home/ethan/code/e#/forks/mujina",
+        "type": "path"
       },
       "original": {
         "owner": "PioneerHash",

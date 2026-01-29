@@ -10,6 +10,7 @@ use crate::sv2::listener::ShareReportData;
 
 use bitcoin::bip32::{ChildNumber, DerivationPath};
 use cdk::mint::{Mint, MintBuilder};
+use cdk::nuts::nut04::{MintMethodOptions, MintMethodSettings};
 use cdk::nuts::{CurrencyUnit, PaymentMethod, PublicKey};
 use cdk_common::mint::MintQuote;
 use cdk_common::payment::PaymentIdentifier;
@@ -109,6 +110,29 @@ impl EhashCdkMint {
             .await
             .map_err(|e| Error::Database(e.to_string()))?;
 
+        // Configure NUT-04 settings to allow minting with the ehash payment method
+        // Since ehash quotes are pre-paid (created by share reports), we don't have
+        // a payment processor. Instead, we manually add the method settings.
+        let mut mint_info = mint
+            .mint_info()
+            .await
+            .map_err(|e| Error::Database(format!("Failed to get mint info: {}", e)))?;
+
+        let ehash_mint_settings = MintMethodSettings {
+            method: PaymentMethod::Custom(EHASH_PAYMENT_METHOD.to_string()),
+            unit: unit.clone(),
+            min_amount: None,
+            max_amount: None,
+            options: Some(MintMethodOptions::Custom {}),
+        };
+
+        mint_info.nuts.nut04.methods.push(ehash_mint_settings);
+        mint_info.nuts.nut04.disabled = false;
+
+        mint.set_mint_info(mint_info)
+            .await
+            .map_err(|e| Error::Database(format!("Failed to set mint info: {}", e)))?;
+
         let mint = Arc::new(mint);
 
         // Verify keyset was created
@@ -153,21 +177,24 @@ impl EhashCdkMint {
         // Parse miner's pubkey for P2PK locking (optional)
         let miner_pubkey = parse_compressed_pubkey(&report.pubkey);
 
-        // Create the quote - Amount is created via From<u64>
+        // Create the quote - use typed Amount with CurrencyUnit
+        let typed_amount = Amount::new(amount, unit.clone());
+        let zero_amount = Amount::new(0, unit.clone());
         let quote = MintQuote::new(
             None, // Auto-generate quote ID
             format!("ehash:share:{}", share_hash_hex),
             unit.clone(),
-            Some(Amount::from(amount)),
+            Some(typed_amount.clone()),
             expiry,
             PaymentIdentifier::CustomId(share_hash_hex.clone()),
             miner_pubkey,
-            Amount::ZERO,
-            Amount::ZERO,
+            zero_amount.clone(),
+            zero_amount,
             PaymentMethod::Custom(EHASH_PAYMENT_METHOD.to_string()),
             now,
             vec![],
             vec![],
+            None, // extra_json
         );
 
         // Store quote in database first (without payment)
@@ -186,7 +213,7 @@ impl EhashCdkMint {
         // This must happen after add_mint_quote because update_mint_quote
         // uses the changes tracking system that only persists after insert
         acquired_quote
-            .add_payment(Amount::from(amount), share_hash_hex.clone(), Some(now))
+            .add_payment(typed_amount, share_hash_hex.clone(), Some(now))
             .map_err(|e| Error::QuoteCreation(e.to_string()))?;
 
         // Update the quote to persist the payment (sets amount_paid)

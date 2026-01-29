@@ -109,10 +109,29 @@ just dev-up
 just build          # Build all crates
 just test           # Run all tests
 just check          # Cargo check
-just dev-up         # Start ehash-dev environment
+just dev            # Start dev environment with TUI (recommended)
+just dev-up         # Start ehash-dev environment (no TUI)
 just dev-down       # Stop environment
 just sync-forks     # Sync fork submodules to upstream
 ```
+
+### Using ehash-cli in Dev Environment
+After `just dev`, the `ehash` CLI is available in the user pane:
+```bash
+# Check wallet (auto-created by ehash-dev)
+ehash --wallet-path .ehash-dev/wallet.json wallet show
+
+# List quotes from the mint
+ehash --wallet-path .ehash-dev/wallet.json quotes list
+
+# Mint tokens from paid quotes
+ehash --wallet-path .ehash-dev/wallet.json mint --all
+
+# Check balance
+ehash --wallet-path .ehash-dev/wallet.json balance
+```
+
+Note: The dev environment sets `EHASH_WALLET_PATH` automatically in mprocs, so you can omit `--wallet-path` in the user pane.
 
 ## Architecture
 
@@ -146,7 +165,11 @@ just sync-forks     # Sync fork submodules to upstream
 - `ShareReportData` - Internal representation: pubkey + hash + ratio + block_found
 
 ### Fork Dependencies
-The workspace uses `[patch]` in Cargo.toml to redirect all stratum git dependencies to local forks. This ensures consistent types across all crates.
+The workspace uses `[patch]` in Cargo.toml to redirect git dependencies to local forks:
+- **stratum**: All sv2 crates patched to `forks/stratum`
+- **cdk**: All Cashu crates patched to `forks/cdk` (ehash-dev branch with custom payment method support)
+
+This ensures consistent types across all crates and allows local development of fork changes.
 
 ## Current Status
 

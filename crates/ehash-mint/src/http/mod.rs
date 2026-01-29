@@ -55,8 +55,9 @@ impl HttpServer {
     pub async fn run(self) -> Result<()> {
         info!("Starting HTTP server at {}", self.addr);
 
-        // Create the CDK mint router (has its own internal state)
-        let cdk_router = create_mint_router(Arc::clone(&self.mint), false)
+        // Create the CDK mint router with "ehash" custom payment method
+        // This creates /v1/mint/quote/ehash and /v1/mint/ehash endpoints
+        let cdk_router = create_mint_router(Arc::clone(&self.mint), vec!["ehash".to_string()])
             .await
             .map_err(|e| Error::Http(e.to_string()))?;
 

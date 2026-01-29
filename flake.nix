@@ -82,11 +82,14 @@
         # Supports CPU mining for testing and Bitaxe hardware via USB
         # https://github.com/PioneerHash/mujina (fork of 256foundation/mujina)
         #
-        # The source comes from the 'mujina' flake input. To test a local branch:
-        #   1. cd forks/mujina && git checkout your-branch
-        #   2. nix build --override-input mujina path:./forks/mujina
-        # Or update flake.lock to point to your branch:
-        #   nix flake lock --update-input mujina --override-input mujina github:PioneerHash/mujina/your-branch
+        # The source comes from the 'mujina' flake input. By default, flake.lock
+        # points to forks/mujina (local submodule) for development.
+        #
+        # To update after making changes to forks/mujina:
+        #   nix flake lock --override-input mujina path:./forks/mujina
+        #
+        # To switch back to remote (for CI/releases):
+        #   nix flake lock --update-input mujina
         # 
         # Note: mujina doesn't have Cargo.lock in repo, so we provide one
         mujinaMiner = pkgs.rustPlatform.buildRustPackage rec {

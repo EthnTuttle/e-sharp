@@ -25,7 +25,8 @@ serde_json = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 clap = { version = "4", features = ["derive", "env"] }
-secp256k1 = { version = "0.28.2", features = ["rand-std", "global-context", "rand"] }
+# Use bitcoin's secp256k1 re-export to match cashu's version
+bitcoin = { version = "0.32", default-features = false, features = ["secp-lowmemory"] }
 reqwest = { version = "0.11", features = ["json"] }
 hex = "0.4"
 dirs = "6"

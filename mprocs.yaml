@@ -72,6 +72,11 @@ procs:
         PORT=$(grep "^downstream_port" .ehash-dev/config/ehash-translator.toml | cut -d= -f2 | tr -d " ")
         echo "Wallet hpub: $HPUB"
         echo "Translator port: $PORT"
+        
+        # Wait for translator to be listening
+        echo "Waiting for translator to be ready on port $PORT..."
+        while ! nc -z 127.0.0.1 $PORT 2>/dev/null; do sleep 0.5; done
+        
         echo "Starting mujina-minerd..."
         export MUJINA_POOL_URL="stratum+tcp://127.0.0.1:$PORT"
         export MUJINA_POOL_USER="${HPUB}.mujina"

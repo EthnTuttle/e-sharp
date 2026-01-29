@@ -425,7 +425,7 @@ async fn handle_mint_command(
         println!();
         println!("Minting quote {}...", quote.quote);
 
-        match redeemer.mint_tokens(quote, keyset_id, &keys).await {
+        match redeemer.mint_tokens(quote, keyset_id, &keys, &wallet).await {
             Ok(proofs) => {
                 let amount: u64 = proofs.iter().map(|p| u64::from(p.amount)).sum();
                 total_minted += amount;

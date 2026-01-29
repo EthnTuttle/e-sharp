@@ -6,8 +6,9 @@ use std::fs;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
+use bitcoin::secp256k1::{self, Keypair, PublicKey, Secp256k1, SecretKey};
+use cashu::nuts::SecretKey as CashuSecretKey;
 use ehash_core::EhashPubkey;
-use secp256k1::{Keypair, PublicKey, Secp256k1, SecretKey};
 use serde::{Deserialize, Serialize};
 
 /// Wallet data stored on disk.
@@ -28,7 +29,7 @@ impl Wallet {
     /// Creates a new wallet with a randomly generated keypair.
     pub fn generate() -> Self {
         let secp = Secp256k1::new();
-        let keypair = Keypair::new(&secp, &mut secp256k1::rand::thread_rng());
+        let keypair = Keypair::new(&secp, &mut rand::thread_rng());
         Self { keypair }
     }
 
@@ -93,6 +94,14 @@ impl Wallet {
         let msg = secp256k1::Message::from_digest(*message);
         let sig = secp.sign_schnorr(&msg, &self.keypair);
         hex::encode(sig.serialize())
+    }
+
+    /// Returns a cashu-compatible secret key.
+    ///
+    /// This allows direct use with cashu's signing functions without
+    /// converting through hex.
+    pub fn cashu_secret_key(&self) -> CashuSecretKey {
+        self.secret_key().into()
     }
 
     /// Converts to serializable wallet data.

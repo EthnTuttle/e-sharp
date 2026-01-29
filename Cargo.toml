@@ -66,6 +66,16 @@ thiserror = "2"
 anyhow = "1"
 bech32 = "0.11"
 
+# Patch CDK to use our local fork
+# This ensures we use the ehash-dev branch with custom payment method support
+[patch."https://github.com/PioneerHash/cdk.git"]
+cashu = { path = "forks/cdk/crates/cashu" }
+cdk = { path = "forks/cdk/crates/cdk" }
+cdk-common = { path = "forks/cdk/crates/cdk-common" }
+cdk-axum = { path = "forks/cdk/crates/cdk-axum" }
+cdk-signatory = { path = "forks/cdk/crates/cdk-signatory" }
+cdk-sqlite = { path = "forks/cdk/crates/cdk-sqlite" }
+
 # Patch stratum-core's git dependencies to use our local forks
 # This ensures all crates use the same version of stratum components
 [patch."https://github.com/stratum-mining/stratum"]

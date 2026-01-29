@@ -55,8 +55,8 @@ build-all:
 dev-build:
     #!/usr/bin/env bash
     set -euo pipefail
-    echo "Building ehash workspace (ehash-dev, ehash-mint)..."
-    cargo build --release -p ehash-dev -p ehash-mint
+    echo "Building ehash workspace (ehash-dev, ehash-mint, ehash-cli)..."
+    cargo build --release -p ehash-dev -p ehash-mint -p ehash-cli
     
     echo "Building sv2-apps (pool)..."
     cargo build --release --manifest-path forks/sv2-apps/pool-apps/Cargo.toml

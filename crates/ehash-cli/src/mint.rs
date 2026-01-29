@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, info};
 
 use crate::client::Quote;
+use crate::wallet::Wallet;
 
 /// A stored ecash proof (token).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -199,11 +200,15 @@ impl MintRedeemer {
     }
 
     /// Mint tokens from a paid quote.
+    ///
+    /// The wallet is required for NUT-20 signing - the mint request must be
+    /// signed by the same key that was used when creating the quote.
     pub async fn mint_tokens(
         &self,
         quote: &Quote,
         keyset_id: KeysetId,
         keys: &Keys,
+        wallet: &Wallet,
     ) -> Result<Vec<Proof>> {
         info!(
             quote_id = %quote.quote,
@@ -226,11 +231,16 @@ impl MintRedeemer {
         // Build mint request
         let outputs = pre_mint.blinded_messages();
 
-        let request = MintRequest {
+        let mut request = MintRequest {
             quote: quote.quote.clone(),
             outputs,
-            signature: None, // NUT-20 signature not required for ehash
+            signature: None,
         };
+
+        // Sign the request with the wallet's secret key (NUT-20)
+        request
+            .sign(wallet.cashu_secret_key())
+            .context("Failed to sign mint request")?;
 
         // Send mint request
         let url = format!("{}/v1/mint/ehash", self.base_url);
