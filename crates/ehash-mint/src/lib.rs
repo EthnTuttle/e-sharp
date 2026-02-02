@@ -4,25 +4,33 @@
 //! 1. Listens for Sv2 connections from JDC using Noise protocol
 //! 2. Receives EhashShareReport messages containing mining share data
 //! 3. Creates pre-paid ecash quotes for each valid share
-//! 4. Serves Cashu HTTP API for token redemption (including NUT-28 quote discovery)
+//! 4. Manages keyset lifecycle for ehash->sat redemptions
+//! 5. Serves Cashu HTTP API for token redemption (including NUT-28 quote discovery)
 //!
 //! # Architecture
 //!
 //! ```text
-//! ┌─────────────────────────────────────────────────────────────┐
-//! │                       ehash-mint                            │
-//! │                                                             │
-//! │  ┌─────────────┐    ┌──────────────┐    ┌───────────────┐  │
-//! │  │ Sv2Listener │───>│ QuoteManager │───>│ CDK Mint      │  │
-//! │  │ (Noise TCP) │    │ (amount calc)│    │ (ecash ops)   │  │
-//! │  └─────────────┘    └──────────────┘    └───────────────┘  │
-//! │        ^                                       │            │
-//! │        │                                       v            │
-//! │        │                              ┌───────────────┐     │
-//! │  JDC connections                      │ HTTP API      │     │
-//! │  (ShareReport)                        │ (Cashu+NUT28) │     │
-//! │                                       └───────────────┘     │
-//! └─────────────────────────────────────────────────────────────┘
+//! ┌─────────────────────────────────────────────────────────────────────┐
+//! │                          ehash-mint                                  │
+//! │                                                                      │
+//! │  ┌─────────────┐    ┌──────────────┐    ┌───────────────┐           │
+//! │  │ Sv2Listener │───>│ QuoteManager │───>│ CDK Mint      │           │
+//! │  │ (Noise TCP) │    │ (amount calc)│    │ (ecash ops)   │           │
+//! │  └─────────────┘    └──────────────┘    └───────────────┘           │
+//! │        │                   │                    │                    │
+//! │        │ BlockFound        │ record_issued      │                    │
+//! │        │ ChainTipUpdate    ▼                    ▼                    │
+//! │        │            ┌──────────────────────────────┐                 │
+//! │        └───────────>│   KeysetLifecycleManager     │                 │
+//! │                     │   (state machine, ratios)    │                 │
+//! │                     └──────────────────────────────┘                 │
+//! │                                    │                                  │
+//! │                                    v                                  │
+//! │                           ┌───────────────┐                          │
+//! │                           │ HTTP API      │                          │
+//! │                           │ (Cashu+NUT28) │                          │
+//! │                           └───────────────┘                          │
+//! └─────────────────────────────────────────────────────────────────────┘
 //! ```
 //!
 //! # Token Amount Formula
@@ -78,7 +86,9 @@ pub use mint::{calculate_ehash_amount, EhashCdkMint, QuoteManager, QuoteRecord, 
 pub use sv2::{BlockFoundEvent, NoiseSv2Listener, ShareReport, Sv2Listener};
 
 use std::sync::Arc;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
+
+use sv2::ChainTipUpdateEvent;
 
 /// The main ehash-mint daemon.
 pub struct EhashMintDaemon {
@@ -88,6 +98,8 @@ pub struct EhashMintDaemon {
     quote_manager: Arc<QuoteManager>,
     /// Noise Sv2 listener (production, encrypted)
     noise_listener: Arc<NoiseSv2Listener>,
+    /// Keyset lifecycle manager
+    keyset_manager: Arc<KeysetLifecycleManager>,
 }
 
 impl EhashMintDaemon {
@@ -114,17 +126,28 @@ impl EhashMintDaemon {
             authority_secret_key,
         ));
 
+        // Initialize keyset lifecycle manager
+        // TODO: Make state file path configurable
+        let state_file = settings.database.path.parent()
+            .map(|p| p.join("keyset-state.json"));
+        let keyset_store = Arc::new(KeysetStore::new(state_file));
+        let keyset_manager = Arc::new(KeysetLifecycleManager::new(
+            settings.keyset.clone(),
+            keyset_store,
+        ));
+
         Self {
             settings,
             quote_manager,
             noise_listener,
+            keyset_manager,
         }
     }
 
     /// Run the daemon.
     ///
-    /// This starts the Sv2 listener, HTTP server, and share processing loop.
-    /// Returns when shutdown is signaled or a fatal error occurs.
+    /// This starts the Sv2 listener, HTTP server, keyset lifecycle manager,
+    /// and share processing loop. Returns when shutdown is signaled or a fatal error occurs.
     pub async fn run(self) -> Result<()> {
         info!("Starting ehash-mint daemon");
         info!("Sv2 listener: {}:{}", self.settings.sv2.listen_host, self.settings.sv2.listen_port);
@@ -132,6 +155,8 @@ impl EhashMintDaemon {
         info!("Database: {:?}", self.settings.database.path);
         info!("Base reward: {} ehash", self.settings.mint.base_reward);
         info!("Block bonus: {}x", self.settings.mint.block_bonus_multiplier);
+        info!("Coinbase maturity: {} blocks", self.settings.keyset.coinbase_maturity_blocks);
+        info!("Mint fee: {}%", self.settings.keyset.mint_fee_percent);
 
         // Initialize CDK mint for HTTP API and share processing
         // Use a deterministic seed derived from the authority secret key for now
@@ -150,8 +175,22 @@ impl EhashMintDaemon {
         // Connect the CDK mint to the QuoteManager for share processing
         self.quote_manager.set_cdk_mint(Arc::clone(&cdk_mint)).await;
 
-        // Create channel for share reports
+        // Initialize keyset lifecycle with current CDK keyset
+        // Get the active keyset IDs from CDK mint
+        let active_keysets = cdk_mint.mint().get_active_keysets();
+        if let Some(keyset_id) = active_keysets.keys().next() {
+            let keyset_id_str = keyset_id.to_string();
+            if let Err(e) = self.keyset_manager.initialize_active_keyset(keyset_id_str.clone()).await {
+                warn!(keyset_id = %keyset_id_str, error = %e, "Failed to initialize keyset lifecycle");
+            } else {
+                info!(keyset_id = %keyset_id_str, "Keyset lifecycle initialized");
+            }
+        }
+
+        // Create channels for events
         let (share_tx, share_rx) = async_channel::bounded(1000);
+        let (block_found_tx, block_found_rx) = async_channel::bounded::<BlockFoundEvent>(100);
+        let (chain_tip_tx, chain_tip_rx) = async_channel::bounded::<ChainTipUpdateEvent>(100);
 
         // Start the HTTP server
         let http_server = HttpServer::new(
@@ -165,30 +204,61 @@ impl EhashMintDaemon {
             }
         });
 
-        // Start the Noise Sv2 listener
-        // TODO: Pass block_found_tx and chain_tip_tx when keyset lifecycle manager is integrated
+        // Start the Noise Sv2 listener with event channels
         let listener = self.noise_listener.clone();
         let listener_handle = tokio::spawn(async move {
-            if let Err(e) = listener.run(share_tx, None, None).await {
+            if let Err(e) = listener.run(share_tx, Some(block_found_tx), Some(chain_tip_tx)).await {
                 error!("Noise Sv2 listener error: {}", e);
             }
         });
 
-        // Start the share processing loop
+        // Start the share processing loop (also records issued tokens to keyset manager)
         let quote_manager = self.quote_manager.clone();
+        let keyset_manager_for_shares = self.keyset_manager.clone();
         let processor_handle = tokio::spawn(async move {
-            Self::process_shares(share_rx, quote_manager).await;
+            Self::process_shares(share_rx, quote_manager, keyset_manager_for_shares).await;
         });
 
-        // Start periodic cleanup task
+        // Start block found event processor
+        let keyset_manager_for_blocks = self.keyset_manager.clone();
+        let block_processor_handle = tokio::spawn(async move {
+            Self::process_block_found_events(block_found_rx, keyset_manager_for_blocks).await;
+        });
+
+        // Start chain tip event processor
+        let keyset_manager_for_tips = self.keyset_manager.clone();
+        let chain_tip_handle = tokio::spawn(async move {
+            Self::process_chain_tip_events(chain_tip_rx, keyset_manager_for_tips).await;
+        });
+
+        // Start periodic cleanup and maintenance task
         let cleanup_manager = self.quote_manager.clone();
+        let maintenance_manager = self.keyset_manager.clone();
         let cleanup_handle = tokio::spawn(async move {
             let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(300));
             loop {
                 interval.tick().await;
+                
+                // Quote cleanup
                 cleanup_manager.cleanup_expired().await;
                 let stats = cleanup_manager.get_stats().await;
                 info!("Quote manager stats: {}", stats);
+                
+                // Keyset lifecycle maintenance
+                match maintenance_manager.run_maintenance().await {
+                    Ok(report) => {
+                        if report.expired_keysets > 0 || report.pruned_chain_tips > 0 {
+                            info!(
+                                expired = report.expired_keysets,
+                                pruned_tips = report.pruned_chain_tips,
+                                "Keyset maintenance complete"
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        warn!(error = %e, "Keyset maintenance error");
+                    }
+                }
             }
         });
 
@@ -206,6 +276,12 @@ impl EhashMintDaemon {
             _ = processor_handle => {
                 warn!("Share processor stopped unexpectedly");
             }
+            _ = block_processor_handle => {
+                warn!("Block processor stopped unexpectedly");
+            }
+            _ = chain_tip_handle => {
+                warn!("Chain tip processor stopped unexpectedly");
+            }
         }
 
         // Shutdown
@@ -220,6 +296,7 @@ impl EhashMintDaemon {
     async fn process_shares(
         share_rx: async_channel::Receiver<sv2::listener::ShareReportEvent>,
         quote_manager: Arc<QuoteManager>,
+        keyset_manager: Arc<KeysetLifecycleManager>,
     ) {
         info!("Share processor started");
 
@@ -233,6 +310,16 @@ impl EhashMintDaemon {
                         block_found = record.block_found,
                         "Created quote for share"
                     );
+
+                    // Record issued tokens in keyset lifecycle
+                    if let Err(e) = keyset_manager.record_issued(record.amount).await {
+                        warn!(
+                            connection_id = event.connection_id,
+                            amount = record.amount,
+                            error = %e,
+                            "Failed to record issued tokens in keyset manager"
+                        );
+                    }
                 }
                 Err(Error::DuplicateShare(hash)) => {
                     warn!(
@@ -254,6 +341,77 @@ impl EhashMintDaemon {
         info!("Share processor stopped");
     }
 
+    /// Process block found events for keyset lifecycle.
+    async fn process_block_found_events(
+        block_rx: async_channel::Receiver<BlockFoundEvent>,
+        keyset_manager: Arc<KeysetLifecycleManager>,
+    ) {
+        info!("Block found processor started");
+
+        while let Ok(event) = block_rx.recv().await {
+            info!(
+                connection_id = event.connection_id,
+                share_hash = %hex::encode(&event.share_hash[..8]),
+                difficulty_ratio = event.difficulty_ratio,
+                "Processing block found event"
+            );
+
+            // For now, use the share_hash as a placeholder for block_hash
+            // In a real implementation, we'd get the actual block hash from the chain
+            // The prev_hash would come from the SetNewPrevHash that triggered this block
+            // TODO: Get actual block hash and prev_hash from chain tracking
+            let block_hash = event.share_hash;
+            let prev_hash = [0u8; 32]; // Placeholder - will be filled by chain tip tracking
+            let height = 0u64; // Placeholder - will be filled by chain tip tracking
+
+            match keyset_manager.handle_block_found(block_hash, prev_hash, height).await {
+                Ok(new_keyset_id) => {
+                    info!(
+                        new_keyset_id = %new_keyset_id,
+                        "Keyset rotated after block found"
+                    );
+                }
+                Err(e) => {
+                    // If rotation fails (likely because callback not set), just log
+                    // The keyset will still transition to Calculating state
+                    warn!(
+                        error = %e,
+                        "Block found handling incomplete (rotation may not be configured)"
+                    );
+                }
+            }
+        }
+
+        info!("Block found processor stopped");
+    }
+
+    /// Process chain tip update events for keyset lifecycle.
+    async fn process_chain_tip_events(
+        chain_tip_rx: async_channel::Receiver<ChainTipUpdateEvent>,
+        keyset_manager: Arc<KeysetLifecycleManager>,
+    ) {
+        info!("Chain tip processor started");
+
+        while let Ok(event) = chain_tip_rx.recv().await {
+            debug!(
+                connection_id = event.connection_id,
+                height = event.height,
+                prev_hash = %hex::encode(&event.prev_hash[..8]),
+                "Processing chain tip update"
+            );
+
+            if let Err(e) = keyset_manager.record_chain_tip(event.height, event.prev_hash).await {
+                warn!(
+                    height = event.height,
+                    error = %e,
+                    "Failed to record chain tip"
+                );
+            }
+        }
+
+        info!("Chain tip processor stopped");
+    }
+
     /// Get the quote manager for external access.
     pub fn quote_manager(&self) -> &Arc<QuoteManager> {
         &self.quote_manager
@@ -262,5 +420,10 @@ impl EhashMintDaemon {
     /// Get the Noise Sv2 listener for external access.
     pub fn noise_listener(&self) -> &Arc<NoiseSv2Listener> {
         &self.noise_listener
+    }
+
+    /// Get the keyset lifecycle manager for external access.
+    pub fn keyset_manager(&self) -> &Arc<KeysetLifecycleManager> {
+        &self.keyset_manager
     }
 }
