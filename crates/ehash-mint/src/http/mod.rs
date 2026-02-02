@@ -3,10 +3,12 @@
 //! This module provides the HTTP server that exposes the standard Cashu NUT
 //! endpoints for token operations, plus the custom ehash payment method.
 
+mod keyset_lifecycle;
 mod nut28;
 
 use crate::config::MintConfig;
 use crate::error::{Error, Result};
+use crate::keyset::KeysetLifecycleManager;
 use crate::mint::QuoteManager;
 
 use cdk::mint::Mint;
@@ -14,13 +16,17 @@ use cdk_axum::create_mint_router;
 use tower_http::compression::CompressionLayer;
 use tower_http::trace::TraceLayer;
 
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::Router;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tracing::info;
 
+pub use keyset_lifecycle::{
+    KeysetLifecycleInfo, KeysetLifecycleResponse, KeysetLifecycleState, MeltInfoResponse,
+    MeltPreviewRequest, MeltPreviewResponse,
+};
 pub use nut28::{
     PostMintQuotesByPubkeyRequest, PostMintQuotesByPubkeyResponse, INVALID_SIGNATURE_ERROR_CODE,
 };
@@ -33,6 +39,8 @@ pub struct HttpServer {
     mint: Arc<Mint>,
     /// Quote manager for NUT-28 queries
     quote_manager: Arc<QuoteManager>,
+    /// Keyset lifecycle manager
+    keyset_manager: Option<Arc<KeysetLifecycleManager>>,
 }
 
 impl HttpServer {
@@ -46,7 +54,14 @@ impl HttpServer {
             addr,
             mint,
             quote_manager,
+            keyset_manager: None,
         }
+    }
+
+    /// Set the keyset lifecycle manager for lifecycle endpoints.
+    pub fn with_keyset_manager(mut self, manager: Arc<KeysetLifecycleManager>) -> Self {
+        self.keyset_manager = Some(manager);
+        self
     }
 
     /// Run the HTTP server.
@@ -72,9 +87,33 @@ impl HttpServer {
             )
             .with_state(nut28_state);
 
+        // Create keyset lifecycle router if manager is provided
+        let keyset_router: Option<Router> = self.keyset_manager.as_ref().map(|manager| {
+            let keyset_state = KeysetLifecycleState {
+                manager: Arc::clone(manager),
+            };
+            Router::new()
+                .route(
+                    "/v1/keysets/lifecycle",
+                    get(keyset_lifecycle::get_keysets_lifecycle),
+                )
+                .route(
+                    "/v1/keysets/lifecycle/:keyset_id",
+                    get(keyset_lifecycle::get_keyset_lifecycle),
+                )
+                .route(
+                    "/v1/keysets/melt/preview",
+                    post(keyset_lifecycle::post_melt_preview),
+                )
+                .with_state(keyset_state)
+        });
+
         // Merge the routers - CDK router first, then our custom routes
-        let app = cdk_router
-            .merge(nut28_router)
+        let mut app = cdk_router.merge(nut28_router);
+        if let Some(keyset_router) = keyset_router {
+            app = app.merge(keyset_router);
+        }
+        let app = app
             .layer(TraceLayer::new_for_http())
             .layer(CompressionLayer::new());
 

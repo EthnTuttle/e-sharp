@@ -206,12 +206,13 @@ impl EhashMintDaemon {
         let (block_found_tx, block_found_rx) = async_channel::bounded::<BlockFoundEvent>(100);
         let (chain_tip_tx, chain_tip_rx) = async_channel::bounded::<ChainTipUpdateEvent>(100);
 
-        // Start the HTTP server
+        // Start the HTTP server with keyset lifecycle endpoints
         let http_server = HttpServer::new(
             &self.settings.mint,
             Arc::clone(cdk_mint.mint()),
             Arc::clone(&self.quote_manager),
-        );
+        )
+        .with_keyset_manager(Arc::clone(&self.keyset_manager));
         let http_handle = tokio::spawn(async move {
             if let Err(e) = http_server.run().await {
                 error!("HTTP server error: {}", e);
