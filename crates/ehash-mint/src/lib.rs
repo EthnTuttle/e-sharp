@@ -187,6 +187,20 @@ impl EhashMintDaemon {
             }
         }
 
+        // Set up the keyset rotate callback
+        let cdk_mint_for_rotate = Arc::clone(&cdk_mint);
+        let rotate_callback: keyset::RotateCallback = Box::new(move || {
+            let cdk_mint = Arc::clone(&cdk_mint_for_rotate);
+            Box::pin(async move {
+                cdk_mint
+                    .rotate_keyset()
+                    .await
+                    .map_err(|e| e.to_string())
+            })
+        });
+        self.keyset_manager.set_rotate_callback(rotate_callback).await;
+        info!("Keyset rotate callback configured");
+
         // Create channels for events
         let (share_tx, share_rx) = async_channel::bounded(1000);
         let (block_found_tx, block_found_rx) = async_channel::bounded::<BlockFoundEvent>(100);

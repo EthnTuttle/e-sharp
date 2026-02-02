@@ -37,6 +37,12 @@ pub struct KeysetLifecycleConfig {
     /// - Keysets that have exceeded their melting duration
     #[serde(default = "default_check_interval")]
     pub state_check_interval_secs: u64,
+
+    /// Mock coinbase value for dev/testing.
+    /// When set, this value is used instead of querying Bitcoin RPC.
+    /// In production, this should be None and Bitcoin RPC should be used.
+    #[serde(default)]
+    pub mock_coinbase_sats: Option<u64>,
 }
 
 impl Default for KeysetLifecycleConfig {
@@ -48,6 +54,7 @@ impl Default for KeysetLifecycleConfig {
             mint_fee_percent: default_mint_fee(),
             default_min_melt_sats: default_min_melt(),
             state_check_interval_secs: default_check_interval(),
+            mock_coinbase_sats: None,
         }
     }
 }

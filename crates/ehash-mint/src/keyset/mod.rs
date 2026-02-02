@@ -36,4 +36,4 @@ pub mod manager;
 pub use config::KeysetLifecycleConfig;
 pub use state::{KeysetState, KeysetLifecycle, PayoutTrigger};
 pub use store::KeysetStore;
-pub use manager::KeysetLifecycleManager;
+pub use manager::{KeysetLifecycleManager, RotateCallback, MeltInfo, MaintenanceReport, ManagerError};

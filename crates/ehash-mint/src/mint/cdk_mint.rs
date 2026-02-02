@@ -247,6 +247,44 @@ impl EhashCdkMint {
     pub fn info(&self) -> (&str, &str) {
         (&self.config.name, &self.config.description)
     }
+
+    /// Rotate the ehash keyset.
+    ///
+    /// This deactivates the current keyset and creates a new active one.
+    /// Called when a payout trigger occurs (block found or LN payment).
+    ///
+    /// Returns the new keyset ID.
+    pub async fn rotate_keyset(&self) -> Result<String> {
+        let unit = ehash_unit();
+
+        // Standard power-of-2 denominations up to 2^31
+        let amounts: Vec<u64> = (0..32).map(|i| 1u64 << i).collect();
+
+        let new_keyset_info = self
+            .mint
+            .rotate_keyset(unit.clone(), amounts, 0) // 0 input fee
+            .await
+            .map_err(|e| Error::Database(format!("Failed to rotate keyset: {}", e)))?;
+
+        let new_keyset_id = new_keyset_info.id.to_string();
+
+        info!(
+            new_keyset_id = %new_keyset_id,
+            unit = ?unit,
+            "Rotated ehash keyset"
+        );
+
+        Ok(new_keyset_id)
+    }
+
+    /// Get the active keyset ID for the ehash unit.
+    pub fn active_keyset_id(&self) -> Option<String> {
+        let unit = ehash_unit();
+        self.mint
+            .get_active_keysets()
+            .get(&unit)
+            .map(|id| id.to_string())
+    }
 }
 
 /// Parse a 33-byte compressed pubkey into CDK's PublicKey type.

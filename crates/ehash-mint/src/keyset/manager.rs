@@ -241,9 +241,25 @@ impl KeysetLifecycleManager {
                         "Keyset reached maturity, ready for ratio calculation"
                     );
 
-                    // TODO: Query coinbase value from Bitcoin node
-                    // For now, we'll need to have this called externally with the coinbase value
-                    // This will be implemented in Phase 5 when we add Bitcoin RPC
+                    // If mock coinbase is configured, auto-transition to melting
+                    // In production, this would query Bitcoin RPC for the actual coinbase value
+                    if let Some(mock_coinbase) = self.config.mock_coinbase_sats {
+                        info!(
+                            keyset_id = %lifecycle.keyset_id,
+                            mock_coinbase_sats = mock_coinbase,
+                            "Using mock coinbase value for ratio calculation"
+                        );
+                        if let Err(e) = self.transition_to_melting(&lifecycle.keyset_id, mock_coinbase).await {
+                            warn!(
+                                keyset_id = %lifecycle.keyset_id,
+                                error = %e,
+                                "Failed to transition keyset to melting"
+                            );
+                        }
+                    }
+                    // TODO: In production, query Bitcoin RPC for actual coinbase value
+                    // let coinbase_sats = bitcoin_rpc.get_coinbase_value(block_hash).await?;
+                    // self.transition_to_melting(&lifecycle.keyset_id, coinbase_sats).await?;
                 }
             }
         }
@@ -544,6 +560,7 @@ mod tests {
             mint_fee_percent: 2.0,
             default_min_melt_sats: 1000,
             state_check_interval_secs: 1,
+            mock_coinbase_sats: None,
         }
     }
 
@@ -712,5 +729,54 @@ mod tests {
         if let KeysetState::Melting { total_ehash, .. } = &lifecycle2.state {
             assert_eq!(*total_ehash, 1_000_000);
         }
+    }
+
+    #[tokio::test]
+    async fn test_auto_transition_with_mock_coinbase() {
+        // Create manager with mock coinbase value
+        let config = KeysetLifecycleConfig {
+            coinbase_maturity_blocks: 5, // Short for testing
+            melting_duration_secs: 60,
+            ln_liquidity_threshold_sats: 100_000,
+            mint_fee_percent: 2.0,
+            default_min_melt_sats: 1000,
+            state_check_interval_secs: 1,
+            mock_coinbase_sats: Some(1_000_000), // 1M sats mock coinbase
+        };
+        let store = Arc::new(KeysetStore::new(None));
+        let manager = KeysetLifecycleManager::new(config, store);
+
+        // Initialize and record some issued tokens
+        manager
+            .initialize_active_keyset("keyset1".to_string())
+            .await
+            .unwrap();
+        manager.record_issued(500_000).await.unwrap();
+
+        // Manually transition to calculating (simulating block found)
+        let mut lifecycle = manager.store.get(&"keyset1".to_string()).await.unwrap();
+        lifecycle
+            .transition_to_calculating_block([0x42; 32], [0x41; 32], 100)
+            .unwrap();
+        manager.store.update(lifecycle).await.unwrap();
+
+        // Record chain tip at height 105 (5 confirmations = maturity)
+        manager.record_chain_tip(105, [0x50; 32]).await.unwrap();
+
+        // Keyset should have auto-transitioned to melting
+        let lifecycle = manager.store.get(&"keyset1".to_string()).await.unwrap();
+        assert!(lifecycle.state.is_melting(), "Expected keyset to be in Melting state");
+
+        // Check the melt info
+        let melt_info = manager
+            .get_melt_info(&"keyset1".to_string())
+            .await
+            .unwrap()
+            .unwrap();
+
+        // 2% fee on 1M sats = 980k available
+        assert_eq!(melt_info.remaining_sats, 980_000);
+        // Ratio: 980k / 500k = 1.96 sats per ehash
+        assert!((melt_info.ehash_to_sat_ratio - 1.96).abs() < 0.001);
     }
 }
