@@ -5,11 +5,14 @@
 //! - Calculating ehash token amounts
 //! - Creating pre-paid CDK quotes
 //! - Managing quote storage and retrieval
+//! - Melting ehash tokens for sats
 
 pub mod amount;
 pub mod cdk_mint;
+pub mod melt;
 pub mod quote;
 
 pub use amount::{calculate_ehash_amount, calculate_ehash_amount_raw, AmountCalculation};
-pub use cdk_mint::{EhashCdkMint, EHASH_PAYMENT_METHOD, ehash_unit};
+pub use cdk_mint::{ehash_unit, EhashCdkMint, EHASH_PAYMENT_METHOD};
+pub use melt::EhashMeltPayment;
 pub use quote::{QuoteManager, QuoteRecord, QuoteStatus};

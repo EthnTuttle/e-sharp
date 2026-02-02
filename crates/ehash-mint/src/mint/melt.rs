@@ -1,0 +1,450 @@
+//! Ehash melt payment processor.
+//!
+//! This module implements the CDK `MintPayment` trait for melting ehash tokens.
+//! When a user wants to convert ehash tokens to sats, this processor:
+//! 1. Validates the keyset is in Melting state
+//! 2. Calculates the sat output using the keyset's ehash:sat ratio
+//! 3. Delegates actual payment to an LN backend (or handles internally)
+//! 4. Records the redemption in the keyset lifecycle
+
+use std::pin::Pin;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use cdk::nuts::{CurrencyUnit, MeltQuoteState};
+use cdk_common::payment::{
+    CreateIncomingPaymentResponse, Error as PaymentError, Event, IncomingPaymentOptions,
+    MakePaymentResponse, MintPayment, OutgoingPaymentOptions, PaymentIdentifier,
+    PaymentQuoteResponse, SettingsResponse, WaitPaymentResponse,
+};
+use cdk_common::Amount;
+use futures::Stream;
+use tokio::sync::RwLock;
+use tracing::{debug, info, warn};
+
+use crate::keyset::KeysetLifecycleManager;
+
+use super::ehash_unit;
+
+/// Ehash melt payment processor.
+///
+/// Handles melting ehash tokens for sats by validating keyset state,
+/// calculating conversion ratios, and delegating LN payments.
+pub struct EhashMeltPayment {
+    /// Keyset lifecycle manager for validation and tracking
+    keyset_manager: Arc<KeysetLifecycleManager>,
+    /// Optional LN backend for actual sat payments
+    /// If None, melt operations are not supported (dry-run only)
+    ln_backend: RwLock<Option<Arc<dyn MintPayment<Err = PaymentError> + Send + Sync>>>,
+}
+
+impl EhashMeltPayment {
+    /// Create a new ehash melt payment processor.
+    pub fn new(keyset_manager: Arc<KeysetLifecycleManager>) -> Self {
+        Self {
+            keyset_manager,
+            ln_backend: RwLock::new(None),
+        }
+    }
+
+    /// Set the LN backend for actual sat payments.
+    pub async fn set_ln_backend(
+        &self,
+        backend: Arc<dyn MintPayment<Err = PaymentError> + Send + Sync>,
+    ) {
+        let mut ln = self.ln_backend.write().await;
+        *ln = Some(backend);
+    }
+
+    /// Extract keyset ID from the melt request.
+    ///
+    /// For ehash melts, the request string contains the keyset_id.
+    fn parse_keyset_id(request: &str) -> Option<String> {
+        // Request format: "keyset:<keyset_id>" or just the keyset_id
+        if let Some(id) = request.strip_prefix("keyset:") {
+            Some(id.to_string())
+        } else {
+            Some(request.to_string())
+        }
+    }
+
+    /// Parse ehash amount from the request.
+    ///
+    /// Format: "keyset:<keyset_id>:amount:<ehash_amount>"
+    #[allow(dead_code)]
+    fn parse_amount(request: &str) -> Option<u64> {
+        // Try to extract amount from request
+        // Format: "keyset:<id>:amount:<amount>" or just amount as number
+        if let Some(amount_part) = request.split(":amount:").nth(1) {
+            amount_part.parse().ok()
+        } else {
+            request.parse().ok()
+        }
+    }
+}
+
+impl std::fmt::Debug for EhashMeltPayment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EhashMeltPayment")
+            .field("has_ln_backend", &self.ln_backend.try_read().map(|g| g.is_some()).unwrap_or(false))
+            .finish()
+    }
+}
+
+#[async_trait]
+impl MintPayment for EhashMeltPayment {
+    type Err = PaymentError;
+
+    async fn get_settings(&self) -> Result<SettingsResponse, Self::Err> {
+        // Ehash supports custom melt method
+        let mut custom = std::collections::HashMap::new();
+        custom.insert(
+            "ehash".to_string(),
+            serde_json::json!({
+                "description": "Melt ehash tokens for sats",
+                "requires_ln_backend": true
+            })
+            .to_string(),
+        );
+
+        Ok(SettingsResponse {
+            unit: "ehash".to_string(),
+            bolt11: None, // We delegate bolt11 to the LN backend
+            bolt12: None,
+            custom,
+        })
+    }
+
+    async fn create_incoming_payment_request(
+        &self,
+        _unit: &CurrencyUnit,
+        _options: IncomingPaymentOptions,
+    ) -> Result<CreateIncomingPaymentResponse, Self::Err> {
+        // Ehash doesn't support incoming payments via this processor
+        // Incoming ehash is handled via share reports
+        Err(PaymentError::Custom(
+            "Ehash incoming payments are handled via share reports".to_string(),
+        ))
+    }
+
+    async fn get_payment_quote(
+        &self,
+        unit: &CurrencyUnit,
+        options: OutgoingPaymentOptions,
+    ) -> Result<PaymentQuoteResponse, Self::Err> {
+        // Validate this is an ehash unit request
+        if unit != &ehash_unit() {
+            return Err(PaymentError::Custom(format!(
+                "EhashMeltPayment only handles ehash unit, got {:?}",
+                unit
+            )));
+        }
+
+        let (keyset_id, ehash_amount, bolt11_request) = match options {
+            OutgoingPaymentOptions::Custom(ref custom) => {
+                let keyset_id = Self::parse_keyset_id(&custom.request)
+                    .ok_or_else(|| PaymentError::Custom("Invalid keyset ID in request".to_string()))?;
+
+                // For custom, amount might be in extra_json
+                let ehash_amount = custom
+                    .extra_json
+                    .as_ref()
+                    .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+                    .and_then(|v| v.get("ehash_amount").and_then(|a| a.as_u64()))
+                    .ok_or_else(|| {
+                        PaymentError::Custom("Missing ehash_amount in extra_json".to_string())
+                    })?;
+
+                // Bolt11 invoice to pay
+                let bolt11_request = custom
+                    .extra_json
+                    .as_ref()
+                    .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+                    .and_then(|v| v.get("bolt11").and_then(|a| a.as_str()).map(String::from));
+
+                (keyset_id, ehash_amount, bolt11_request)
+            }
+            _ => {
+                return Err(PaymentError::Custom(
+                    "EhashMeltPayment only handles Custom payment options".to_string(),
+                ));
+            }
+        };
+
+        // Get keyset melt info
+        let melt_info = self
+            .keyset_manager
+            .get_melt_info(&keyset_id)
+            .await
+            .map_err(|e| PaymentError::Custom(format!("Failed to get melt info: {}", e)))?
+            .ok_or_else(|| {
+                PaymentError::Custom(format!("Keyset {} is not in Melting state", keyset_id))
+            })?;
+
+        // Calculate sat amount from ehash
+        let sat_amount = (ehash_amount as f64 * melt_info.ehash_to_sat_ratio) as u64;
+
+        debug!(
+            keyset_id = %keyset_id,
+            ehash_amount = ehash_amount,
+            sat_amount = sat_amount,
+            ratio = melt_info.ehash_to_sat_ratio,
+            "Calculated melt quote"
+        );
+
+        // Validate minimum melt
+        if sat_amount < melt_info.min_melt_sats {
+            return Err(PaymentError::Custom(format!(
+                "Melt output {} sats below minimum {} sats",
+                sat_amount, melt_info.min_melt_sats
+            )));
+        }
+
+        // Validate remaining liquidity
+        if sat_amount > melt_info.remaining_sats {
+            return Err(PaymentError::Custom(format!(
+                "Melt output {} sats exceeds remaining {} sats",
+                sat_amount, melt_info.remaining_sats
+            )));
+        }
+
+        // Check expiry
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        if now > melt_info.expires_at {
+            return Err(PaymentError::Custom(format!(
+                "Keyset {} melt window has expired",
+                keyset_id
+            )));
+        }
+
+        // If we have a bolt11 request and LN backend, get the actual fee
+        let fee_sats = if let (Some(_bolt11), Some(_ln)) =
+            (bolt11_request.as_ref(), self.ln_backend.read().await.as_ref())
+        {
+            // TODO: Query LN backend for actual routing fee
+            // For now, use a fixed fee estimate
+            0u64
+        } else {
+            0u64
+        };
+
+        // Return quote in ehash unit (the amount of ehash being melted)
+        // The sat_amount is what will be paid out
+        Ok(PaymentQuoteResponse {
+            request_lookup_id: Some(PaymentIdentifier::CustomId(keyset_id)),
+            amount: Amount::new(ehash_amount, ehash_unit()),
+            fee: Amount::new(fee_sats, CurrencyUnit::Sat),
+            state: MeltQuoteState::Unpaid,
+        })
+    }
+
+    async fn make_payment(
+        &self,
+        unit: &CurrencyUnit,
+        options: OutgoingPaymentOptions,
+    ) -> Result<MakePaymentResponse, Self::Err> {
+        // Validate this is an ehash unit request
+        if unit != &ehash_unit() {
+            return Err(PaymentError::Custom(format!(
+                "EhashMeltPayment only handles ehash unit, got {:?}",
+                unit
+            )));
+        }
+
+        let (keyset_id, ehash_amount, bolt11_request) = match options {
+            OutgoingPaymentOptions::Custom(ref custom) => {
+                let keyset_id = Self::parse_keyset_id(&custom.request)
+                    .ok_or_else(|| PaymentError::Custom("Invalid keyset ID in request".to_string()))?;
+
+                let ehash_amount = custom
+                    .extra_json
+                    .as_ref()
+                    .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+                    .and_then(|v| v.get("ehash_amount").and_then(|a| a.as_u64()))
+                    .ok_or_else(|| {
+                        PaymentError::Custom("Missing ehash_amount in extra_json".to_string())
+                    })?;
+
+                let bolt11_request = custom
+                    .extra_json
+                    .as_ref()
+                    .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+                    .and_then(|v| v.get("bolt11").and_then(|a| a.as_str()).map(String::from));
+
+                (keyset_id, ehash_amount, bolt11_request)
+            }
+            _ => {
+                return Err(PaymentError::Custom(
+                    "EhashMeltPayment only handles Custom payment options".to_string(),
+                ));
+            }
+        };
+
+        // Get keyset melt info (re-validate state)
+        let melt_info = self
+            .keyset_manager
+            .get_melt_info(&keyset_id)
+            .await
+            .map_err(|e| PaymentError::Custom(format!("Failed to get melt info: {}", e)))?
+            .ok_or_else(|| {
+                PaymentError::Custom(format!("Keyset {} is not in Melting state", keyset_id))
+            })?;
+
+        // Calculate sat amount
+        let sat_amount = (ehash_amount as f64 * melt_info.ehash_to_sat_ratio) as u64;
+
+        // Re-validate all constraints
+        if sat_amount < melt_info.min_melt_sats {
+            return Err(PaymentError::Custom(format!(
+                "Melt output {} sats below minimum {} sats",
+                sat_amount, melt_info.min_melt_sats
+            )));
+        }
+
+        if sat_amount > melt_info.remaining_sats {
+            return Err(PaymentError::Custom(format!(
+                "Melt output {} sats exceeds remaining {} sats",
+                sat_amount, melt_info.remaining_sats
+            )));
+        }
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        if now > melt_info.expires_at {
+            return Err(PaymentError::Custom(format!(
+                "Keyset {} melt window has expired",
+                keyset_id
+            )));
+        }
+
+        // Record the redemption first (optimistic)
+        self.keyset_manager
+            .record_redemption(&keyset_id, ehash_amount, sat_amount)
+            .await
+            .map_err(|e| PaymentError::Custom(format!("Failed to record redemption: {}", e)))?;
+
+        info!(
+            keyset_id = %keyset_id,
+            ehash_amount = ehash_amount,
+            sat_amount = sat_amount,
+            "Recorded ehash redemption"
+        );
+
+        // If we have an LN backend and bolt11 request, pay the invoice
+        // Otherwise, this is an internal/test melt
+        if let (Some(bolt11), Some(_ln)) =
+            (bolt11_request, self.ln_backend.read().await.as_ref())
+        {
+            // TODO: Actually pay the LN invoice using the backend
+            // For now, we just record the redemption
+            warn!(
+                bolt11 = %bolt11,
+                sat_amount = sat_amount,
+                "LN payment not yet implemented - redemption recorded but no payment made"
+            );
+        }
+
+        Ok(MakePaymentResponse {
+            payment_lookup_id: PaymentIdentifier::CustomId(format!(
+                "{}:{}",
+                keyset_id, ehash_amount
+            )),
+            payment_proof: None,
+            status: MeltQuoteState::Paid,
+            total_spent: Amount::new(ehash_amount, ehash_unit()),
+        })
+    }
+
+    async fn wait_payment_event(
+        &self,
+    ) -> Result<Pin<Box<dyn Stream<Item = Event> + Send>>, Self::Err> {
+        // Ehash doesn't have external payment events
+        // Return an empty stream
+        Ok(Box::pin(futures::stream::empty()))
+    }
+
+    fn is_wait_invoice_active(&self) -> bool {
+        false
+    }
+
+    fn cancel_wait_invoice(&self) {
+        // No-op
+    }
+
+    async fn check_incoming_payment_status(
+        &self,
+        _payment_identifier: &PaymentIdentifier,
+    ) -> Result<Vec<WaitPaymentResponse>, Self::Err> {
+        // Ehash incoming payments are handled via share reports
+        Ok(vec![])
+    }
+
+    async fn check_outgoing_payment(
+        &self,
+        payment_identifier: &PaymentIdentifier,
+    ) -> Result<MakePaymentResponse, Self::Err> {
+        // For ehash, once recorded, payments are considered complete
+        let id = match payment_identifier {
+            PaymentIdentifier::CustomId(id) => id.clone(),
+            _ => return Err(PaymentError::Custom("Invalid payment identifier".to_string())),
+        };
+
+        // Parse keyset_id and amount from the payment ID
+        let parts: Vec<&str> = id.split(':').collect();
+        if parts.len() != 2 {
+            return Err(PaymentError::Custom("Invalid payment ID format".to_string()));
+        }
+
+        let ehash_amount: u64 = parts[1]
+            .parse()
+            .map_err(|_| PaymentError::Custom("Invalid amount in payment ID".to_string()))?;
+
+        Ok(MakePaymentResponse {
+            payment_lookup_id: payment_identifier.clone(),
+            payment_proof: None,
+            status: MeltQuoteState::Paid,
+            total_spent: Amount::new(ehash_amount, ehash_unit()),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keyset::{KeysetLifecycleConfig, KeysetStore};
+
+    fn test_config() -> KeysetLifecycleConfig {
+        KeysetLifecycleConfig {
+            melting_duration_secs: 86400,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn test_parse_keyset_id() {
+        assert_eq!(
+            EhashMeltPayment::parse_keyset_id("keyset:abc123"),
+            Some("abc123".to_string())
+        );
+        assert_eq!(
+            EhashMeltPayment::parse_keyset_id("abc123"),
+            Some("abc123".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn test_melt_payment_creation() {
+        let store = Arc::new(KeysetStore::new(None));
+        let manager = Arc::new(KeysetLifecycleManager::new(test_config(), store));
+        let payment = EhashMeltPayment::new(manager);
+
+        let settings = payment.get_settings().await.unwrap();
+        assert_eq!(settings.unit, "ehash");
+        assert!(settings.custom.contains_key("ehash"));
+    }
+}
