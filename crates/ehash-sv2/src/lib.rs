@@ -51,14 +51,18 @@ pub mod parser;
 // Re-export main types
 pub use messages::{
     BlockFoundReport,
+    ChainTipUpdate,
     RegisterChannelPubkey,
     ShareReport,
     // Constants
+    CHAIN_TIP_UPDATE_SIZE,
     CHANNEL_BIT_BLOCK_FOUND_REPORT,
+    CHANNEL_BIT_CHAIN_TIP_UPDATE,
     CHANNEL_BIT_REGISTER_CHANNEL_PUBKEY,
     CHANNEL_BIT_SHARE_REPORT,
     EHASH_EXTENSION_TYPE,
     MSG_TYPE_BLOCK_FOUND_REPORT,
+    MSG_TYPE_CHAIN_TIP_UPDATE,
     MSG_TYPE_REGISTER_CHANNEL_PUBKEY,
     MSG_TYPE_SHARE_REPORT,
     REGISTER_CHANNEL_PUBKEY_SIZE,
