@@ -59,6 +59,7 @@ pub mod cli;
 pub mod config;
 pub mod error;
 pub mod http;
+pub mod keyset;
 pub mod mint;
 pub mod sv2;
 
@@ -69,8 +70,12 @@ pub use http::{
     HttpServer, PostMintQuotesByPubkeyRequest, PostMintQuotesByPubkeyResponse,
     INVALID_SIGNATURE_ERROR_CODE,
 };
+pub use keyset::{
+    KeysetLifecycle, KeysetLifecycleConfig, KeysetLifecycleManager, KeysetState, KeysetStore,
+    PayoutTrigger,
+};
 pub use mint::{calculate_ehash_amount, EhashCdkMint, QuoteManager, QuoteRecord, EHASH_PAYMENT_METHOD, ehash_unit};
-pub use sv2::{NoiseSv2Listener, ShareReport, Sv2Listener};
+pub use sv2::{BlockFoundEvent, NoiseSv2Listener, ShareReport, Sv2Listener};
 
 use std::sync::Arc;
 use tracing::{error, info, warn};
@@ -161,9 +166,10 @@ impl EhashMintDaemon {
         });
 
         // Start the Noise Sv2 listener
+        // TODO: Pass block_found_tx and chain_tip_tx when keyset lifecycle manager is integrated
         let listener = self.noise_listener.clone();
         let listener_handle = tokio::spawn(async move {
-            if let Err(e) = listener.run(share_tx).await {
+            if let Err(e) = listener.run(share_tx, None, None).await {
                 error!("Noise Sv2 listener error: {}", e);
             }
         });

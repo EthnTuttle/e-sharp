@@ -1,0 +1,716 @@
+//! Keyset lifecycle manager - coordinates state transitions.
+
+use super::config::KeysetLifecycleConfig;
+use super::state::{KeysetId, KeysetLifecycle, KeysetState, PayoutTrigger, StateTransitionError};
+use super::store::{KeysetStore, StoreError};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::sync::RwLock;
+use tracing::{debug, error, info, warn};
+
+/// Manager for keyset lifecycle transitions.
+///
+/// This is the main coordination point for the keyset state machine.
+/// It handles:
+/// - Creating new keysets
+/// - Rotating keysets on block found or LN payment
+/// - Tracking block confirmations
+/// - Managing orphan bucketing
+/// - Transitioning keysets to melting and expired states
+pub struct KeysetLifecycleManager {
+    /// Configuration
+    config: KeysetLifecycleConfig,
+    /// Persistent store
+    store: Arc<KeysetStore>,
+    /// Callback to rotate CDK keyset (injected dependency)
+    rotate_callback: Arc<RwLock<Option<RotateCallback>>>,
+}
+
+/// Callback type for rotating CDK keysets.
+pub type RotateCallback = Box<dyn Fn() -> futures::future::BoxFuture<'static, Result<KeysetId, String>> + Send + Sync>;
+
+impl KeysetLifecycleManager {
+    /// Create a new lifecycle manager.
+    pub fn new(config: KeysetLifecycleConfig, store: Arc<KeysetStore>) -> Self {
+        Self {
+            config,
+            store,
+            rotate_callback: Arc::new(RwLock::new(None)),
+        }
+    }
+
+    /// Set the callback used to rotate CDK keysets.
+    pub async fn set_rotate_callback(&self, callback: RotateCallback) {
+        let mut cb = self.rotate_callback.write().await;
+        *cb = Some(callback);
+    }
+
+    /// Get the config.
+    pub fn config(&self) -> &KeysetLifecycleConfig {
+        &self.config
+    }
+
+    /// Get the store.
+    pub fn store(&self) -> &Arc<KeysetStore> {
+        &self.store
+    }
+
+    /// Initialize with an existing active keyset.
+    /// Called at startup if there's already a CDK keyset.
+    pub async fn initialize_active_keyset(&self, keyset_id: KeysetId) -> Result<(), ManagerError> {
+        // Check if we already have this keyset
+        if let Some(existing) = self.store.get(&keyset_id).await {
+            info!(
+                keyset_id = %keyset_id,
+                state = %existing.state.name(),
+                "Found existing keyset lifecycle"
+            );
+            return Ok(());
+        }
+
+        // Create new active lifecycle
+        let lifecycle = KeysetLifecycle::new_active(keyset_id.clone());
+        self.store.upsert(lifecycle).await?;
+
+        info!(keyset_id = %keyset_id, "Initialized active keyset lifecycle");
+        Ok(())
+    }
+
+    /// Record ehash tokens issued against the active keyset.
+    pub async fn record_issued(&self, amount: u64) -> Result<u64, ManagerError> {
+        let active = self
+            .store
+            .get_active()
+            .await
+            .ok_or(ManagerError::NoActiveKeyset)?;
+
+        let total = self.store.record_issued(&active.keyset_id, amount).await?;
+
+        debug!(
+            keyset_id = %active.keyset_id,
+            amount = amount,
+            total = total,
+            "Recorded issued ehash"
+        );
+
+        Ok(total)
+    }
+
+    /// Handle a block found event - rotate keyset and enter calculating state.
+    ///
+    /// Returns the ID of the new active keyset.
+    pub async fn handle_block_found(
+        &self,
+        block_hash: [u8; 32],
+        prev_hash: [u8; 32],
+        found_at_height: u64,
+    ) -> Result<KeysetId, ManagerError> {
+        info!(
+            block_hash = %hex::encode(block_hash),
+            prev_hash = %hex::encode(prev_hash),
+            height = found_at_height,
+            "Handling block found event"
+        );
+
+        // Get current active keyset
+        let mut active = self
+            .store
+            .get_active()
+            .await
+            .ok_or(ManagerError::NoActiveKeyset)?;
+
+        let old_keyset_id = active.keyset_id.clone();
+
+        // Transition to calculating
+        active.transition_to_calculating_block(block_hash, prev_hash, found_at_height)?;
+        self.store.update(active).await?;
+
+        info!(
+            keyset_id = %old_keyset_id,
+            "Transitioned keyset to Calculating (block found)"
+        );
+
+        // Rotate CDK keyset to create new active
+        let new_keyset_id = self.rotate_cdk_keyset().await?;
+
+        // Create lifecycle for new keyset
+        let new_lifecycle = KeysetLifecycle::new_active(new_keyset_id.clone());
+        self.store.upsert(new_lifecycle).await?;
+
+        info!(
+            old_keyset_id = %old_keyset_id,
+            new_keyset_id = %new_keyset_id,
+            "Keyset rotation complete"
+        );
+
+        Ok(new_keyset_id)
+    }
+
+    /// Handle an LN payment event - rotate keyset and enter calculating state.
+    ///
+    /// Returns the ID of the new active keyset if rotation occurred.
+    pub async fn handle_ln_payment(
+        &self,
+        payment_hash: [u8; 32],
+        amount_sats: u64,
+    ) -> Result<Option<KeysetId>, ManagerError> {
+        // Check if payment meets threshold
+        if amount_sats < self.config.ln_liquidity_threshold_sats {
+            debug!(
+                amount = amount_sats,
+                threshold = self.config.ln_liquidity_threshold_sats,
+                "LN payment below threshold, not rotating"
+            );
+            return Ok(None);
+        }
+
+        info!(
+            payment_hash = %hex::encode(payment_hash),
+            amount_sats = amount_sats,
+            "Handling LN payment event (above threshold)"
+        );
+
+        // Get current active keyset
+        let mut active = self
+            .store
+            .get_active()
+            .await
+            .ok_or(ManagerError::NoActiveKeyset)?;
+
+        let old_keyset_id = active.keyset_id.clone();
+
+        // Transition to calculating
+        active.transition_to_calculating_ln(payment_hash, amount_sats)?;
+        self.store.update(active.clone()).await?;
+
+        info!(
+            keyset_id = %old_keyset_id,
+            "Transitioned keyset to Calculating (LN payment)"
+        );
+
+        // For LN payments, we can immediately calculate the ratio and transition to melting
+        // since we already know the amount
+        self.transition_to_melting(&old_keyset_id, amount_sats).await?;
+
+        // Rotate CDK keyset to create new active
+        let new_keyset_id = self.rotate_cdk_keyset().await?;
+
+        // Create lifecycle for new keyset
+        let new_lifecycle = KeysetLifecycle::new_active(new_keyset_id.clone());
+        self.store.upsert(new_lifecycle).await?;
+
+        info!(
+            old_keyset_id = %old_keyset_id,
+            new_keyset_id = %new_keyset_id,
+            "Keyset rotation complete (LN payment)"
+        );
+
+        Ok(Some(new_keyset_id))
+    }
+
+    /// Record a new chain tip from Sv2.
+    pub async fn record_chain_tip(
+        &self,
+        height: u64,
+        prev_hash: [u8; 32],
+    ) -> Result<(), ManagerError> {
+        self.store.record_chain_tip(height, prev_hash).await?;
+
+        // Check for keysets that may need state transitions
+        self.check_confirmations(height).await?;
+
+        Ok(())
+    }
+
+    /// Check keysets in calculating state for sufficient confirmations.
+    async fn check_confirmations(&self, current_height: u64) -> Result<(), ManagerError> {
+        let calculating = self.store.get_calculating().await;
+
+        for lifecycle in calculating {
+            if let KeysetState::Calculating {
+                trigger: PayoutTrigger::BlockFound { found_at_height, .. },
+                ..
+            } = &lifecycle.state
+            {
+                let confirmations = current_height.saturating_sub(*found_at_height);
+
+                if confirmations >= self.config.coinbase_maturity_blocks {
+                    info!(
+                        keyset_id = %lifecycle.keyset_id,
+                        confirmations = confirmations,
+                        "Keyset reached maturity, ready for ratio calculation"
+                    );
+
+                    // TODO: Query coinbase value from Bitcoin node
+                    // For now, we'll need to have this called externally with the coinbase value
+                    // This will be implemented in Phase 5 when we add Bitcoin RPC
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Transition a keyset from calculating to melting with the given payout amount.
+    /// Called after coinbase query or for LN payments.
+    pub async fn transition_to_melting(
+        &self,
+        keyset_id: &KeysetId,
+        payout_sats: u64,
+    ) -> Result<(), ManagerError> {
+        let mut lifecycle = self
+            .store
+            .get(keyset_id)
+            .await
+            .ok_or_else(|| ManagerError::KeysetNotFound(keyset_id.clone()))?;
+
+        // Get orphan bucket - these keysets will share this payout
+        let orphan_bucket = self.store.get_orphan_bucket().await;
+        let mut total_ehash = lifecycle.total_issued_ehash;
+        let mut bucketed_keysets = Vec::new();
+
+        // Add orphaned keysets' ehash to total
+        for orphan_id in &orphan_bucket {
+            if let Some(orphan) = self.store.get(orphan_id).await {
+                total_ehash += orphan.total_issued_ehash;
+                bucketed_keysets.push(orphan_id.clone());
+            }
+        }
+
+        // Calculate ratio
+        let (ratio, available_sats) = self.config.calculate_ratio(payout_sats, total_ehash);
+
+        info!(
+            keyset_id = %keyset_id,
+            payout_sats = payout_sats,
+            total_ehash = total_ehash,
+            ratio = ratio,
+            available_sats = available_sats,
+            bucketed_count = bucketed_keysets.len(),
+            "Transitioning to Melting"
+        );
+
+        // Transition main keyset
+        lifecycle.transition_to_melting(
+            ratio,
+            available_sats,
+            total_ehash,
+            self.config.default_min_melt_sats,
+            bucketed_keysets.clone(),
+        )?;
+        self.store.update(lifecycle).await?;
+
+        // Transition orphaned keysets too
+        for orphan_id in &bucketed_keysets {
+            if let Some(mut orphan) = self.store.get(orphan_id).await {
+                orphan.transition_to_melting(
+                    ratio,
+                    available_sats,
+                    total_ehash,
+                    self.config.default_min_melt_sats,
+                    bucketed_keysets.clone(),
+                )?;
+                self.store.update(orphan).await?;
+            }
+        }
+
+        // Clear orphan bucket
+        self.store.clear_orphan_bucket().await?;
+
+        Ok(())
+    }
+
+    /// Mark a keyset as orphaned (its block was orphaned).
+    pub async fn mark_orphaned(
+        &self,
+        keyset_id: &KeysetId,
+        block_hash: [u8; 32],
+    ) -> Result<(), ManagerError> {
+        let mut lifecycle = self
+            .store
+            .get(keyset_id)
+            .await
+            .ok_or_else(|| ManagerError::KeysetNotFound(keyset_id.clone()))?;
+
+        lifecycle.transition_to_orphaned(block_hash)?;
+        self.store.update(lifecycle).await?;
+
+        // Add to orphan bucket
+        self.store.add_to_orphan_bucket(keyset_id.clone()).await?;
+
+        warn!(
+            keyset_id = %keyset_id,
+            block_hash = %hex::encode(block_hash),
+            "Keyset marked as orphaned"
+        );
+
+        Ok(())
+    }
+
+    /// Check for expired keysets and transition them.
+    pub async fn check_expiry(&self) -> Result<Vec<KeysetId>, ManagerError> {
+        let now = current_timestamp();
+        let melting = self.store.get_melting().await;
+        let mut expired = Vec::new();
+
+        for mut lifecycle in melting {
+            if let KeysetState::Melting { entered_at, .. } = &lifecycle.state {
+                let elapsed = now.saturating_sub(*entered_at);
+
+                if elapsed >= self.config.melting_duration_secs {
+                    info!(
+                        keyset_id = %lifecycle.keyset_id,
+                        elapsed_secs = elapsed,
+                        "Keyset melting period expired"
+                    );
+
+                    lifecycle.transition_to_expired()?;
+                    self.store.update(lifecycle.clone()).await?;
+                    expired.push(lifecycle.keyset_id.clone());
+
+                    // Log forfeited amounts
+                    if let KeysetState::Expired {
+                        unredeemed_ehash,
+                        unredeemed_sats,
+                        ..
+                    } = &lifecycle.state
+                    {
+                        warn!(
+                            keyset_id = %lifecycle.keyset_id,
+                            unredeemed_ehash = unredeemed_ehash,
+                            unredeemed_sats = unredeemed_sats,
+                            "Tokens forfeited due to expiry"
+                        );
+                    }
+                }
+            }
+        }
+
+        Ok(expired)
+    }
+
+    /// Record a redemption (melt) for a keyset.
+    pub async fn record_redemption(
+        &self,
+        keyset_id: &KeysetId,
+        ehash_amount: u64,
+        sat_amount: u64,
+    ) -> Result<(), ManagerError> {
+        let mut lifecycle = self
+            .store
+            .get(keyset_id)
+            .await
+            .ok_or_else(|| ManagerError::KeysetNotFound(keyset_id.clone()))?;
+
+        lifecycle.record_redemption(ehash_amount, sat_amount)?;
+        self.store.update(lifecycle).await?;
+
+        debug!(
+            keyset_id = %keyset_id,
+            ehash_amount = ehash_amount,
+            sat_amount = sat_amount,
+            "Recorded redemption"
+        );
+
+        Ok(())
+    }
+
+    /// Get keyset info for melt validation.
+    pub async fn get_melt_info(
+        &self,
+        keyset_id: &KeysetId,
+    ) -> Result<Option<MeltInfo>, ManagerError> {
+        let lifecycle = match self.store.get(keyset_id).await {
+            Some(l) => l,
+            None => return Ok(None),
+        };
+
+        match &lifecycle.state {
+            KeysetState::Melting {
+                ehash_to_sat_ratio,
+                min_melt_sats,
+                available_sats,
+                paid_out_sats,
+                entered_at,
+                ..
+            } => {
+                let remaining_sats = available_sats.saturating_sub(*paid_out_sats);
+                let expires_at = entered_at + self.config.melting_duration_secs;
+
+                Ok(Some(MeltInfo {
+                    keyset_id: keyset_id.clone(),
+                    ehash_to_sat_ratio: *ehash_to_sat_ratio,
+                    min_melt_sats: *min_melt_sats,
+                    remaining_sats,
+                    expires_at,
+                }))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Rotate the CDK keyset using the injected callback.
+    async fn rotate_cdk_keyset(&self) -> Result<KeysetId, ManagerError> {
+        let callback = self.rotate_callback.read().await;
+        let callback = callback
+            .as_ref()
+            .ok_or(ManagerError::RotateCallbackNotSet)?;
+
+        callback()
+            .await
+            .map_err(|e| ManagerError::RotateFailed(e))
+    }
+
+    /// Run periodic maintenance tasks.
+    /// Should be called from a background task.
+    pub async fn run_maintenance(&self) -> Result<MaintenanceReport, ManagerError> {
+        let mut report = MaintenanceReport::default();
+
+        // Check for expired keysets
+        let expired = self.check_expiry().await?;
+        report.expired_keysets = expired.len();
+
+        // Prune old chain tips (keep last 200 blocks)
+        let pruned = self.store.prune_chain_tips(200).await?;
+        report.pruned_chain_tips = pruned;
+
+        if report.expired_keysets > 0 || report.pruned_chain_tips > 0 {
+            info!(
+                expired = report.expired_keysets,
+                pruned = report.pruned_chain_tips,
+                "Maintenance complete"
+            );
+        }
+
+        Ok(report)
+    }
+}
+
+/// Information needed for melt validation.
+#[derive(Debug, Clone)]
+pub struct MeltInfo {
+    pub keyset_id: KeysetId,
+    pub ehash_to_sat_ratio: f64,
+    pub min_melt_sats: u64,
+    pub remaining_sats: u64,
+    pub expires_at: u64,
+}
+
+/// Report from maintenance task.
+#[derive(Debug, Default)]
+pub struct MaintenanceReport {
+    pub expired_keysets: usize,
+    pub pruned_chain_tips: usize,
+}
+
+/// Errors from the lifecycle manager.
+#[derive(Debug, thiserror::Error)]
+pub enum ManagerError {
+    #[error("No active keyset")]
+    NoActiveKeyset,
+
+    #[error("Keyset not found: {0}")]
+    KeysetNotFound(KeysetId),
+
+    #[error("Store error: {0}")]
+    Store(#[from] StoreError),
+
+    #[error("State transition error: {0}")]
+    StateTransition(#[from] StateTransitionError),
+
+    #[error("Rotate callback not set")]
+    RotateCallbackNotSet,
+
+    #[error("CDK keyset rotation failed: {0}")]
+    RotateFailed(String),
+}
+
+fn current_timestamp() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("Time went backwards")
+        .as_secs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_config() -> KeysetLifecycleConfig {
+        KeysetLifecycleConfig {
+            coinbase_maturity_blocks: 100,
+            melting_duration_secs: 60, // 1 minute for testing
+            ln_liquidity_threshold_sats: 100_000,
+            mint_fee_percent: 2.0,
+            default_min_melt_sats: 1000,
+            state_check_interval_secs: 1,
+        }
+    }
+
+    async fn test_manager() -> KeysetLifecycleManager {
+        let store = Arc::new(KeysetStore::new(None));
+        KeysetLifecycleManager::new(test_config(), store)
+    }
+
+    #[tokio::test]
+    async fn test_initialize_active_keyset() {
+        let manager = test_manager().await;
+        manager
+            .initialize_active_keyset("keyset1".to_string())
+            .await
+            .unwrap();
+
+        let active = manager.store.get_active().await;
+        assert!(active.is_some());
+        assert_eq!(active.unwrap().keyset_id, "keyset1");
+    }
+
+    #[tokio::test]
+    async fn test_record_issued() {
+        let manager = test_manager().await;
+        manager
+            .initialize_active_keyset("keyset1".to_string())
+            .await
+            .unwrap();
+
+        let total = manager.record_issued(1000).await.unwrap();
+        assert_eq!(total, 1000);
+
+        let total = manager.record_issued(500).await.unwrap();
+        assert_eq!(total, 1500);
+    }
+
+    #[tokio::test]
+    async fn test_record_issued_no_active() {
+        let manager = test_manager().await;
+        let result = manager.record_issued(1000).await;
+        assert!(matches!(result, Err(ManagerError::NoActiveKeyset)));
+    }
+
+    #[tokio::test]
+    async fn test_ln_payment_below_threshold() {
+        let manager = test_manager().await;
+        manager
+            .initialize_active_keyset("keyset1".to_string())
+            .await
+            .unwrap();
+
+        // Payment below threshold
+        let result = manager.handle_ln_payment([0x42; 32], 50_000).await.unwrap();
+        assert!(result.is_none());
+
+        // Active keyset unchanged
+        let active = manager.store.get_active().await.unwrap();
+        assert_eq!(active.keyset_id, "keyset1");
+        assert!(active.state.is_active());
+    }
+
+    #[tokio::test]
+    async fn test_get_melt_info_not_melting() {
+        let manager = test_manager().await;
+        manager
+            .initialize_active_keyset("keyset1".to_string())
+            .await
+            .unwrap();
+
+        let info = manager
+            .get_melt_info(&"keyset1".to_string())
+            .await
+            .unwrap();
+        assert!(info.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_transition_to_melting() {
+        let manager = test_manager().await;
+        manager
+            .initialize_active_keyset("keyset1".to_string())
+            .await
+            .unwrap();
+
+        // Record some issued tokens
+        manager.record_issued(1_000_000).await.unwrap();
+
+        // Manually transition to calculating (simulating block found without callback)
+        let mut lifecycle = manager.store.get(&"keyset1".to_string()).await.unwrap();
+        lifecycle
+            .transition_to_calculating_block([0x42; 32], [0x41; 32], 100)
+            .unwrap();
+        manager.store.update(lifecycle).await.unwrap();
+
+        // Now transition to melting
+        manager
+            .transition_to_melting(&"keyset1".to_string(), 1_000_000)
+            .await
+            .unwrap();
+
+        let lifecycle = manager.store.get(&"keyset1".to_string()).await.unwrap();
+        assert!(lifecycle.state.is_melting());
+
+        let info = manager
+            .get_melt_info(&"keyset1".to_string())
+            .await
+            .unwrap()
+            .unwrap();
+
+        // 2% fee: 980k sats available
+        assert_eq!(info.remaining_sats, 980_000);
+        // 980k / 1M = 0.98 ratio
+        assert!((info.ehash_to_sat_ratio - 0.98).abs() < 0.001);
+    }
+
+    #[tokio::test]
+    async fn test_orphan_bucketing() {
+        let manager = test_manager().await;
+
+        // Create keyset1 and transition to calculating
+        manager
+            .initialize_active_keyset("keyset1".to_string())
+            .await
+            .unwrap();
+        manager.record_issued(500_000).await.unwrap();
+
+        let mut lifecycle1 = manager.store.get(&"keyset1".to_string()).await.unwrap();
+        lifecycle1
+            .transition_to_calculating_block([0x42; 32], [0x41; 32], 100)
+            .unwrap();
+        manager.store.update(lifecycle1).await.unwrap();
+
+        // Mark as orphaned
+        manager
+            .mark_orphaned(&"keyset1".to_string(), [0x42; 32])
+            .await
+            .unwrap();
+
+        // Create keyset2 (would be done by rotation in real scenario)
+        let lifecycle2 = KeysetLifecycle::new_active("keyset2".to_string());
+        manager.store.upsert(lifecycle2).await.unwrap();
+        manager.record_issued(500_000).await.unwrap();
+
+        // Transition keyset2 to calculating
+        let mut lifecycle2 = manager.store.get(&"keyset2".to_string()).await.unwrap();
+        lifecycle2
+            .transition_to_calculating_block([0x43; 32], [0x42; 32], 101)
+            .unwrap();
+        manager.store.update(lifecycle2).await.unwrap();
+
+        // Transition keyset2 to melting - should include orphaned keyset1
+        manager
+            .transition_to_melting(&"keyset2".to_string(), 1_000_000)
+            .await
+            .unwrap();
+
+        // Both keysets should be in melting
+        let lifecycle1 = manager.store.get(&"keyset1".to_string()).await.unwrap();
+        let lifecycle2 = manager.store.get(&"keyset2".to_string()).await.unwrap();
+
+        assert!(lifecycle1.state.is_melting());
+        assert!(lifecycle2.state.is_melting());
+
+        // Total ehash should be combined (500k + 500k = 1M)
+        // Ratio: 980k sats / 1M ehash = 0.98
+        if let KeysetState::Melting { total_ehash, .. } = &lifecycle2.state {
+            assert_eq!(*total_ehash, 1_000_000);
+        }
+    }
+}

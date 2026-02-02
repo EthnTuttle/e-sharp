@@ -17,5 +17,5 @@ pub use ehash_sv2::{
     MSG_TYPE_BLOCK_FOUND_REPORT, MSG_TYPE_SHARE_REPORT, SHARE_REPORT_SIZE,
 };
 
-pub use listener::{ShareReportData, ShareReportEvent, Sv2Listener};
+pub use listener::{BlockFoundEvent, ChainTipUpdateEvent, ShareReportData, ShareReportEvent, Sv2Listener};
 pub use noise_listener::NoiseSv2Listener;

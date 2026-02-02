@@ -23,7 +23,7 @@
 
 use crate::config::Sv2Config;
 use crate::error::{Error, Result};
-use crate::sv2::listener::{ShareReportData, ShareReportEvent};
+use crate::sv2::listener::{BlockFoundEvent, ChainTipUpdateEvent, ShareReportData, ShareReportEvent};
 use crate::sv2::EhashMessage;
 
 use async_channel::Sender;
@@ -129,7 +129,14 @@ impl NoiseSv2Listener {
     ///
     /// This method blocks until shutdown is signaled or a fatal error occurs.
     /// Share reports are sent to `share_report_tx` for processing by the mint.
-    pub async fn run(self: Arc<Self>, share_report_tx: Sender<ShareReportEvent>) -> Result<()> {
+    /// If `block_found_tx` is provided, block found events are also sent to that channel.
+    /// If `chain_tip_tx` is provided, chain tip update events are sent to that channel.
+    pub async fn run(
+        self: Arc<Self>,
+        share_report_tx: Sender<ShareReportEvent>,
+        block_found_tx: Option<Sender<BlockFoundEvent>>,
+        chain_tip_tx: Option<Sender<ChainTipUpdateEvent>>,
+    ) -> Result<()> {
         let listen_addr = self.config.listen_address();
         info!("Starting Noise Sv2 listener at {}", listen_addr);
 
@@ -179,6 +186,8 @@ impl NoiseSv2Listener {
                             };
 
                             let share_tx = share_report_tx.clone();
+                            let bf_tx = block_found_tx.clone();
+                            let ct_tx = chain_tip_tx.clone();
                             let mut shutdown = self.shutdown_tx.subscribe();
 
                             // Spawn connection handler task
@@ -188,6 +197,8 @@ impl NoiseSv2Listener {
                                     stream,
                                     responder,
                                     share_tx,
+                                    bf_tx,
+                                    ct_tx,
                                     &mut shutdown,
                                 ).await {
                                     Ok(()) => {
@@ -218,13 +229,15 @@ impl NoiseSv2Listener {
 /// This function:
 /// 1. Performs the Noise NX handshake as responder
 /// 2. Enters transport mode and reads encrypted Sv2 frames
-/// 3. Decodes ShareReport/BlockFoundReport messages
-/// 4. Sends them to the processing channel
+/// 3. Decodes ShareReport/BlockFoundReport/ChainTipUpdate messages
+/// 4. Sends them to the appropriate processing channels
 async fn handle_noise_connection(
     connection_id: u64,
     stream: TcpStream,
     responder: Box<Responder>,
     share_tx: Sender<ShareReportEvent>,
+    block_found_tx: Option<Sender<BlockFoundEvent>>,
+    chain_tip_tx: Option<Sender<ChainTipUpdateEvent>>,
     shutdown_rx: &mut broadcast::Receiver<()>,
 ) -> Result<()> {
     info!(connection_id, "Starting Noise handshake");
@@ -409,7 +422,13 @@ async fn handle_noise_connection(
         match decoder.next_frame(&mut state) {
             Ok(frame) => {
                 // Process the decoded frame
-                if let Err(e) = process_frame(connection_id, frame, &share_tx).await {
+                if let Err(e) = process_frame(
+                    connection_id,
+                    frame,
+                    &share_tx,
+                    block_found_tx.as_ref(),
+                    chain_tip_tx.as_ref(),
+                ).await {
                     warn!(connection_id, error = %e, "Failed to process frame");
                     // Continue processing other frames
                 }
@@ -427,10 +446,17 @@ async fn handle_noise_connection(
 }
 
 /// Process a decoded Sv2 frame containing an ehash message.
+///
+/// If `block_found_tx` is provided, block found events will be sent to that channel
+/// in addition to the share report channel.
+///
+/// If `chain_tip_tx` is provided, chain tip update events will be sent to that channel.
 async fn process_frame(
     connection_id: u64,
     frame: StandardEitherFrame<EhashMessage<'static>>,
     share_tx: &Sender<ShareReportEvent>,
+    block_found_tx: Option<&Sender<BlockFoundEvent>>,
+    chain_tip_tx: Option<&Sender<ChainTipUpdateEvent>>,
 ) -> Result<()> {
     // Convert to Sv2Frame
     let mut sv2_frame: StandardSv2Frame<EhashMessage<'static>> = frame
@@ -496,6 +522,27 @@ async fn process_frame(
                 "difficulty_ratio": report.difficulty_ratio(),
                 "block_found": true
             );
+
+            // Send block found event to trigger keyset rotation
+            if let Some(bf_tx) = block_found_tx {
+                let share_hash_bytes = report.share_hash.inner_as_ref();
+                let mut share_hash = [0u8; 32];
+                share_hash.copy_from_slice(share_hash_bytes);
+
+                let block_event = BlockFoundEvent {
+                    connection_id,
+                    share_hash,
+                    difficulty_ratio: report.difficulty_ratio(),
+                    pubkey: report.pubkey.inner_as_ref().to_vec(),
+                };
+
+                if let Err(e) = bf_tx.send(block_event).await {
+                    warn!(connection_id, error = %e, "Failed to send block found event");
+                } else {
+                    info!(connection_id, "Block found event sent to keyset manager");
+                }
+            }
+
             ShareReportData::from_block_found_report(report)
         }
         EhashMessage::RegisterChannelPubkey(_) => {
@@ -505,6 +552,38 @@ async fn process_frame(
                 connection_id,
                 "Ignoring RegisterChannelPubkey message (handled by JDC, not mint)"
             );
+            return Ok(());
+        }
+        EhashMessage::ChainTipUpdate(update) => {
+            // Chain tip update for keyset lifecycle tracking
+            let prev_hash_hex = update.prev_hash_hex();
+            info!(
+                connection_id,
+                height = update.height,
+                prev_hash = %prev_hash_hex,
+                "Received ChainTipUpdate"
+            );
+            ehash_log!("ehash.chain_tip.received",
+                "connection_id": connection_id,
+                "height": update.height,
+                "prev_hash": prev_hash_hex
+            );
+
+            // Send chain tip update event if channel is provided
+            if let Some(ct_tx) = chain_tip_tx {
+                let event = ChainTipUpdateEvent {
+                    connection_id,
+                    prev_hash: update.prev_hash_array(),
+                    height: update.height,
+                };
+
+                if let Err(e) = ct_tx.send(event).await {
+                    warn!(connection_id, error = %e, "Failed to send chain tip update event");
+                } else {
+                    debug!(connection_id, "Chain tip update event sent to keyset manager");
+                }
+            }
+
             return Ok(());
         }
     };

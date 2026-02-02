@@ -1,5 +1,6 @@
 //! Configuration for the ehash-mint daemon.
 
+use crate::keyset::KeysetLifecycleConfig;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -15,6 +16,10 @@ pub struct Settings {
 
     /// Database configuration
     pub database: DatabaseConfig,
+
+    /// Keyset lifecycle configuration
+    #[serde(default)]
+    pub keyset: KeysetLifecycleConfig,
 
     /// Logging configuration
     #[serde(default)]

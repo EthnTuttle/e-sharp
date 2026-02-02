@@ -6,6 +6,8 @@
 //! # Message Types
 //! - `ShareReport` (0x00): Regular share submission
 //! - `BlockFoundReport` (0x01): Share that found a valid Bitcoin block
+//! - `RegisterChannelPubkey` (0x02): Register hpub for a channel
+//! - `ChainTipUpdate` (0x03): New chain tip notification for keyset lifecycle
 //!
 //! # Design
 //! - Fire-and-forget: JDC sends, mint processes, no ack/error responses
@@ -30,6 +32,9 @@ pub const MSG_TYPE_BLOCK_FOUND_REPORT: u8 = 0x01;
 /// Message type for RegisterChannelPubkey (register hpub for a channel).
 pub const MSG_TYPE_REGISTER_CHANNEL_PUBKEY: u8 = 0x02;
 
+/// Message type for ChainTipUpdate (new chain tip notification).
+pub const MSG_TYPE_CHAIN_TIP_UPDATE: u8 = 0x03;
+
 /// Channel bit for share report (connection-level, not channel-specific).
 pub const CHANNEL_BIT_SHARE_REPORT: bool = false;
 
@@ -39,9 +44,16 @@ pub const CHANNEL_BIT_BLOCK_FOUND_REPORT: bool = false;
 /// Channel bit for register channel pubkey (connection-level).
 pub const CHANNEL_BIT_REGISTER_CHANNEL_PUBKEY: bool = false;
 
+/// Channel bit for chain tip update (connection-level).
+pub const CHANNEL_BIT_CHAIN_TIP_UPDATE: bool = false;
+
 /// Size of RegisterChannelPubkey on the wire (37 bytes).
 /// 4 (channel_id) + 33 (pubkey)
 pub const REGISTER_CHANNEL_PUBKEY_SIZE: usize = 37;
+
+/// Size of ChainTipUpdate on the wire (40 bytes).
+/// 32 (prev_hash) + 8 (height)
+pub const CHAIN_TIP_UPDATE_SIZE: usize = 40;
 
 /// Size of ShareReport/BlockFoundReport on the wire (73 bytes).
 /// 33 (pubkey) + 32 (share_hash) + 8 (difficulty_ratio as f64)
@@ -322,6 +334,90 @@ impl fmt::Display for RegisterChannelPubkey<'_> {
             f,
             "RegisterChannelPubkey(channel_id={}, pubkey={}...)",
             self.channel_id, pubkey_hex
+        )
+    }
+}
+
+/// Chain tip update sent from JDC to ehash-mint.
+///
+/// This message notifies the mint of new chain tips for keyset lifecycle
+/// management. It is derived from `SetNewPrevHash` messages from the
+/// Template Provider.
+///
+/// The mint uses these updates to:
+/// 1. Track block confirmations for keysets in CALCULATING state
+/// 2. Detect block orphans (reorgs) for orphan bucketing
+/// 3. Trigger keyset state transitions when confirmations are reached
+///
+/// # Wire Format
+/// ```text
+/// +-------------------+--------+------------------------------------------+
+/// | Field             | Bytes  | Description                              |
+/// +-------------------+--------+------------------------------------------+
+/// | prev_hash         | 32     | Previous block hash (new chain tip)      |
+/// | height            | 8      | Current block height (little-endian u64) |
+/// +-------------------+--------+------------------------------------------+
+/// | Total             | 40     |                                          |
+/// +-------------------+--------+------------------------------------------+
+/// ```
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct ChainTipUpdate<'decoder> {
+    /// Previous block hash (32 bytes).
+    /// This is the hash of the block that is now the chain tip.
+    pub prev_hash: U256<'decoder>,
+    /// Current block height.
+    pub height: u64,
+}
+
+impl<'a> ChainTipUpdate<'a> {
+    /// Create a new ChainTipUpdate message.
+    ///
+    /// # Arguments
+    /// * `prev_hash` - The previous block hash (new chain tip)
+    /// * `height` - The current block height
+    pub fn new(prev_hash: U256<'a>, height: u64) -> Self {
+        Self { prev_hash, height }
+    }
+
+    /// Get the prev_hash bytes as a slice.
+    pub fn prev_hash_bytes(&self) -> &[u8] {
+        self.prev_hash.inner_as_ref()
+    }
+
+    /// Get the prev_hash as a hex string (big-endian for display).
+    pub fn prev_hash_hex(&self) -> String {
+        self.prev_hash
+            .inner_as_ref()
+            .iter()
+            .rev()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    /// Get the prev_hash as a fixed-size array.
+    pub fn prev_hash_array(&self) -> [u8; 32] {
+        let bytes = self.prev_hash.inner_as_ref();
+        let mut arr = [0u8; 32];
+        arr.copy_from_slice(bytes);
+        arr
+    }
+}
+
+impl fmt::Display for ChainTipUpdate<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let hash_hex: String = self
+            .prev_hash
+            .inner_as_ref()
+            .iter()
+            .rev()
+            .take(8)
+            .map(|b| format!("{b:02x}"))
+            .collect();
+
+        write!(
+            f,
+            "ChainTipUpdate(height={}, prev_hash={}...)",
+            self.height, hash_hex
         )
     }
 }

@@ -13,8 +13,11 @@ High-level project goals and status for the ehash mining protocol implementation
 - [x] **ehash-mint crate**: Full implementation with CDK, Sv2 Noise, and HTTP API
 - [x] **Phase 3**: JDC → Mint connection with Noise protocol, buffering, and fallback
 - [x] **Phase 6**: NUT-28 quote discovery endpoint and ehash-cli wallet
+- [x] **Phase 4.1**: Keyset lifecycle state machine (types, transitions, storage)
+- [x] **Phase 4.2**: Block found trigger (BlockFoundEvent, listener integration)
 
 ### In Progress
+- [ ] **Phase 4.3**: Chain tip tracking (ChainTipUpdate Sv2 message)
 - [ ] **Phase 3 Testing**: E2E integration tests with ehash-dev
 - [ ] **Phase 6 Testing**: E2E test: mine shares -> query quotes -> redeem -> verify balance
 
@@ -214,70 +217,134 @@ Both sides emit structured JSON logs for integration testing:
 
 ---
 
-## Phase 4: Keyset Lifecycle Management
+## Phase 4: Keyset Lifecycle Management (In Progress)
 
 **Goal**: Implement keyset rotation and state machine tied to payout events, enabling proper ehash valuation and redemption.
 
+**Specification**: See `specs/keyset-lifecycle.md` for detailed design.
+
 ### Keyset States
 
-| State | Allowed Operations | Exit Trigger |
-|-------|-------------------|--------------|
-| **ACTIVE** | Mint (PAID quotes only), Swap (ehash↔ehash) | Payout event or difficulty adjustment |
-| **CALCULATING** | None (frozen) | Valuation calculation complete |
-| **PAYOUT** | Melt only (ehash → LN or ecash) | Configurable window elapsed (default 2 weeks) |
-| **EXPIRED** | None (strict - tokens unspendable) | Permanent |
+| State | Description | Exit Trigger |
+|-------|-------------|--------------|
+| **ACTIVE** | Issuing new tokens | Block found or LN payment ≥ threshold |
+| **CALCULATING** | Computing payout ratio | 100 block confirmation (block) or instant (LN) |
+| **ORPHANED** | Block was reorged | Bucketed with next confirmed block |
+| **MELTING** | Users can redeem tokens | Configurable window (default 2 weeks) |
+| **EXPIRED** | Unredeemed tokens forfeited | Permanent |
 
 ### State Diagram
 ```
-ACTIVE ──(payout/diff adj)──> CALCULATING ──(valuation done)──> PAYOUT ──(window elapsed)──> EXPIRED
+                         [Block Found]
+ACTIVE ─────────────────────────────────────────> CALCULATING
+   │                                                   │
+   │                                                   │ [Orphaned]
+   │                                                   v
+   │                                               ORPHANED ──┐
+   │                                                   ^      │
+   │                                                   │      │ [chain]
+   │                                                   └──────┘
+   │                                                   │
+   │ [LN Payment >= threshold]                         │ [100 blocks OR instant for LN]
+   │                                                   │
+   └────────────────> CALCULATING ─────────────────────┴──> MELTING ──> EXPIRED
+                      (instant for LN)
 ```
-
-Multiple keysets can be in PAYOUT state simultaneously.
 
 ### Payout Triggers
 
-| Daemon | Event | Detection |
-|--------|-------|-----------|
-| **Pool** | Block found | Coinbase received by pool's wallet |
-| **JDC** | Lightning payout | LN payment received by Mint's LN node |
+| Trigger | Detection | Wait Period |
+|---------|-----------|-------------|
+| **Block Found** | BlockFoundReport from JDC | 100 blocks (coinbase maturity) |
+| **LN Payment** | Inbound BOLT12 payment to mint | Immediate |
 
-### Difficulty Adjustment
+### Orphan Handling
 
-Network difficulty change triggers keyset rotation:
-1. Current ACTIVE keyset → CALCULATING
-2. New keyset created in ACTIVE state
-3. Old keyset proceeds through CALCULATING → PAYOUT
+When a block is orphaned:
+1. Keyset transitions: `Calculating → Orphaned`
+2. Added to "orphan bucket"
+3. When next block confirms:
+   - Combine ehash from all bucketed keysets
+   - Calculate combined ratio
+   - All move to MELTING together
 
-### Valuation Formula (CALCULATING → PAYOUT)
+### Payout Calculation
 
 ```
-sats_per_ehash = (total_payout_sats - operator_fee) / total_ehash_minted
+fee_sats = payout_sats * mint_fee_percent / 100
+available_sats = payout_sats - fee_sats
+ehash_to_sat_ratio = available_sats / total_ehash
 ```
 
-- `operator_fee`: Configurable (percentage or flat sats)
-- Calculation runs automatically on CALCULATING entry
+Configuration:
+- `coinbase_maturity_blocks`: 100 (Bitcoin consensus)
+- `melting_duration_secs`: 1,209,600 (2 weeks)
+- `mint_fee_percent`: 2.0
+- `ln_liquidity_threshold_sats`: 1,000,000 (1M sats)
+- `default_min_melt_sats`: 1,000
 
-### Protocol Messages (Pool/JDC → Mint)
+### Implementation Phases
 
-Extend protocol with:
-- `PayoutReceived { amount_sats, source: "block" | "lightning", keyset_id }`
-- `DifficultyAdjusted { old_difficulty, new_difficulty, block_height }`
+| Phase | Status | Description |
+|-------|--------|-------------|
+| 4.1 | ✅ Complete | Core state machine (types, transitions, storage) |
+| 4.2 | ✅ Complete | Block found trigger (BlockFoundEvent, listener integration) |
+| 4.3 | 🔄 In Progress | Chain tip tracking (ChainTipUpdate Sv2 message) |
+| 4.4 | Pending | Orphan detection and bucketing |
+| 4.5 | Pending | Ratio calculation (Bitcoin RPC) |
+| 4.6 | Pending | LN integration (LDK node, inbound payment trigger) |
+| 4.7 | Pending | Expiry (time-limited MELTING, forfeiture) |
+| 4.8 | Pending | Melt flow (NUT-05, CLI commands) |
+| 4.9 | Pending | API (keyset lifecycle endpoints) |
+| 4.10 | Pending | E2E testing |
+
+### New ehash-mint Module: `keyset/`
+
+```
+crates/ehash-mint/src/keyset/
+├── mod.rs           # Module root
+├── config.rs        # KeysetLifecycleConfig
+├── state.rs         # KeysetState, PayoutTrigger, KeysetLifecycle
+├── store.rs         # KeysetStore (persistence)
+└── manager.rs       # KeysetLifecycleManager (coordination)
+```
+
+### New Sv2 Message: ChainTipUpdate (0x02)
+
+Wire format (40 bytes):
+```
++-------------------+--------+------------------------------------------+
+| Field             | Bytes  | Description                              |
++-------------------+--------+------------------------------------------+
+| prev_hash         | 32     | Previous block hash (new chain tip)      |
+| height            | 8      | Current block height (little-endian u64) |
++-------------------+--------+------------------------------------------+
+```
+
+JDC forwards `SetNewPrevHash` from Template Provider to mint for confirmation tracking.
 
 ### Tasks
-- [ ] Extend ehash-mint with keyset state machine
-- [ ] Pool <> Mint: Signal block found event
-- [ ] JDC <> Mint: Monitor LN node for incoming payments
-- [ ] Implement keyset rotation on payout event (new ACTIVE, old → CALCULATING)
-- [ ] Implement keyset rotation on network difficulty adjustment
-- [ ] Enforce operation restrictions per keyset state
-- [ ] Valuation calculation with configurable operator fee
-- [ ] Configurable PAYOUT window duration (default 2 weeks)
-- [ ] Automatic PAYOUT → EXPIRED transition
-- [ ] Strict expiry enforcement (no operations after EXPIRED)
-- [ ] Support multiple keysets in PAYOUT state simultaneously
-- [ ] E2E test: mine shares → payout → keyset rotates → calculate → melt ehash
-- [ ] E2E test: difficulty adjustment triggers keyset rotation
-- [ ] E2E test: expired keyset rejects melt operations
+- [x] Create `keyset/` module with state machine types
+- [x] Implement `KeysetLifecycleConfig` with defaults
+- [x] Implement `KeysetState` enum with all transitions
+- [x] Implement `KeysetStore` for persistence
+- [x] Implement `KeysetLifecycleManager` for coordination
+- [x] Add `BlockFoundEvent` type to listener
+- [x] Modify noise_listener to send block found events
+- [ ] Add `ChainTipUpdate` message to ehash-sv2
+- [ ] JDC forwards SetNewPrevHash as ChainTipUpdate
+- [ ] Implement chain tip tracking in mint
+- [ ] Implement orphan detection (Sv2 + Bitcoin RPC verification)
+- [ ] Implement orphan bucketing
+- [ ] Add Bitcoin RPC client for coinbase queries
+- [ ] Implement ratio calculation
+- [ ] Integrate LDK node for LN payments
+- [ ] Implement MELTING expiry background task
+- [ ] Enable NUT-05 melt for ehash unit
+- [ ] Add keyset lifecycle API endpoints
+- [ ] E2E test: block found → 100 blocks → melt tokens
+- [ ] E2E test: LN payment → immediate melt
+- [ ] E2E test: orphan → bucket → resolve
 
 ---
 

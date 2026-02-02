@@ -18,9 +18,11 @@ use framing_sv2::{framing::Sv2Frame, header::Header};
 use parsers_sv2::IsSv2Message;
 
 use crate::messages::{
-    BlockFoundReport, RegisterChannelPubkey, ShareReport, CHANNEL_BIT_BLOCK_FOUND_REPORT,
+    BlockFoundReport, ChainTipUpdate, RegisterChannelPubkey, ShareReport,
+    CHANNEL_BIT_BLOCK_FOUND_REPORT, CHANNEL_BIT_CHAIN_TIP_UPDATE,
     CHANNEL_BIT_REGISTER_CHANNEL_PUBKEY, CHANNEL_BIT_SHARE_REPORT, EHASH_EXTENSION_TYPE,
-    MSG_TYPE_BLOCK_FOUND_REPORT, MSG_TYPE_REGISTER_CHANNEL_PUBKEY, MSG_TYPE_SHARE_REPORT,
+    MSG_TYPE_BLOCK_FOUND_REPORT, MSG_TYPE_CHAIN_TIP_UPDATE, MSG_TYPE_REGISTER_CHANNEL_PUBKEY,
+    MSG_TYPE_SHARE_REPORT,
 };
 
 /// Error type for ehash message parsing.
@@ -64,6 +66,7 @@ pub enum EhashMessageTypes {
     ShareReport = MSG_TYPE_SHARE_REPORT,
     BlockFoundReport = MSG_TYPE_BLOCK_FOUND_REPORT,
     RegisterChannelPubkey = MSG_TYPE_REGISTER_CHANNEL_PUBKEY,
+    ChainTipUpdate = MSG_TYPE_CHAIN_TIP_UPDATE,
 }
 
 impl TryFrom<u8> for EhashMessageTypes {
@@ -74,6 +77,7 @@ impl TryFrom<u8> for EhashMessageTypes {
             MSG_TYPE_SHARE_REPORT => Ok(Self::ShareReport),
             MSG_TYPE_BLOCK_FOUND_REPORT => Ok(Self::BlockFoundReport),
             MSG_TYPE_REGISTER_CHANNEL_PUBKEY => Ok(Self::RegisterChannelPubkey),
+            MSG_TYPE_CHAIN_TIP_UPDATE => Ok(Self::ChainTipUpdate),
             _ => Err(EhashParserError::UnexpectedMessage(v)),
         }
     }
@@ -88,6 +92,7 @@ impl TryFrom<u8> for EhashMessageTypes {
 /// - `ShareReport` (0x00): Regular share submission
 /// - `BlockFoundReport` (0x01): Share that found a valid Bitcoin block
 /// - `RegisterChannelPubkey` (0x02): Register hpub for a channel (translator→JDC)
+/// - `ChainTipUpdate` (0x03): New chain tip notification for keyset lifecycle
 ///
 /// # Design
 /// - Fire-and-forget: JDC sends, mint processes, no acknowledgments
@@ -100,6 +105,8 @@ pub enum EhashMessage<'a> {
     BlockFoundReport(BlockFoundReport<'a>),
     /// Register a pubkey for a channel (translator to JDC).
     RegisterChannelPubkey(RegisterChannelPubkey<'a>),
+    /// Chain tip update from JDC to mint (new block on the chain).
+    ChainTipUpdate(ChainTipUpdate<'a>),
 }
 
 impl fmt::Display for EhashMessage<'_> {
@@ -108,6 +115,7 @@ impl fmt::Display for EhashMessage<'_> {
             Self::ShareReport(m) => write!(f, "{}", m),
             Self::BlockFoundReport(m) => write!(f, "{}", m),
             Self::RegisterChannelPubkey(m) => write!(f, "{}", m),
+            Self::ChainTipUpdate(m) => write!(f, "{}", m),
         }
     }
 }
@@ -119,12 +127,18 @@ impl EhashMessage<'_> {
             Self::ShareReport(m) => EhashMessage::ShareReport(m.into_static()),
             Self::BlockFoundReport(m) => EhashMessage::BlockFoundReport(m.into_static()),
             Self::RegisterChannelPubkey(m) => EhashMessage::RegisterChannelPubkey(m.into_static()),
+            Self::ChainTipUpdate(m) => EhashMessage::ChainTipUpdate(m.into_static()),
         }
     }
 
     /// Returns true if this message represents a block-finding share.
     pub fn is_block_found(&self) -> bool {
         matches!(self, Self::BlockFoundReport(_))
+    }
+
+    /// Returns true if this message is a chain tip update.
+    pub fn is_chain_tip_update(&self) -> bool {
+        matches!(self, Self::ChainTipUpdate(_))
     }
 
     /// Get the difficulty ratio from share report types.
@@ -134,15 +148,18 @@ impl EhashMessage<'_> {
             Self::ShareReport(m) => Some(m.difficulty_ratio()),
             Self::BlockFoundReport(m) => Some(m.difficulty_ratio()),
             Self::RegisterChannelPubkey(_) => None,
+            Self::ChainTipUpdate(_) => None,
         }
     }
 
-    /// Get the pubkey bytes from either message type.
+    /// Get the pubkey bytes from share/register messages.
+    /// Panics for ChainTipUpdate (use prev_hash_bytes instead).
     pub fn pubkey_bytes(&self) -> &[u8] {
         match self {
             Self::ShareReport(m) => m.pubkey_bytes(),
             Self::BlockFoundReport(m) => m.pubkey_bytes(),
             Self::RegisterChannelPubkey(m) => m.pubkey_bytes(),
+            Self::ChainTipUpdate(_) => panic!("ChainTipUpdate has no pubkey"),
         }
     }
 
@@ -153,6 +170,7 @@ impl EhashMessage<'_> {
             Self::ShareReport(m) => Some(m.share_hash_bytes()),
             Self::BlockFoundReport(m) => Some(m.share_hash_bytes()),
             Self::RegisterChannelPubkey(_) => None,
+            Self::ChainTipUpdate(_) => None,
         }
     }
 }
@@ -167,6 +185,7 @@ impl IsSv2Message for EhashMessage<'_> {
             Self::ShareReport(_) => MSG_TYPE_SHARE_REPORT,
             Self::BlockFoundReport(_) => MSG_TYPE_BLOCK_FOUND_REPORT,
             Self::RegisterChannelPubkey(_) => MSG_TYPE_REGISTER_CHANNEL_PUBKEY,
+            Self::ChainTipUpdate(_) => MSG_TYPE_CHAIN_TIP_UPDATE,
         }
     }
 
@@ -175,6 +194,7 @@ impl IsSv2Message for EhashMessage<'_> {
             Self::ShareReport(_) => CHANNEL_BIT_SHARE_REPORT,
             Self::BlockFoundReport(_) => CHANNEL_BIT_BLOCK_FOUND_REPORT,
             Self::RegisterChannelPubkey(_) => CHANNEL_BIT_REGISTER_CHANNEL_PUBKEY,
+            Self::ChainTipUpdate(_) => CHANNEL_BIT_CHAIN_TIP_UPDATE,
         }
     }
 
@@ -193,6 +213,7 @@ impl GetSize for EhashMessage<'_> {
             Self::ShareReport(m) => m.get_size(),
             Self::BlockFoundReport(m) => m.get_size(),
             Self::RegisterChannelPubkey(m) => m.get_size(),
+            Self::ChainTipUpdate(m) => m.get_size(),
         }
     }
 }
@@ -207,6 +228,7 @@ impl<'decoder> From<EhashMessage<'decoder>> for EncodableField<'decoder> {
             EhashMessage::ShareReport(a) => a.into(),
             EhashMessage::BlockFoundReport(a) => a.into(),
             EhashMessage::RegisterChannelPubkey(a) => a.into(),
+            EhashMessage::ChainTipUpdate(a) => a.into(),
         }
     }
 }
@@ -249,6 +271,10 @@ impl<'a> TryFrom<(u8, &'a mut [u8])> for EhashMessage<'a> {
             EhashMessageTypes::RegisterChannelPubkey => {
                 let message: RegisterChannelPubkey<'a> = from_bytes(v.1)?;
                 Ok(EhashMessage::RegisterChannelPubkey(message))
+            }
+            EhashMessageTypes::ChainTipUpdate => {
+                let message: ChainTipUpdate<'a> = from_bytes(v.1)?;
+                Ok(EhashMessage::ChainTipUpdate(message))
             }
         }
     }
@@ -315,6 +341,12 @@ impl<'a> From<RegisterChannelPubkey<'a>> for EhashMessage<'a> {
     }
 }
 
+impl<'a> From<ChainTipUpdate<'a>> for EhashMessage<'a> {
+    fn from(v: ChainTipUpdate<'a>) -> Self {
+        EhashMessage::ChainTipUpdate(v)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,8 +366,12 @@ mod tests {
             EhashMessageTypes::try_from(0x02).unwrap(),
             EhashMessageTypes::RegisterChannelPubkey
         );
-        // 0x03 and beyond are invalid
-        assert!(EhashMessageTypes::try_from(0x03).is_err());
+        assert_eq!(
+            EhashMessageTypes::try_from(0x03).unwrap(),
+            EhashMessageTypes::ChainTipUpdate
+        );
+        // 0x04 and beyond are invalid
+        assert!(EhashMessageTypes::try_from(0x04).is_err());
         assert!(EhashMessageTypes::try_from(0xff).is_err());
     }
 
@@ -425,5 +461,46 @@ mod tests {
 
         // RegisterChannelPubkey: channel_id(4) + pubkey(33) = 37
         assert_eq!(ehash_msg.get_size(), 37);
+    }
+
+    #[test]
+    fn test_chain_tip_update() {
+        let prev_hash: U256 = [0xab; 32].into();
+        let height = 850_000u64;
+        let msg = ChainTipUpdate::new(prev_hash, height);
+
+        assert_eq!(msg.height, height);
+        assert_eq!(msg.prev_hash_bytes().len(), 32);
+
+        let ehash_msg = EhashMessage::ChainTipUpdate(msg);
+        assert_eq!(ehash_msg.message_type(), MSG_TYPE_CHAIN_TIP_UPDATE);
+        assert!(!ehash_msg.channel_bit());
+        assert_eq!(ehash_msg.extension_type(), EHASH_EXTENSION_TYPE);
+        assert!(ehash_msg.is_chain_tip_update());
+        assert!(!ehash_msg.is_block_found());
+        // ChainTipUpdate doesn't have share_hash or difficulty_ratio
+        assert!(ehash_msg.share_hash_bytes().is_none());
+        assert!(ehash_msg.difficulty_ratio().is_none());
+    }
+
+    #[test]
+    fn test_chain_tip_update_size() {
+        let prev_hash: U256 = [0xcd; 32].into();
+        let msg = ChainTipUpdate::new(prev_hash, 123456);
+        let ehash_msg = EhashMessage::ChainTipUpdate(msg);
+
+        // ChainTipUpdate: prev_hash(32) + height(8) = 40
+        assert_eq!(ehash_msg.get_size(), 40);
+    }
+
+    #[test]
+    fn test_chain_tip_update_into_static() {
+        let prev_hash: U256 = [0xef; 32].into();
+        let msg = ChainTipUpdate::new(prev_hash, 999_999);
+        let ehash_msg = EhashMessage::ChainTipUpdate(msg);
+
+        let static_msg: EhashMessage<'static> = ehash_msg.into_static();
+        assert_eq!(static_msg.message_type(), MSG_TYPE_CHAIN_TIP_UPDATE);
+        assert!(static_msg.is_chain_tip_update());
     }
 }

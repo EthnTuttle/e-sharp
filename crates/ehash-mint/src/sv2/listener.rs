@@ -27,6 +27,34 @@ pub struct ShareReportEvent {
     pub report: ShareReportData,
 }
 
+/// Event sent when a block is found.
+/// This is separate from ShareReportEvent to trigger keyset rotation.
+#[derive(Debug, Clone)]
+pub struct BlockFoundEvent {
+    /// Connection ID that sent the report
+    pub connection_id: u64,
+    /// Hash of the share that found the block (used as block identifier for now)
+    /// Note: This isn't the actual block hash, but a unique identifier for this block find event.
+    /// The actual block hash will be determined via chain tip tracking.
+    pub share_hash: [u8; 32],
+    /// Difficulty ratio of the share
+    pub difficulty_ratio: f64,
+    /// Miner's pubkey (33 bytes compressed)
+    pub pubkey: Vec<u8>,
+}
+
+/// Event sent when a new chain tip is received.
+/// This is used for keyset lifecycle management (confirmations, orphan detection).
+#[derive(Debug, Clone)]
+pub struct ChainTipUpdateEvent {
+    /// Connection ID that sent the update
+    pub connection_id: u64,
+    /// Previous block hash (the new chain tip)
+    pub prev_hash: [u8; 32],
+    /// Block height of the new chain tip
+    pub height: u64,
+}
+
 /// Owned version of share report data for sending across channels.
 ///
 /// This is the simplified format containing only what the mint needs:
