@@ -3,6 +3,7 @@
 use super::config::KeysetLifecycleConfig;
 use super::state::{KeysetId, KeysetLifecycle, KeysetState, PayoutTrigger, StateTransitionError};
 use super::store::{KeysetStore, StoreError};
+use crate::bitcoin::{BitcoinRpcClient, BitcoinRpcError};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
@@ -15,6 +16,7 @@ use tracing::{debug, error, info, warn};
 /// - Creating new keysets
 /// - Rotating keysets on block found or LN payment
 /// - Tracking block confirmations
+/// - Detecting orphaned blocks
 /// - Managing orphan bucketing
 /// - Transitioning keysets to melting and expired states
 pub struct KeysetLifecycleManager {
@@ -24,6 +26,8 @@ pub struct KeysetLifecycleManager {
     store: Arc<KeysetStore>,
     /// Callback to rotate CDK keyset (injected dependency)
     rotate_callback: Arc<RwLock<Option<RotateCallback>>>,
+    /// Bitcoin RPC client for orphan detection (optional)
+    bitcoin_rpc: Option<BitcoinRpcClient>,
 }
 
 /// Callback type for rotating CDK keysets.
@@ -36,6 +40,21 @@ impl KeysetLifecycleManager {
             config,
             store,
             rotate_callback: Arc::new(RwLock::new(None)),
+            bitcoin_rpc: None,
+        }
+    }
+
+    /// Create a new lifecycle manager with Bitcoin RPC client.
+    pub fn with_bitcoin_rpc(
+        config: KeysetLifecycleConfig,
+        store: Arc<KeysetStore>,
+        bitcoin_rpc: BitcoinRpcClient,
+    ) -> Self {
+        Self {
+            config,
+            store,
+            rotate_callback: Arc::new(RwLock::new(None)),
+            bitcoin_rpc: Some(bitcoin_rpc),
         }
     }
 
@@ -209,6 +228,11 @@ impl KeysetLifecycleManager {
     }
 
     /// Record a new chain tip from Sv2.
+    ///
+    /// This is called on each `SetNewPrevHash` forwarded from JDC.
+    /// It triggers:
+    /// 1. Orphan detection - check if any blocks we're tracking were orphaned
+    /// 2. Confirmation checking - transition mature keysets to melting
     pub async fn record_chain_tip(
         &self,
         height: u64,
@@ -216,8 +240,67 @@ impl KeysetLifecycleManager {
     ) -> Result<(), ManagerError> {
         self.store.record_chain_tip(height, prev_hash).await?;
 
-        // Check for keysets that may need state transitions
+        // Check for orphaned blocks first
+        self.check_for_orphans().await?;
+
+        // Then check for keysets that may need state transitions
         self.check_confirmations(height).await?;
+
+        Ok(())
+    }
+
+    /// Check if any blocks associated with Calculating keysets have been orphaned.
+    ///
+    /// For each keyset in Calculating state with a BlockFound trigger, query
+    /// Bitcoin RPC to verify the block is still in the canonical chain.
+    async fn check_for_orphans(&self) -> Result<(), ManagerError> {
+        let Some(ref rpc) = self.bitcoin_rpc else {
+            // No RPC client configured, skip orphan detection
+            return Ok(());
+        };
+
+        let calculating = self.store.get_calculating().await;
+
+        for lifecycle in calculating {
+            if let KeysetState::Calculating {
+                trigger: PayoutTrigger::BlockFound { block_hash, found_at_height, .. },
+                ..
+            } = &lifecycle.state
+            {
+                // Query Bitcoin RPC for the canonical block hash at that height
+                match rpc.get_block_hash(*found_at_height) {
+                    Ok(canonical_hash) => {
+                        if canonical_hash != *block_hash {
+                            // Block was orphaned!
+                            warn!(
+                                keyset_id = %lifecycle.keyset_id,
+                                found_at_height = found_at_height,
+                                expected_hash = %hex::encode(block_hash),
+                                canonical_hash = %hex::encode(canonical_hash),
+                                "Block orphaned - transitioning keyset to Orphaned state"
+                            );
+                            self.mark_orphaned(&lifecycle.keyset_id, *block_hash).await?;
+                        }
+                    }
+                    Err(ref e) if e.to_string().contains("-8") || e.to_string().contains("out of range") => {
+                        // Block height doesn't exist yet - this is fine, chain hasn't reached this height
+                        debug!(
+                            keyset_id = %lifecycle.keyset_id,
+                            found_at_height = found_at_height,
+                            "Block height not yet available in chain"
+                        );
+                    }
+                    Err(e) => {
+                        // Log but don't fail - orphan detection is best-effort
+                        warn!(
+                            keyset_id = %lifecycle.keyset_id,
+                            error = %e,
+                            "Failed to check block status via RPC"
+                        );
+                    }
+                }
+            }
+        }
 
         Ok(())
     }
@@ -539,6 +622,9 @@ pub enum ManagerError {
 
     #[error("CDK keyset rotation failed: {0}")]
     RotateFailed(String),
+
+    #[error("Bitcoin RPC error: {0}")]
+    BitcoinRpc(#[from] BitcoinRpcError),
 }
 
 fn current_timestamp() -> u64 {

@@ -1,5 +1,6 @@
 //! Configuration for the ehash-mint daemon.
 
+use crate::bitcoin::BitcoinRpcConfig;
 use crate::keyset::KeysetLifecycleConfig;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
@@ -16,6 +17,10 @@ pub struct Settings {
 
     /// Database configuration
     pub database: DatabaseConfig,
+
+    /// Bitcoin RPC configuration (optional, enables orphan detection)
+    #[serde(default)]
+    pub bitcoin_rpc: Option<BitcoinRpcConfig>,
 
     /// Keyset lifecycle configuration
     #[serde(default)]

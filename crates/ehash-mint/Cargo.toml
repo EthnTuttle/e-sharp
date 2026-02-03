@@ -63,5 +63,8 @@ sha2 = "0.10"
 # Crypto (secp256k1 via stratum-apps, also bitcoin for schnorr)
 bitcoin = { version = "0.32", default-features = false, features = ["secp-recovery"] }
 
+# Bitcoin RPC
+bitcoincore-rpc = "0.19"
+
 [features]
 default = []

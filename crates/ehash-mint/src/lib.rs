@@ -63,6 +63,7 @@
 //! path = "./ehash-mint.db"
 //! ```
 
+pub mod bitcoin;
 pub mod cli;
 pub mod config;
 pub mod error;
@@ -131,10 +132,40 @@ impl EhashMintDaemon {
         let state_file = settings.database.path.parent()
             .map(|p| p.join("keyset-state.json"));
         let keyset_store = Arc::new(KeysetStore::new(state_file));
-        let keyset_manager = Arc::new(KeysetLifecycleManager::new(
-            settings.keyset.clone(),
-            keyset_store,
-        ));
+        
+        // Create Bitcoin RPC client if configured (enables orphan detection)
+        let keyset_manager = if let Some(ref rpc_config) = settings.bitcoin_rpc {
+            match bitcoin::BitcoinRpcClient::new(rpc_config) {
+                Ok(rpc_client) => {
+                    info!(
+                        host = %rpc_config.host,
+                        port = rpc_config.port,
+                        "Bitcoin RPC client initialized - orphan detection enabled"
+                    );
+                    Arc::new(KeysetLifecycleManager::with_bitcoin_rpc(
+                        settings.keyset.clone(),
+                        keyset_store,
+                        rpc_client,
+                    ))
+                }
+                Err(e) => {
+                    warn!(
+                        error = %e,
+                        "Failed to connect to Bitcoin RPC - orphan detection disabled"
+                    );
+                    Arc::new(KeysetLifecycleManager::new(
+                        settings.keyset.clone(),
+                        keyset_store,
+                    ))
+                }
+            }
+        } else {
+            info!("No Bitcoin RPC configured - orphan detection disabled");
+            Arc::new(KeysetLifecycleManager::new(
+                settings.keyset.clone(),
+                keyset_store,
+            ))
+        };
 
         Self {
             settings,
