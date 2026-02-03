@@ -67,6 +67,14 @@ pub enum Error {
     /// HTTP server error
     #[error("HTTP server error: {0}")]
     Http(String),
+
+    /// Invalid configuration
+    #[error("Invalid configuration: {0}")]
+    InvalidConfig(String),
+
+    /// LDK Lightning node error
+    #[error("LDK error: {0}")]
+    Ldk(String),
 }
 
 impl From<async_channel::RecvError> for Error {

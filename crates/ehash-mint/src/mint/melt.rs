@@ -337,16 +337,68 @@ impl MintPayment for EhashMeltPayment {
 
         // If we have an LN backend and bolt11 request, pay the invoice
         // Otherwise, this is an internal/test melt
-        if let (Some(bolt11), Some(_ln)) =
-            (bolt11_request, self.ln_backend.read().await.as_ref())
-        {
-            // TODO: Actually pay the LN invoice using the backend
-            // For now, we just record the redemption
-            warn!(
-                bolt11 = %bolt11,
-                sat_amount = sat_amount,
-                "LN payment not yet implemented - redemption recorded but no payment made"
-            );
+        if let Some(bolt11_str) = bolt11_request {
+            let ln_guard = self.ln_backend.read().await;
+            if let Some(ln) = ln_guard.as_ref() {
+                // Parse bolt11 invoice
+                let bolt11: cdk_common::Bolt11Invoice = bolt11_str
+                    .parse()
+                    .map_err(|e| PaymentError::Custom(format!("Invalid bolt11 invoice: {}", e)))?;
+
+                // Verify invoice amount matches expected sat_amount (or is amountless)
+                if let Some(invoice_amount_msat) = bolt11.amount_milli_satoshis() {
+                    let invoice_amount_sats = invoice_amount_msat / 1000;
+                    if invoice_amount_sats != sat_amount {
+                        return Err(PaymentError::Custom(format!(
+                            "Invoice amount {} sats doesn't match expected {} sats",
+                            invoice_amount_sats, sat_amount
+                        )));
+                    }
+                }
+
+                info!(
+                    bolt11 = %bolt11_str,
+                    sat_amount = sat_amount,
+                    "Paying LN invoice for ehash melt"
+                );
+
+                // Create bolt11 payment options
+                let bolt11_options = cdk_common::payment::Bolt11OutgoingPaymentOptions {
+                    bolt11,
+                    melt_options: None, // Use invoice amount
+                    max_fee_amount: Some((sat_amount / 100).into()), // 1% max fee (untyped Amount)
+                    timeout_secs: Some(60), // 60 second timeout for LN payment
+                };
+
+                let payment_options =
+                    OutgoingPaymentOptions::Bolt11(Box::new(bolt11_options));
+
+                // Make the LN payment
+                let ln_response = ln
+                    .make_payment(&CurrencyUnit::Sat, payment_options)
+                    .await
+                    .map_err(|e| PaymentError::Custom(format!("LN payment failed: {}", e)))?;
+
+                info!(
+                    status = ?ln_response.status,
+                    payment_proof = ?ln_response.payment_proof,
+                    "LN payment completed for ehash melt"
+                );
+
+                // Return the LN payment response with ehash spent amount
+                return Ok(MakePaymentResponse {
+                    payment_lookup_id: ln_response.payment_lookup_id,
+                    payment_proof: ln_response.payment_proof,
+                    status: ln_response.status,
+                    total_spent: Amount::new(ehash_amount, ehash_unit()),
+                });
+            } else {
+                warn!(
+                    bolt11 = %bolt11_str,
+                    sat_amount = sat_amount,
+                    "No LN backend configured - redemption recorded but no payment made"
+                );
+            }
         }
 
         Ok(MakePaymentResponse {

@@ -6,6 +6,81 @@ use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+/// LDK Lightning node configuration.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct LdkConfig {
+    /// Enable LDK node for Lightning payments.
+    #[serde(default)]
+    pub enabled: bool,
+
+    /// Storage directory for LDK node data.
+    #[serde(default = "default_ldk_storage_dir")]
+    pub storage_dir: PathBuf,
+
+    /// Host to listen on for Lightning peer connections.
+    #[serde(default = "default_ldk_listen_host")]
+    pub listen_host: String,
+
+    /// Port to listen on for Lightning peer connections.
+    #[serde(default = "default_ldk_listen_port")]
+    pub listen_port: u16,
+
+    /// Optional web server port for LDK management UI.
+    /// If None, no web server is started.
+    pub web_port: Option<u16>,
+
+    /// Network: "bitcoin", "testnet", "signet", "regtest".
+    #[serde(default = "default_ldk_network")]
+    pub network: String,
+
+    /// Fee reserve percentage for Lightning payments.
+    #[serde(default = "default_fee_percent")]
+    pub fee_percent: f32,
+
+    /// Minimum fee reserve in sats.
+    #[serde(default = "default_min_fee")]
+    pub min_fee: u64,
+}
+
+fn default_ldk_storage_dir() -> PathBuf {
+    PathBuf::from("./ldk-data")
+}
+
+fn default_ldk_listen_host() -> String {
+    "0.0.0.0".to_string()
+}
+
+fn default_ldk_listen_port() -> u16 {
+    9735
+}
+
+fn default_ldk_network() -> String {
+    "regtest".to_string()
+}
+
+fn default_fee_percent() -> f32 {
+    0.01 // 1% fee reserve
+}
+
+fn default_min_fee() -> u64 {
+    10 // 10 sats minimum
+}
+
+impl Default for LdkConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            storage_dir: default_ldk_storage_dir(),
+            listen_host: default_ldk_listen_host(),
+            listen_port: default_ldk_listen_port(),
+            web_port: None,
+            network: default_ldk_network(),
+            fee_percent: default_fee_percent(),
+            min_fee: default_min_fee(),
+        }
+    }
+}
+
 /// Main configuration structure for ehash-mint
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Settings {
@@ -21,6 +96,10 @@ pub struct Settings {
     /// Bitcoin RPC configuration (optional, enables orphan detection)
     #[serde(default)]
     pub bitcoin_rpc: Option<BitcoinRpcConfig>,
+
+    /// LDK Lightning node configuration (optional, enables melt payouts)
+    #[serde(default)]
+    pub ldk: Option<LdkConfig>,
 
     /// Keyset lifecycle configuration
     #[serde(default)]

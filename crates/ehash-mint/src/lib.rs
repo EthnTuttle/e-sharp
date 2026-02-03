@@ -69,6 +69,7 @@ pub mod config;
 pub mod error;
 pub mod http;
 pub mod keyset;
+pub mod ldk;
 pub mod mint;
 pub mod sv2;
 
@@ -231,6 +232,54 @@ impl EhashMintDaemon {
         });
         self.keyset_manager.set_rotate_callback(rotate_callback).await;
         info!("Keyset rotate callback configured");
+
+        // Initialize LDK Lightning node if configured
+        let ldk_node: Option<std::sync::Arc<cdk_ldk_node::CdkLdkNode>> = 
+            if let (Some(ldk_config), Some(rpc_config)) = 
+                (self.settings.ldk.as_ref().filter(|c| c.enabled), self.settings.bitcoin_rpc.as_ref()) 
+            {
+                info!(
+                    network = %ldk_config.network,
+                    listen_addr = %format!("{}:{}", ldk_config.listen_host, ldk_config.listen_port),
+                    "Initializing LDK Lightning node"
+                );
+                
+                match ldk::create_ldk_node(ldk_config, rpc_config) {
+                    Ok(node) => {
+                        match ldk::start_ldk_node(node).await {
+                            Ok(started_node) => {
+                                info!("LDK Lightning node started - melt payouts enabled");
+                                Some(started_node)
+                            }
+                            Err(e) => {
+                                warn!(error = %e, "Failed to start LDK node - melt payouts disabled");
+                                None
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        warn!(error = %e, "Failed to create LDK node - melt payouts disabled");
+                        None
+                    }
+                }
+            } else {
+                if self.settings.ldk.as_ref().map(|c| c.enabled).unwrap_or(false) {
+                    warn!("LDK enabled but Bitcoin RPC not configured - melt payouts disabled");
+                } else {
+                    info!("LDK not configured - melt payouts disabled");
+                }
+                None
+            };
+
+        // Create EhashMeltPayment processor and set LN backend if available
+        let melt_payment = std::sync::Arc::new(mint::melt::EhashMeltPayment::new(
+            std::sync::Arc::clone(&self.keyset_manager),
+        ));
+        
+        if let Some(ref ldk) = ldk_node {
+            melt_payment.set_ln_backend(std::sync::Arc::clone(ldk) as std::sync::Arc<dyn cdk_common::payment::MintPayment<Err = cdk_common::payment::Error> + Send + Sync>).await;
+            info!("LDK backend connected to EhashMeltPayment processor");
+        }
 
         // Create channels for events
         let (share_tx, share_rx) = async_channel::bounded(1000);

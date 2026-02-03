@@ -47,6 +47,7 @@ cdk-common = { git = "https://github.com/PioneerHash/cdk.git", branch = "main", 
 cdk-axum = { git = "https://github.com/PioneerHash/cdk.git", branch = "main", default-features = false }
 cdk-signatory = { git = "https://github.com/PioneerHash/cdk.git", branch = "main" }
 cdk-sqlite = { git = "https://github.com/PioneerHash/cdk.git", branch = "main", default-features = false, features = ["mint"] }
+cdk-ldk-node = { git = "https://github.com/PioneerHash/cdk.git", branch = "main" }
 
 # Additional dependencies for ehash-mint
 async-trait = "0.1"
@@ -75,6 +76,7 @@ cdk-common = { path = "forks/cdk/crates/cdk-common" }
 cdk-axum = { path = "forks/cdk/crates/cdk-axum" }
 cdk-signatory = { path = "forks/cdk/crates/cdk-signatory" }
 cdk-sqlite = { path = "forks/cdk/crates/cdk-sqlite" }
+cdk-ldk-node = { path = "forks/cdk/crates/cdk-ldk-node" }
 
 # Patch stratum-core's git dependencies to use our local forks
 # This ensures all crates use the same version of stratum components

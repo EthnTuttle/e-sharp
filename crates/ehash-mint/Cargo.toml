@@ -31,6 +31,7 @@ cdk-common = { workspace = true }
 cdk-axum = { workspace = true }
 cdk-signatory = { workspace = true }
 cdk-sqlite = { workspace = true }
+cdk-ldk-node = { workspace = true }
 
 # Async runtime
 tokio = { workspace = true }
@@ -65,6 +66,9 @@ bitcoin = { version = "0.32", default-features = false, features = ["secp-recove
 
 # Bitcoin RPC
 bitcoincore-rpc = "0.19"
+
+# Lightning (LDK)
+ldk-node = "0.7.0"
 
 [features]
 default = []
