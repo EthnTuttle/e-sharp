@@ -135,6 +135,16 @@ impl MintClient {
         }
     }
 
+    /// Get the base URL.
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    /// Get the underlying HTTP client.
+    pub fn client(&self) -> &Client {
+        &self.client
+    }
+
     /// Queries quotes by pubkey using NUT-28 authentication.
     ///
     /// The signature is computed over:

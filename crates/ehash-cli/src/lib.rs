@@ -5,13 +5,16 @@
 //! - `client`: HTTP client for mint API (NUT-28)
 //! - `config`: Configuration file management
 //! - `mint`: Token minting/redemption from paid quotes
+//! - `melt`: Token melting to convert ehash to sats
 
 pub mod client;
 pub mod config;
+pub mod melt;
 pub mod mint;
 pub mod wallet;
 
 pub use client::{MintClient, Quote, QuoteLookupRequest, QuoteLookupResponse, QuoteState};
+pub use melt::{KeysetLifecycleInfo, MeltInfo, MeltPreviewResponse};
 pub use mint::{MintRedeemer, StoredProof, TokenStore};
 pub use wallet::{
     load_wallet, load_wallet_from, save_wallet, save_wallet_to, wallet_exists, wallet_exists_at,

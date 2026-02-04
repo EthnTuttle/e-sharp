@@ -7,6 +7,9 @@ use clap::{Parser, Subcommand};
 
 use ehash_cli::client::{MintClient, QuoteState};
 use ehash_cli::config::{get_mint_url, load_config, save_config};
+use ehash_cli::melt::{
+    calculate_meltable_balance, format_time_remaining, list_meltable_keysets,
+};
 use ehash_cli::mint::{token_store_path, MintRedeemer, StoredProof, TokenStore};
 use ehash_cli::wallet::{load_wallet_from, save_wallet_to, wallet_exists_at, Wallet};
 use ehash_cli::{config, wallet};
@@ -59,6 +62,11 @@ enum Commands {
         all: bool,
         /// Specific quote ID to mint.
         quote_id: Option<String>,
+    },
+    /// Melt tokens to convert ehash to sats via Lightning.
+    Melt {
+        #[command(subcommand)]
+        command: MeltCommands,
     },
     /// Show token balance.
     Balance,
@@ -123,6 +131,35 @@ enum ConfigCommands {
     },
 }
 
+#[derive(Subcommand)]
+enum MeltCommands {
+    /// List keysets available for melting (in Melting state).
+    List {
+        /// Mint URL (overrides config).
+        #[arg(short, long)]
+        mint: Option<String>,
+    },
+    /// Preview melt: calculate how many sats you'd receive.
+    Preview {
+        /// Amount of ehash tokens to melt.
+        amount: u64,
+        /// Mint URL (overrides config).
+        #[arg(short, long)]
+        mint: Option<String>,
+        /// Specific keyset ID (defaults to first meltable keyset).
+        #[arg(short, long)]
+        keyset: Option<String>,
+    },
+    /// Execute melt: pay a Lightning invoice using ehash tokens.
+    Pay {
+        /// Lightning invoice (bolt11).
+        bolt11: String,
+        /// Mint URL (overrides config).
+        #[arg(short, long)]
+        mint: Option<String>,
+    },
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     // Initialize tracing only if RUST_LOG is set
@@ -141,6 +178,7 @@ async fn main() -> Result<()> {
             all,
             quote_id,
         } => handle_mint_command(mint, all, quote_id, &wallet_path).await,
+        Commands::Melt { command } => handle_melt_command(command, &wallet_path).await,
         Commands::Balance => handle_balance_command(&wallet_path).await,
         Commands::Config { command } => handle_config_command(command).await,
     }
@@ -493,4 +531,244 @@ async fn handle_balance_command(wallet_path: &PathBuf) -> Result<()> {
     println!("Token store: {:?}", token_path);
 
     Ok(())
+}
+
+async fn handle_melt_command(command: MeltCommands, wallet_path: &PathBuf) -> Result<()> {
+    match command {
+        MeltCommands::List { mint } => {
+            let mint_url = get_mint_url(mint.as_deref())?;
+            let client = MintClient::new(&mint_url);
+
+            println!("Querying keyset lifecycle from {}...", mint_url);
+            println!();
+
+            let keysets = client
+                .get_keysets_lifecycle()
+                .await
+                .context("Failed to get keyset lifecycle")?;
+
+            let meltable = list_meltable_keysets(&keysets);
+
+            if meltable.is_empty() {
+                println!("No keysets currently in Melting state.");
+                println!();
+                println!("Keysets enter Melting state after a block is found and");
+                println!("100 confirmations have passed (coinbase maturity).");
+                return Ok(());
+            }
+
+            println!(
+                "{:<20} {:>15} {:>15} {:>12} {:>12}",
+                "KEYSET ID", "RATIO", "REMAINING", "MIN SATS", "EXPIRES"
+            );
+            println!("{}", "-".repeat(80));
+
+            for keyset in &meltable {
+                if let Some(ref melt_info) = keyset.melt_info {
+                    println!(
+                        "{:<20} {:>15.8} {:>12} sat {:>12} {:>12}",
+                        &keyset.keyset_id[..20.min(keyset.keyset_id.len())],
+                        melt_info.ehash_to_sat_ratio,
+                        melt_info.remaining_sats,
+                        melt_info.min_melt_sats,
+                        format_time_remaining(melt_info.expires_at)
+                    );
+                }
+            }
+
+            println!();
+            println!("Total meltable keysets: {}", meltable.len());
+
+            Ok(())
+        }
+
+        MeltCommands::Preview { amount, mint, keyset } => {
+            let mint_url = get_mint_url(mint.as_deref())?;
+            let client = MintClient::new(&mint_url);
+
+            // Get keysets to find meltable one
+            let keysets = client
+                .get_keysets_lifecycle()
+                .await
+                .context("Failed to get keyset lifecycle")?;
+
+            let meltable = list_meltable_keysets(&keysets);
+            if meltable.is_empty() {
+                anyhow::bail!("No keysets currently in Melting state");
+            }
+
+            // Find the target keyset
+            let target_keyset = if let Some(ref kid) = keyset {
+                meltable
+                    .iter()
+                    .find(|k| k.keyset_id == *kid)
+                    .ok_or_else(|| anyhow::anyhow!("Keyset {} not in Melting state", kid))?
+            } else {
+                meltable[0]
+            };
+
+            // Get preview from mint
+            let preview = client
+                .melt_preview(&target_keyset.keyset_id, amount)
+                .await
+                .context("Failed to get melt preview")?;
+
+            println!("Melt Preview");
+            println!("{}", "-".repeat(50));
+            println!("Keyset:     {}", preview.keyset_id);
+            println!("Ehash in:   {} ehash", preview.ehash_amount);
+            println!("Sats out:   {} sat", preview.sat_amount);
+            println!("Ratio:      {} sat/ehash", preview.ehash_to_sat_ratio);
+            println!("Allowed:    {}", if preview.allowed { "yes" } else { "NO" });
+
+            if let Some(reason) = &preview.reason {
+                println!("Reason:     {}", reason);
+            }
+
+            Ok(())
+        }
+
+        MeltCommands::Pay { bolt11, mint } => {
+            if !wallet_exists_at(wallet_path) {
+                anyhow::bail!(
+                    "No wallet found at {:?}. Run 'ehash wallet init' to create one.",
+                    wallet_path
+                );
+            }
+
+            let _wallet = load_wallet_from(wallet_path)?;
+            let mint_url = get_mint_url(mint.as_deref())?;
+            let token_path = token_store_path(wallet_path);
+            let token_store = TokenStore::load(&token_path)?;
+
+            // Parse the bolt11 invoice to get the amount
+            let invoice_amount_sats = parse_bolt11_amount(&bolt11)?;
+
+            println!("Melt Request");
+            println!("{}", "-".repeat(50));
+            println!("Invoice:    {}...", &bolt11[..50.min(bolt11.len())]);
+            println!("Amount:     {} sats", invoice_amount_sats);
+            println!();
+
+            // Get meltable keysets
+            let client = MintClient::new(&mint_url);
+            let keysets = client
+                .get_keysets_lifecycle()
+                .await
+                .context("Failed to get keyset lifecycle")?;
+
+            let meltable = list_meltable_keysets(&keysets);
+            if meltable.is_empty() {
+                anyhow::bail!("No keysets currently in Melting state");
+            }
+
+            // Find keyset with enough balance
+            let mut target_keyset = None;
+            let mut ehash_needed = 0u64;
+
+            for keyset in &meltable {
+                if let Some(ref melt_info) = keyset.melt_info {
+                    let balance = calculate_meltable_balance(&token_store, &keyset.keyset_id);
+                    let sat_value = (balance as f64 * melt_info.ehash_to_sat_ratio) as u64;
+
+                    if sat_value >= invoice_amount_sats {
+                        // Calculate ehash needed for this invoice
+                        ehash_needed = (invoice_amount_sats as f64 / melt_info.ehash_to_sat_ratio).ceil() as u64;
+                        target_keyset = Some(keyset);
+                        break;
+                    }
+                }
+            }
+
+            let keyset = target_keyset.ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Insufficient meltable balance. Need {} sats worth of ehash from a Melting keyset.",
+                    invoice_amount_sats
+                )
+            })?;
+
+            println!("Using keyset: {}", keyset.keyset_id);
+            println!("Ehash needed: {} ehash", ehash_needed);
+            println!();
+
+            // TODO: Actually execute the melt via CDK melt endpoint
+            // This requires:
+            // 1. Select proofs from token_store for this keyset
+            // 2. Create melt quote with bolt11
+            // 3. Execute melt with proofs
+            // 4. Mark proofs as spent in token_store
+
+            println!("NOTE: Melt execution not yet implemented.");
+            println!("This is a preview of what would happen.");
+            println!();
+            println!("To complete this feature, the CLI needs to:");
+            println!("  1. Create a melt quote at POST /v1/melt/quote/ehash");
+            println!("  2. Execute melt at POST /v1/melt/ehash");
+            println!("  3. Mark spent proofs in local token store");
+
+            Ok(())
+        }
+    }
+}
+
+/// Parse bolt11 invoice to extract amount in sats
+fn parse_bolt11_amount(bolt11: &str) -> Result<u64> {
+    // Simple parsing - look for amount in invoice
+    // Format: lnbc<amount><multiplier>... or lntb<amount><multiplier>...
+    // Multipliers: m=milli, u=micro, n=nano, p=pico
+
+    let lower = bolt11.to_lowercase();
+    let prefix_end = if lower.starts_with("lnbc") {
+        4
+    } else if lower.starts_with("lntb") || lower.starts_with("lnts") || lower.starts_with("lnbcrt") {
+        if lower.starts_with("lnbcrt") { 6 } else { 4 }
+    } else {
+        anyhow::bail!("Invalid bolt11 invoice prefix");
+    };
+
+    // Find where the amount ends (at first non-digit after prefix)
+    let rest = &lower[prefix_end..];
+    let mut amount_str = String::new();
+    let mut multiplier = 1u64;
+
+    for (i, c) in rest.chars().enumerate() {
+        if c.is_ascii_digit() {
+            amount_str.push(c);
+        } else {
+            // Check for multiplier
+            multiplier = match c {
+                'm' => 100_000,      // milli-BTC = 100,000 sats
+                'u' => 100,          // micro-BTC = 100 sats
+                'n' => 1,            // nano-BTC / 10 = 0.1 sat (round up)
+                'p' => 1,            // pico-BTC / 10000 (minimum 1 sat)
+                _ if i == 0 => {
+                    // Amountless invoice
+                    anyhow::bail!("Amountless invoices not supported. Please provide an invoice with an amount.");
+                }
+                _ => break,
+            };
+            break;
+        }
+    }
+
+    if amount_str.is_empty() {
+        anyhow::bail!("Could not parse amount from invoice");
+    }
+
+    let base_amount: u64 = amount_str
+        .parse()
+        .context("Invalid amount in invoice")?;
+
+    // For nano and pico, we need special handling
+    let sats = if multiplier == 1 && rest.contains('n') {
+        // nano-BTC: divide by 10, round up
+        (base_amount + 9) / 10
+    } else if multiplier == 1 && rest.contains('p') {
+        // pico-BTC: divide by 10000, round up
+        (base_amount + 9999) / 10000
+    } else {
+        base_amount * multiplier
+    };
+
+    Ok(sats.max(1))
 }
