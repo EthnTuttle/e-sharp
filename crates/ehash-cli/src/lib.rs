@@ -14,7 +14,10 @@ pub mod mint;
 pub mod wallet;
 
 pub use client::{MintClient, Quote, QuoteLookupRequest, QuoteLookupResponse, QuoteState};
-pub use melt::{KeysetLifecycleInfo, MeltInfo, MeltPreviewResponse};
+pub use melt::{
+    select_proofs_for_amount, stored_proof_to_melt, KeysetLifecycleInfo, MeltExecuteResponse,
+    MeltInfo, MeltPreviewResponse, MeltQuoteResponse, ProofForMelt,
+};
 pub use mint::{MintRedeemer, StoredProof, TokenStore};
 pub use wallet::{
     load_wallet, load_wallet_from, save_wallet, save_wallet_to, wallet_exists, wallet_exists_at,

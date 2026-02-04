@@ -639,7 +639,7 @@ async fn handle_melt_command(command: MeltCommands, wallet_path: &PathBuf) -> Re
             let _wallet = load_wallet_from(wallet_path)?;
             let mint_url = get_mint_url(mint.as_deref())?;
             let token_path = token_store_path(wallet_path);
-            let token_store = TokenStore::load(&token_path)?;
+            let mut token_store = TokenStore::load(&token_path)?;
 
             // Parse the bolt11 invoice to get the amount
             let invoice_amount_sats = parse_bolt11_amount(&bolt11)?;
@@ -691,20 +691,67 @@ async fn handle_melt_command(command: MeltCommands, wallet_path: &PathBuf) -> Re
             println!("Ehash needed: {} ehash", ehash_needed);
             println!();
 
-            // TODO: Actually execute the melt via CDK melt endpoint
-            // This requires:
-            // 1. Select proofs from token_store for this keyset
-            // 2. Create melt quote with bolt11
-            // 3. Execute melt with proofs
-            // 4. Mark proofs as spent in token_store
+            // Step 1: Select proofs for exact amount
+            let (proof_indices, overage) =
+                ehash_cli::select_proofs_for_amount(&token_store, &keyset.keyset_id, ehash_needed)?;
 
-            println!("NOTE: Melt execution not yet implemented.");
-            println!("This is a preview of what would happen.");
+            if overage > 0 {
+                anyhow::bail!(
+                    "Cannot select exact amount. Would overpay by {} ehash. \
+                     Change handling not implemented - please use smaller denominations.",
+                    overage
+                );
+            }
+
+            let proofs_for_melt: Vec<_> = proof_indices
+                .iter()
+                .map(|&i| ehash_cli::stored_proof_to_melt(&token_store.proofs[i]))
+                .collect();
+
+            println!("Selected {} proofs for melt", proofs_for_melt.len());
+
+            // Step 2: Create melt quote
+            println!("Creating melt quote...");
+            let quote = client
+                .create_melt_quote(&keyset.keyset_id, ehash_needed, &bolt11)
+                .await
+                .context("Failed to create melt quote")?;
+
+            println!("Quote ID:    {}", quote.quote);
+            println!("Amount:      {} ehash", quote.amount);
+            println!("Fee reserve: {} ehash", quote.fee_reserve);
+            println!("State:       {}", quote.state);
             println!();
-            println!("To complete this feature, the CLI needs to:");
-            println!("  1. Create a melt quote at POST /v1/melt/quote/ehash");
-            println!("  2. Execute melt at POST /v1/melt/ehash");
-            println!("  3. Mark spent proofs in local token store");
+
+            // Step 3: Execute melt
+            println!("Executing melt...");
+            let result = client
+                .execute_melt(&quote.quote, proofs_for_melt)
+                .await
+                .context("Failed to execute melt")?;
+
+            println!();
+            println!("Melt Result");
+            println!("{}", "-".repeat(50));
+            println!("State:    {}", result.state);
+            println!("Amount:   {} ehash melted", result.amount);
+            if let Some(preimage) = &result.payment_preimage {
+                println!("Preimage: {}", preimage);
+            }
+
+            // Step 4: Remove spent proofs from token store
+            // Remove in reverse order to maintain indices
+            let mut indices_to_remove = proof_indices.clone();
+            indices_to_remove.sort_by(|a, b| b.cmp(a)); // Sort descending
+            for idx in indices_to_remove {
+                token_store.proofs.remove(idx);
+            }
+
+            token_store.save(&token_path)?;
+
+            println!();
+            println!("Token balance: {} ehash", token_store.balance());
+            println!("Tokens saved to: {:?}", token_path);
 
             Ok(())
         }

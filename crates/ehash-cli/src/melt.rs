@@ -69,6 +69,75 @@ pub struct MeltPreviewResponse {
     pub reason: Option<String>,
 }
 
+/// Request to create a melt quote (CDK NUT-05 custom format)
+#[derive(Debug, Clone, Serialize)]
+pub struct MeltQuoteRequest {
+    /// Payment method ("ehash")
+    pub method: String,
+    /// For ehash: keyset_id
+    pub request: String,
+    /// Unit ("ehash")
+    pub unit: String,
+    /// Extra data: ehash_amount and bolt11
+    #[serde(flatten)]
+    pub extra: serde_json::Value,
+}
+
+/// Response from melt quote creation
+#[derive(Debug, Clone, Deserialize)]
+pub struct MeltQuoteResponse {
+    /// Quote ID
+    pub quote: String,
+    /// Amount to be melted (ehash)
+    pub amount: u64,
+    /// Fee reserve (for Lightning fees)
+    pub fee_reserve: u64,
+    /// Quote state
+    pub state: String,
+    /// Expiry timestamp
+    pub expiry: u64,
+    /// Payment preimage (if paid)
+    #[serde(default)]
+    pub payment_preimage: Option<String>,
+}
+
+/// Request to execute a melt
+#[derive(Debug, Clone, Serialize)]
+pub struct MeltExecuteRequest {
+    /// Quote ID
+    pub quote: String,
+    /// Proofs to spend
+    pub inputs: Vec<ProofForMelt>,
+}
+
+/// Proof format for melt request
+#[derive(Debug, Clone, Serialize)]
+pub struct ProofForMelt {
+    /// Amount
+    pub amount: u64,
+    /// Keyset ID
+    pub id: String,
+    /// Secret
+    pub secret: String,
+    /// C value (signature)
+    #[serde(rename = "C")]
+    pub c: String,
+}
+
+/// Response from melt execution
+#[derive(Debug, Clone, Deserialize)]
+pub struct MeltExecuteResponse {
+    /// Quote ID
+    pub quote: String,
+    /// Amount melted
+    pub amount: u64,
+    /// Final state
+    pub state: String,
+    /// Payment preimage (proof of payment)
+    #[serde(default)]
+    pub payment_preimage: Option<String>,
+}
+
 impl MintClient {
     /// Get all keyset lifecycles from the mint
     pub async fn get_keysets_lifecycle(&self) -> Result<Vec<KeysetLifecycleInfo>> {
@@ -127,6 +196,84 @@ impl MintClient {
 
         Ok(preview)
     }
+
+    /// Create a melt quote for ehash tokens
+    pub async fn create_melt_quote(
+        &self,
+        keyset_id: &str,
+        ehash_amount: u64,
+        bolt11: &str,
+    ) -> Result<MeltQuoteResponse> {
+        let url = format!("{}/v1/melt/quote/ehash", self.base_url());
+
+        let extra = serde_json::json!({
+            "ehash_amount": ehash_amount,
+            "bolt11": bolt11
+        });
+
+        let request = MeltQuoteRequest {
+            method: "ehash".to_string(),
+            request: keyset_id.to_string(),
+            unit: "ehash".to_string(),
+            extra,
+        };
+
+        let response = self
+            .client()
+            .post(&url)
+            .json(&request)
+            .send()
+            .await
+            .context("Failed to connect to mint")?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            anyhow::bail!("Mint returned error {}: {}", status, body);
+        }
+
+        let quote: MeltQuoteResponse = response
+            .json()
+            .await
+            .context("Failed to parse melt quote response")?;
+
+        Ok(quote)
+    }
+
+    /// Execute a melt with proofs
+    pub async fn execute_melt(
+        &self,
+        quote_id: &str,
+        proofs: Vec<ProofForMelt>,
+    ) -> Result<MeltExecuteResponse> {
+        let url = format!("{}/v1/melt/ehash", self.base_url());
+
+        let request = MeltExecuteRequest {
+            quote: quote_id.to_string(),
+            inputs: proofs,
+        };
+
+        let response = self
+            .client()
+            .post(&url)
+            .json(&request)
+            .send()
+            .await
+            .context("Failed to connect to mint")?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            anyhow::bail!("Mint returned error {}: {}", status, body);
+        }
+
+        let result: MeltExecuteResponse = response
+            .json()
+            .await
+            .context("Failed to parse melt response")?;
+
+        Ok(result)
+    }
 }
 
 /// List meltable keysets (those in Melting state)
@@ -157,6 +304,57 @@ pub fn calculate_meltable_balance(token_store: &TokenStore, keyset_id: &str) -> 
         .filter(|p| p.keyset_id == keyset_id)
         .map(|p| p.amount)
         .sum()
+}
+
+/// Select proofs for exact amount (greedy algorithm, largest first)
+/// Returns indices of selected proofs and any overage
+pub fn select_proofs_for_amount(
+    token_store: &TokenStore,
+    keyset_id: &str,
+    target_amount: u64,
+) -> Result<(Vec<usize>, u64)> {
+    // Get proofs for this keyset with their indices, sorted by amount descending
+    let mut indexed_proofs: Vec<(usize, u64)> = token_store
+        .proofs
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.keyset_id == keyset_id)
+        .map(|(i, p)| (i, p.amount))
+        .collect();
+
+    indexed_proofs.sort_by(|a, b| b.1.cmp(&a.1)); // Sort descending by amount
+
+    let mut selected_indices = Vec::new();
+    let mut total_selected = 0u64;
+
+    for (idx, amount) in indexed_proofs {
+        if total_selected >= target_amount {
+            break;
+        }
+        selected_indices.push(idx);
+        total_selected += amount;
+    }
+
+    if total_selected < target_amount {
+        anyhow::bail!(
+            "Insufficient balance: have {} ehash, need {} ehash",
+            total_selected,
+            target_amount
+        );
+    }
+
+    let overage = total_selected - target_amount;
+    Ok((selected_indices, overage))
+}
+
+/// Convert StoredProof to ProofForMelt format
+pub fn stored_proof_to_melt(proof: &crate::mint::StoredProof) -> ProofForMelt {
+    ProofForMelt {
+        amount: proof.amount,
+        id: proof.keyset_id.clone(),
+        secret: proof.secret.clone(),
+        c: proof.c.clone(),
+    }
 }
 
 /// Format timestamp as human-readable string
