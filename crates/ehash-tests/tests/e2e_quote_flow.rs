@@ -65,11 +65,11 @@ async fn test_mine_shares_and_query_quotes() -> anyhow::Result<()> {
 
         // Start the environment
         info!("Starting ehash-dev environment...");
-        let mut env = DevEnvironment::new(config.clone());
+        let mut env = DevEnvironment::new(config);
         env.start().await?;
 
-        // Get the allocated ports
-        let mint_http_port = config.ehash_mint.http_port;
+        // Get the allocated ports from the environment's config (after start)
+        let mint_http_port = env.config().ehash_mint.http_port;
         let mint_url = format!("http://127.0.0.1:{}", mint_http_port);
         info!("Mint HTTP URL: {}", mint_url);
 
@@ -79,7 +79,7 @@ async fn test_mine_shares_and_query_quotes() -> anyhow::Result<()> {
 
         // Start mujina miner
         info!("Starting mujina miner...");
-        let mut miner = start_mujina(&config, &hpub, "test-worker").await?;
+        let mut miner = start_mujina(env.config(), &hpub, "test-worker").await?;
 
         // Wait for at least 2 quotes to be created
         info!("Waiting for quotes to be created...");
