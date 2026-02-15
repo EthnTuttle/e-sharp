@@ -53,6 +53,10 @@ share_batch_size = 10
 supported_extensions = []
 required_extensions = []
 
+# Developer mode - skips share PoW validation (for testing with simulated miners)
+developer_mode = true
+developer_mode_warning_interval_mins = 5
+
 # Connect directly to bitcoin-node via IPC (no sv2-tp needed)
 [template_provider_type.BitcoinCoreIpc]
 network = "regtest"

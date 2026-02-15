@@ -28,8 +28,9 @@ build-all:
     cargo build --workspace --release
     
     echo ""
-    echo "Building sv2-apps (pool)..."
-    cargo build --release --manifest-path forks/sv2-apps/pool-apps/Cargo.toml
+    echo "Building sv2-apps (pool with developer_mode)..."
+    # Build pool with developer_mode feature for testing with simulated miners
+    cargo build --release --manifest-path forks/sv2-apps/pool-apps/Cargo.toml -p pool_sv2 --features developer_mode
     cp -f forks/sv2-apps/pool-apps/target/release/pool_sv2 target/release/
     
     echo ""
@@ -38,8 +39,10 @@ build-all:
     cp -f forks/sv2-apps/pool-apps/jd-server/target/release/jd_server target/release/
     
     echo ""
-    echo "Building sv2-apps (miner-apps: ehash-jdc, ehash-translator)..."
-    cargo build --release --manifest-path forks/sv2-apps/miner-apps/Cargo.toml
+    echo "Building sv2-apps (miner-apps: ehash-jdc, ehash-translator with developer_mode)..."
+    # Build ehash-translator and ehash-jdc with developer_mode feature for testing with simulated miners
+    cargo build --release --manifest-path forks/sv2-apps/miner-apps/Cargo.toml -p translator_sv2 --features developer_mode
+    cargo build --release --manifest-path forks/sv2-apps/miner-apps/Cargo.toml -p jd_client_sv2 --features developer_mode
     cp -f forks/sv2-apps/miner-apps/target/release/ehash-jdc target/release/
     cp -f forks/sv2-apps/miner-apps/target/release/ehash-translator target/release/
     
@@ -58,16 +61,19 @@ dev-build:
     echo "Building ehash workspace (ehash-dev, ehash-mint, ehash-cli)..."
     cargo build --release -p ehash-dev -p ehash-mint -p ehash-cli
     
-    echo "Building sv2-apps (pool)..."
-    cargo build --release --manifest-path forks/sv2-apps/pool-apps/Cargo.toml
+    echo "Building sv2-apps (pool with developer_mode)..."
+    # Build pool with developer_mode feature for testing with simulated miners
+    cargo build --release --manifest-path forks/sv2-apps/pool-apps/Cargo.toml -p pool_sv2 --features developer_mode
     cp -f forks/sv2-apps/pool-apps/target/release/pool_sv2 target/release/
     
     echo "Building sv2-apps (jd-server)..."
     cargo build --release --manifest-path forks/sv2-apps/pool-apps/jd-server/Cargo.toml
     cp -f forks/sv2-apps/pool-apps/jd-server/target/release/jd_server target/release/
     
-    echo "Building sv2-apps (miner-apps: ehash-jdc, ehash-translator)..."
-    cargo build --release --manifest-path forks/sv2-apps/miner-apps/Cargo.toml
+    echo "Building sv2-apps (miner-apps: ehash-jdc, ehash-translator with developer_mode)..."
+    # Build ehash-translator and ehash-jdc with developer_mode feature for testing with simulated miners
+    cargo build --release --manifest-path forks/sv2-apps/miner-apps/Cargo.toml -p translator_sv2 --features developer_mode
+    cargo build --release --manifest-path forks/sv2-apps/miner-apps/Cargo.toml -p jd_client_sv2 --features developer_mode
     cp -f forks/sv2-apps/miner-apps/target/release/ehash-jdc target/release/
     cp -f forks/sv2-apps/miner-apps/target/release/ehash-translator target/release/
     

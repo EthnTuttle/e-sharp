@@ -17,9 +17,12 @@ High-level project goals and status for the ehash mining protocol implementation
 - [x] **Phase 4.2**: Block found trigger (BlockFoundEvent, listener integration)
 
 ### In Progress
-- [ ] **Phase 4.3**: Chain tip tracking (ChainTipUpdate Sv2 message)
-- [ ] **Phase 3 Testing**: E2E integration tests with ehash-dev
+- [ ] **Phase 4.6**: LDK Lightning integration for melt payouts
+- [ ] **Phase 3 Testing**: E2E integration tests with ehash-dev (blocked - see Known Issues)
 - [ ] **Phase 6 Testing**: E2E test: mine shares -> query quotes -> redeem -> verify balance
+
+### Known Issues
+- **E2E Test Blocker**: Mujina miner in `--force-rate` mode submits shares with hardcoded job_id (42) instead of real job IDs from mining.notify. The translator rejects all shares with `JobNotFound`. Need to either fix mujina, remove `--force-rate`, or use a different test approach.
 
 ---
 
@@ -202,9 +205,23 @@ Both sides emit structured JSON logs for integration testing:
 - [x] Add buffering with aggressive retry and file fallback
 - [x] Add structured JSON logging for integration testing
 - [x] ehash-mint Noise listener with frame decoding
-- [ ] E2E test: share submitted → quote created → verifiable by pubkey
+- [ ] E2E test: share submitted → quote created → verifiable by pubkey (**BLOCKED** - see below)
 - [ ] Add ehash-dev scenario for multi-miner testing
 - [ ] Test block bonus multiplier on block-finding shares
+
+### E2E Test Blocker
+
+The E2E test (`crates/ehash-tests/tests/e2e_quote_flow.rs`) is currently blocked by a mujina miner issue:
+
+**Problem**: When mujina runs with `--force-rate` (to generate shares quickly for testing), it submits shares with a hardcoded job_id (42) instead of using the actual job IDs from mining.notify messages. The translator rejects all shares with `JobNotFound` because its job store only contains real jobs (IDs like 12794, 12837, etc.).
+
+**Root cause**: The `--force-rate` mode in mujina is designed for load testing and modifies share difficulty, but the shares still need valid job IDs. It appears mujina in this mode either doesn't track jobs properly or uses a default.
+
+**Potential solutions**:
+1. Remove `--force-rate` and configure very low difficulty (slower tests)
+2. Fix mujina to use real job IDs even in forced mode
+3. Use a different test approach (mock shares directly to mint)
+4. Rebase forks to get any upstream fixes for this issue
 
 ### Test Scenarios
 - [ ] SV1 miner connects with `hpub1...worker1` username
@@ -289,14 +306,14 @@ Configuration:
 |-------|--------|-------------|
 | 4.1 | ✅ Complete | Core state machine (types, transitions, storage) |
 | 4.2 | ✅ Complete | Block found trigger (BlockFoundEvent, listener integration) |
-| 4.3 | 🔄 In Progress | Chain tip tracking (ChainTipUpdate Sv2 message) |
-| 4.4 | Pending | Orphan detection and bucketing |
-| 4.5 | Pending | Ratio calculation (Bitcoin RPC) |
-| 4.6 | Pending | LN integration (LDK node, inbound payment trigger) |
+| 4.3 | ✅ Complete | Chain tip tracking (ChainTipUpdate Sv2 message) |
+| 4.4 | ✅ Complete | Orphan detection (Bitcoin RPC canonical hash verification) |
+| 4.5 | ✅ Complete | Bitcoin RPC client module (`crates/ehash-mint/src/bitcoin/`) |
+| 4.6 | 🔄 In Progress | LN integration (LDK node added, payment routing pending) |
 | 4.7 | Pending | Expiry (time-limited MELTING, forfeiture) |
-| 4.8 | Pending | Melt flow (NUT-05, CLI commands) |
+| 4.8 | ✅ Complete | Melt flow (ehash-cli `melt` commands: list, preview, pay) |
 | 4.9 | Pending | API (keyset lifecycle endpoints) |
-| 4.10 | Pending | E2E testing |
+| 4.10 | Pending | E2E testing (blocked by mujina job_id issue) |
 
 ### New ehash-mint Module: `keyset/`
 
@@ -331,14 +348,16 @@ JDC forwards `SetNewPrevHash` from Template Provider to mint for confirmation tr
 - [x] Implement `KeysetLifecycleManager` for coordination
 - [x] Add `BlockFoundEvent` type to listener
 - [x] Modify noise_listener to send block found events
-- [ ] Add `ChainTipUpdate` message to ehash-sv2
-- [ ] JDC forwards SetNewPrevHash as ChainTipUpdate
-- [ ] Implement chain tip tracking in mint
-- [ ] Implement orphan detection (Sv2 + Bitcoin RPC verification)
-- [ ] Implement orphan bucketing
-- [ ] Add Bitcoin RPC client for coinbase queries
-- [ ] Implement ratio calculation
-- [ ] Integrate LDK node for LN payments
+- [x] Add `ChainTipUpdate` message to ehash-sv2
+- [x] JDC forwards SetNewPrevHash as ChainTipUpdate
+- [x] Implement chain tip tracking in mint
+- [x] Add Bitcoin RPC client (`crates/ehash-mint/src/bitcoin/`)
+- [x] Implement orphan detection (Bitcoin RPC canonical hash verification)
+- [x] Integrate LDK node (`crates/ehash-mint/src/ldk/`, `cdk-ldk-node` dependency)
+- [x] Add `melt` command to ehash-cli (list, preview, pay subcommands)
+- [ ] Implement orphan bucketing (combine orphaned keysets)
+- [ ] Implement ratio calculation (coinbase value / total ehash)
+- [ ] Wire LDK payment routing for melt payouts
 - [ ] Implement MELTING expiry background task
 - [ ] Enable NUT-05 melt for ehash unit
 - [ ] Add keyset lifecycle API endpoints

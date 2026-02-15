@@ -40,16 +40,51 @@ pub trait Service: Send + Sync {
 }
 
 /// Helper to find a binary in PATH or a specific location.
+///
+/// Search order:
+/// 1. If config_path contains a path separator, use it directly
+/// 2. Check forks/sv2-apps/miner-apps/target/release/{name} (fork release build)
+/// 3. Check target/release/{name} (workspace release build)
+/// 4. Check forks/sv2-apps/miner-apps/target/debug/{name} (fork debug build)
+/// 5. Check target/debug/{name} (workspace debug build)
+/// 6. Search PATH via which::which
+/// 7. Fall back to config_path
 pub fn find_binary(name: &str, config_path: &str) -> String {
     if config_path.contains('/') || config_path.contains('\\') {
         // Absolute or relative path specified in config
-        config_path.to_string()
-    } else {
-        // Try to find in PATH, fall back to config value
-        which::which(name)
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|_| config_path.to_string())
+        return config_path.to_string();
     }
+
+    // Check for local builds in target directory
+    // This prioritizes locally-built binaries over system PATH
+    let workspace_root = std::env::current_dir().unwrap_or_default();
+
+    // Search paths in priority order (release builds preferred)
+    let search_paths = [
+        // Fork builds (for translator, jdc which are in sv2-apps)
+        workspace_root.join("forks/sv2-apps/miner-apps/target/release").join(name),
+        // Workspace builds
+        workspace_root.join("target/release").join(name),
+        // Fork debug builds
+        workspace_root.join("forks/sv2-apps/miner-apps/target/debug").join(name),
+        // Workspace debug builds
+        workspace_root.join("target/debug").join(name),
+    ];
+
+    tracing::debug!("find_binary: looking for '{}', cwd={}", name, workspace_root.display());
+    for path in &search_paths {
+        let exists = path.exists();
+        tracing::debug!("  checking: {} (exists={})", path.display(), exists);
+        if exists {
+            tracing::info!("Using local binary for '{}': {}", name, path.display());
+            return path.to_string_lossy().to_string();
+        }
+    }
+
+    // Try to find in PATH, fall back to config value
+    which::which(name)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| config_path.to_string())
 }
 
 /// Helper to create a config file in a temporary location.

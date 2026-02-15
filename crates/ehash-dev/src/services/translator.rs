@@ -64,9 +64,12 @@ required_extensions = []
 min_individual_miner_hashrate = 1_000_000_000.0
 shares_per_minute = 60.0
 enable_vardiff = false
-
-# Job keepalive interval
 job_keepalive_interval_secs = 60
+
+# Developer mode: skip share PoW validation for simulated miners
+# Only works when translator is built with --features developer_mode
+developer_mode = true
+developer_mode_warning_interval_mins = 5
 
 # Upstream JDC connection
 [[upstreams]]

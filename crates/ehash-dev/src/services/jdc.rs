@@ -105,6 +105,10 @@ supported_extensions = [
 ]
 required_extensions = []
 
+# Developer mode - skips share PoW validation (for testing with simulated miners)
+developer_mode = true
+developer_mode_warning_interval_mins = 5
+
 # Upstreams (Pool and JDS)
 [[upstreams]]
 authority_pubkey = "{pub_key}"

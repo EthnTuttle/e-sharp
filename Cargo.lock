@@ -399,7 +399,7 @@ checksum = "32637268377fc7b10a8c6d51de3e7fba1ce5dd371a96e342b34e6078db558e7f"
 
 [[package]]
 name = "binary_sv2"
-version = "5.0.0"
+version = "5.0.1"
 dependencies = [
  "buffer_sv2",
  "derive_codec_sv2",
@@ -620,13 +620,13 @@ dependencies = [
 
 [[package]]
 name = "buffer_sv2"
-version = "2.0.0"
+version = "3.0.1"
 dependencies = [
  "aes-gcm",
  "criterion",
- "generic-array",
  "iai",
  "rand 0.8.5",
+ "rayon-core",
 ]
 
 [[package]]
@@ -924,11 +924,10 @@ dependencies = [
 
 [[package]]
 name = "channels_sv2"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "binary_sv2",
  "bitcoin",
- "common_messages_sv2",
  "mining_sv2",
  "primitive-types",
  "template_distribution_sv2",
@@ -1046,7 +1045,7 @@ checksum = "a1d728cc89cf3aee9ff92b05e62b19ee65a02b5702cff7d5a377e32c6ae29d8d"
 
 [[package]]
 name = "codec_sv2"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "binary_sv2",
  "buffer_sv2",
@@ -1065,11 +1064,10 @@ checksum = "b05b61dc5112cbb17e4b6cd61790d9845d13888356391624cbe7e41efeac1e75"
 
 [[package]]
 name = "common_messages_sv2"
-version = "6.0.2"
+version = "7.0.0"
 dependencies = [
  "binary_sv2",
  "quickcheck",
- "quickcheck_macros",
 ]
 
 [[package]]
@@ -1862,7 +1860,7 @@ dependencies = [
 
 [[package]]
 name = "framing_sv2"
-version = "6.0.0"
+version = "6.0.1"
 dependencies = [
  "binary_sv2",
  "buffer_sv2",
@@ -2092,7 +2090,7 @@ dependencies = [
 
 [[package]]
 name = "handlers_sv2"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "binary_sv2",
  "common_messages_sv2",
@@ -3025,7 +3023,7 @@ checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 
 [[package]]
 name = "mining_sv2"
-version = "6.0.0"
+version = "7.0.0"
 dependencies = [
  "binary_sv2",
  "quickcheck",
@@ -3148,15 +3146,15 @@ dependencies = [
 
 [[package]]
 name = "noise_sv2"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "aes-gcm",
  "chacha20poly1305",
- "generic-array",
+ "criterion",
  "quickcheck",
  "quickcheck_macros",
  "rand 0.8.5",
- "rand_chacha 0.3.1",
+ "rayon-core",
  "secp256k1 0.28.2",
 ]
 
@@ -3373,7 +3371,7 @@ dependencies = [
 
 [[package]]
 name = "parsers_sv2"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "binary_sv2",
  "codec_sv2",
@@ -3959,9 +3957,9 @@ dependencies = [
 
 [[package]]
 name = "rayon"
-version = "1.11.0"
+version = "1.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "368f01d005bf8fd9b1206fb6fa653e6c4a81ceb1466406b81792d87c5677a58f"
+checksum = "b418a60154510ca1a002a752ca9714984e21e4241e804d32555251faf8b78ffa"
 dependencies = [
  "either",
  "rayon-core",
@@ -3969,9 +3967,9 @@ dependencies = [
 
 [[package]]
 name = "rayon-core"
-version = "1.13.0"
+version = "1.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
+checksum = "1465873a3dfdaa8ae7cb14b4383657caab0b3e8a0aa9ae8e04b044854c8dfce2"
 dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
@@ -4244,7 +4242,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4621,6 +4619,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "shellexpand"
+version = "3.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b1fdf65dd6331831494dd616b30351c38e96e45921a27745cf98490458b90bb"
+dependencies = [
+ "dirs 6.0.0",
+]
+
+[[package]]
 name = "shlex"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4694,11 +4701,9 @@ dependencies = [
  "axum",
  "base64 0.21.7",
  "bs58 0.4.0",
- "clap 4.5.54",
  "config",
  "dirs 6.0.0",
  "futures",
- "generic-array",
  "hex",
  "http-body-util",
  "hyper 1.8.1",
@@ -4710,6 +4715,7 @@ dependencies = [
  "secp256k1 0.28.2",
  "serde",
  "serde_json",
+ "shellexpand",
  "stratum-core",
  "tokio",
  "tokio-util",
@@ -4721,7 +4727,7 @@ dependencies = [
 
 [[package]]
 name = "stratum-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "binary_sv2",
  "bitcoin",
@@ -4785,12 +4791,11 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "sv1_api"
-version = "2.1.2"
+version = "2.1.3"
 dependencies = [
  "binary_sv2",
  "bitcoin_hashes 0.3.2",
  "byteorder",
- "hex",
  "serde",
  "serde_json",
  "tracing",
@@ -4913,11 +4918,10 @@ dependencies = [
 
 [[package]]
 name = "template_distribution_sv2"
-version = "4.0.2"
+version = "5.0.0"
 dependencies = [
  "binary_sv2",
  "quickcheck",
- "quickcheck_macros",
 ]
 
 [[package]]

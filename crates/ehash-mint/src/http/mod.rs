@@ -98,7 +98,7 @@ impl HttpServer {
                     get(keyset_lifecycle::get_keysets_lifecycle),
                 )
                 .route(
-                    "/v1/keysets/lifecycle/:keyset_id",
+                    "/v1/keysets/lifecycle/{keyset_id}",
                     get(keyset_lifecycle::get_keyset_lifecycle),
                 )
                 .route(

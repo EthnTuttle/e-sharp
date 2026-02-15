@@ -167,9 +167,21 @@ Note: The dev environment sets `EHASH_WALLET_PATH` automatically in mprocs, so y
 ### Fork Dependencies
 The workspace uses `[patch]` in Cargo.toml to redirect git dependencies to local forks:
 - **stratum**: All sv2 crates patched to `forks/stratum`
+- **sv2-apps**: JDC and translator binaries built from `forks/sv2-apps/miner-apps/`
 - **cdk**: All Cashu crates patched to `forks/cdk` (ehash-dev branch with custom payment method support)
+- **mujina**: Test miner from `forks/mujina`
 
 This ensures consistent types across all crates and allows local development of fork changes.
+
+### Fork Binary Resolution
+The `ehash-dev` crate's `find_binary()` function searches for binaries in this order:
+1. `forks/sv2-apps/miner-apps/target/release/{name}` (fork release builds)
+2. `target/release/{name}` (workspace release builds)
+3. `forks/sv2-apps/miner-apps/target/debug/{name}` (fork debug builds)
+4. `target/debug/{name}` (workspace debug builds)
+5. PATH lookup via `which`
+
+This prioritizes locally-built fork binaries over nix-provided ones, ensuring test runs use the latest fork changes.
 
 ## Current Status
 
@@ -183,10 +195,18 @@ See `ROADMAP.md` for detailed phase planning.
 - JDC ehash_mint module with async channel design and Noise connection
 - Simplified fork maintenance (user_identity instead of TLV)
 - NUT-28 quote discovery endpoint with Schnorr authentication
-- ehash-cli wallet with quote queries and token redemption
+- ehash-cli wallet with quote queries, token redemption, and melt commands
+- Bitcoin RPC module for orphan detection (`crates/ehash-mint/src/bitcoin/`)
+- LDK Lightning integration (`crates/ehash-mint/src/ldk/`)
+- ChainTipUpdate Sv2 message for block tracking
+- `ehash melt` CLI command (list, preview, pay subcommands)
 
 **In Progress:**
 - E2E integration tests: mine shares -> query quotes -> redeem -> verify balance
+- LDK payment routing for melt payouts
+
+**Known Issues:**
+- E2E test blocked by mujina `--force-rate` job_id mismatch (see ROADMAP.md)
 
 ## Testing
 
