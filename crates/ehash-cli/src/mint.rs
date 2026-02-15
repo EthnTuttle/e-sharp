@@ -97,6 +97,11 @@ impl TokenStore {
         }
         balances
     }
+
+    /// Remove proofs by their secrets.
+    pub fn remove_proofs(&mut self, secrets: &[String]) {
+        self.proofs.retain(|p| !secrets.contains(&p.secret));
+    }
 }
 
 /// Returns the token store path relative to the wallet path.

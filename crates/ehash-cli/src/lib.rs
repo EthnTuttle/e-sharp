@@ -6,11 +6,15 @@
 //! - `config`: Configuration file management
 //! - `mint`: Token minting/redemption from paid quotes
 //! - `melt`: Token melting to convert ehash to sats
+//! - `send`: Create Cashu tokens for transfer
+//! - `receive`: Import and swap Cashu tokens
 
 pub mod client;
 pub mod config;
 pub mod melt;
 pub mod mint;
+pub mod receive;
+pub mod send;
 pub mod wallet;
 
 pub use client::{MintClient, Quote, QuoteLookupRequest, QuoteLookupResponse, QuoteState};

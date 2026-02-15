@@ -13,11 +13,16 @@
 # stops all child processes. Use 'just dev-kill' if processes get stuck.
 
 procs:
-  # Interactive fish shell inside nix develop for dev commands
+  # Interactive fish shell inside nix develop for dev commands (wallet 1)
   # Sets EHASH_WALLET_PATH for the dev wallet
   # EHASH_MINT_URL is auto-detected from .ehash-dev/config/ehash-mint.toml by ehash-cli
   user:
     shell: "EHASH_WALLET_PATH=.ehash-dev/wallet.json nix develop --command fish"
+    stop: SIGTERM
+
+  # Second user pane with a separate wallet for testing transfers
+  user2:
+    shell: "EHASH_WALLET_PATH=.ehash-dev/wallet2.json nix develop --command fish"
     stop: SIGTERM
 
   # Orchestrator - runs ehash-dev up inside nix develop
@@ -80,6 +85,47 @@ procs:
         echo "Starting mujina-minerd..."
         export MUJINA_POOL_URL="stratum+tcp://127.0.0.1:$PORT"
         export MUJINA_POOL_USER="${HPUB}.mujina"
+        export MUJINA_POOL_PASS="x"
+        export MUJINA_CPUMINER_THREADS="2"
+        export MUJINA_POOL_FORCED_RATE="6"
+        export RUST_LOG="mujina_miner=info"
+        exec mujina-minerd
+      '
+    stop: SIGTERM
+
+  # Second miner with wallet2 for testing transfers between wallets
+  mujina2:
+    shell: |
+      nix develop --command bash -c '
+        echo "Waiting for translator config..."
+        while [ ! -f .ehash-dev/config/ehash-translator.toml ]; do sleep 0.5; done
+        
+        # Initialize wallet2 if it does not exist
+        if [ ! -f .ehash-dev/wallet2.json ]; then
+          echo "Initializing wallet2..."
+          ehash --wallet-path .ehash-dev/wallet2.json wallet init
+        fi
+        
+        # Extract hpub from wallet2
+        HPUB=$(ehash --wallet-path .ehash-dev/wallet2.json wallet show 2>/dev/null | grep "(hpub):" | awk "{print \$4}")
+        if [ -z "$HPUB" ]; then
+          echo "ERROR: Could not extract hpub from wallet2"
+          echo "Wallet show output:"
+          ehash --wallet-path .ehash-dev/wallet2.json wallet show
+          exit 1
+        fi
+        
+        PORT=$(grep "^downstream_port" .ehash-dev/config/ehash-translator.toml | cut -d= -f2 | tr -d " ")
+        echo "Wallet2 hpub: $HPUB"
+        echo "Translator port: $PORT"
+        
+        # Wait for translator to be listening
+        echo "Waiting for translator to be ready on port $PORT..."
+        while ! nc -z 127.0.0.1 $PORT 2>/dev/null; do sleep 0.5; done
+        
+        echo "Starting mujina-minerd (miner 2)..."
+        export MUJINA_POOL_URL="stratum+tcp://127.0.0.1:$PORT"
+        export MUJINA_POOL_USER="${HPUB}.mujina2"
         export MUJINA_POOL_PASS="x"
         export MUJINA_CPUMINER_THREADS="2"
         export MUJINA_POOL_FORCED_RATE="6"

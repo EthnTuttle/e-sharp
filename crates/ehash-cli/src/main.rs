@@ -75,6 +75,22 @@ enum Commands {
         #[command(subcommand)]
         command: ConfigCommands,
     },
+    /// Send tokens to another wallet.
+    Send {
+        /// Amount of ehash to send.
+        amount: u64,
+        /// Optional memo to include with token.
+        #[arg(short = 'n', long)]
+        memo: Option<String>,
+        /// Mint URL (overrides config/auto-detected).
+        #[arg(short, long)]
+        mint: Option<String>,
+    },
+    /// Receive tokens from a Cashu token string.
+    Receive {
+        /// Cashu token string (cashuA... or cashuB...).
+        token: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -181,6 +197,10 @@ async fn main() -> Result<()> {
         Commands::Melt { command } => handle_melt_command(command, &wallet_path).await,
         Commands::Balance => handle_balance_command(&wallet_path).await,
         Commands::Config { command } => handle_config_command(command).await,
+        Commands::Send { amount, memo, mint } => {
+            handle_send_command(amount, memo, mint, &wallet_path).await
+        }
+        Commands::Receive { token } => handle_receive_command(&token, &wallet_path).await,
     }
 }
 
@@ -818,4 +838,66 @@ fn parse_bolt11_amount(bolt11: &str) -> Result<u64> {
     };
 
     Ok(sats.max(1))
+}
+
+async fn handle_send_command(
+    amount: u64,
+    memo: Option<String>,
+    mint: Option<String>,
+    wallet_path: &PathBuf,
+) -> Result<()> {
+    if !wallet_exists_at(wallet_path) {
+        anyhow::bail!(
+            "No wallet found at {:?}. Run 'ehash wallet init' to create one.",
+            wallet_path
+        );
+    }
+
+    let token_path = token_store_path(wallet_path);
+    if !token_path.exists() {
+        anyhow::bail!(
+            "No tokens found at {:?}. Mint some tokens first with 'ehash mint --all'.",
+            token_path
+        );
+    }
+
+    println!("Sending {} ehash...", amount);
+
+    let token = ehash_cli::send::execute(wallet_path, amount, memo, mint.as_deref()).await?;
+
+    // Load updated balance
+    let store = TokenStore::load(&token_path)?;
+
+    println!();
+    println!("Token created successfully!");
+    println!();
+    println!("{}", token);
+    println!();
+    println!("Remaining balance: {} ehash", store.balance());
+
+    Ok(())
+}
+
+async fn handle_receive_command(token: &str, wallet_path: &PathBuf) -> Result<()> {
+    if !wallet_exists_at(wallet_path) {
+        anyhow::bail!(
+            "No wallet found at {:?}. Run 'ehash wallet init' to create one.",
+            wallet_path
+        );
+    }
+
+    println!("Receiving token...");
+
+    let amount = ehash_cli::receive::execute(wallet_path, token).await?;
+
+    // Load updated balance
+    let token_path = token_store_path(wallet_path);
+    let store = TokenStore::load(&token_path)?;
+
+    println!();
+    println!("Received {} ehash successfully!", amount);
+    println!();
+    println!("New balance: {} ehash", store.balance());
+
+    Ok(())
 }
