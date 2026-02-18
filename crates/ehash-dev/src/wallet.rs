@@ -1,7 +1,7 @@
 //! Wallet management for the development environment.
 //!
-//! Initializes a deterministic wallet based on the data directory path,
-//! so the same data directory always produces the same wallet.
+//! Initializes deterministic wallets based on the data directory path,
+//! so the same data directory always produces the same wallets.
 
 use std::path::{Path, PathBuf};
 
@@ -9,12 +9,20 @@ use anyhow::{Context, Result};
 use ehash_cli::{load_wallet_from, save_wallet_to, wallet_exists_at, Wallet};
 use tracing::info;
 
-/// Wallet file name within the data directory.
+/// Primary wallet file name within the data directory.
 const WALLET_FILENAME: &str = "wallet.json";
 
-/// Returns the wallet path within the data directory.
+/// Secondary wallet file name within the data directory.
+const WALLET2_FILENAME: &str = "wallet2.json";
+
+/// Returns the primary wallet path within the data directory.
 pub fn wallet_path(data_dir: &Path) -> PathBuf {
     data_dir.join(WALLET_FILENAME)
+}
+
+/// Returns the secondary wallet path within the data directory.
+pub fn wallet2_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(WALLET2_FILENAME)
 }
 
 /// Initialize or load a wallet for the development environment.
@@ -46,11 +54,33 @@ pub fn init_or_load_wallet(data_dir: &Path) -> Result<Wallet> {
     Ok(wallet)
 }
 
-/// Derive a deterministic 32-byte seed from a path.
+/// Initialize or load the secondary wallet for the development environment.
 ///
-/// Uses SHA256 of the canonical path (or the path as-is if canonicalization fails)
-/// prefixed with "ehash-dev-wallet" to create a unique seed.
-fn derive_seed_from_path(path: &Path) -> [u8; 32] {
+/// Same as `init_or_load_wallet` but uses a different seed prefix.
+pub fn init_or_load_wallet2(data_dir: &Path) -> Result<Wallet> {
+    let path = wallet2_path(data_dir);
+
+    if wallet_exists_at(&path) {
+        info!("Loading existing wallet2 from {:?}", path);
+        let wallet = load_wallet_from(&path)?;
+        info!("Wallet2 loaded: {}", wallet.public_key_hpub());
+        return Ok(wallet);
+    }
+
+    // Create a deterministic wallet from the data directory path
+    let seed = derive_seed_from_path_with_prefix(data_dir, "ehash-dev-wallet2:");
+    let wallet = Wallet::from_seed(&seed).context("Failed to create wallet2 from seed")?;
+
+    // Save the wallet
+    save_wallet_to(&wallet, &path)?;
+    info!("Created new wallet2 at {:?}", path);
+    info!("Wallet2 hpub: {}", wallet.public_key_hpub());
+
+    Ok(wallet)
+}
+
+/// Derive a deterministic 32-byte seed from a path with a given prefix.
+fn derive_seed_from_path_with_prefix(path: &Path, prefix: &str) -> [u8; 32] {
     use sha2::{Digest, Sha256};
 
     // Use canonical path if available for consistency
@@ -58,13 +88,21 @@ fn derive_seed_from_path(path: &Path) -> [u8; 32] {
     let path_str = path_to_hash.to_string_lossy();
 
     let mut hasher = Sha256::new();
-    hasher.update(b"ehash-dev-wallet:");
+    hasher.update(prefix.as_bytes());
     hasher.update(path_str.as_bytes());
 
     let result = hasher.finalize();
     let mut seed = [0u8; 32];
     seed.copy_from_slice(&result);
     seed
+}
+
+/// Derive a deterministic 32-byte seed from a path.
+///
+/// Uses SHA256 of the canonical path (or the path as-is if canonicalization fails)
+/// prefixed with "ehash-dev-wallet" to create a unique seed.
+fn derive_seed_from_path(path: &Path) -> [u8; 32] {
+    derive_seed_from_path_with_prefix(path, "ehash-dev-wallet:")
 }
 
 #[cfg(test)]

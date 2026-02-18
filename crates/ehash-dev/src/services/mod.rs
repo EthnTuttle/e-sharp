@@ -7,6 +7,7 @@ pub mod bitcoind;
 pub mod ehash_mint;
 pub mod jdc;
 pub mod jds;
+pub mod lnd;
 pub mod mujina;
 pub mod pool;
 // Note: template_provider module kept for reference but not used
@@ -63,10 +64,14 @@ pub fn find_binary(name: &str, config_path: &str) -> String {
     let search_paths = [
         // Fork builds (for translator, jdc which are in sv2-apps)
         workspace_root.join("forks/sv2-apps/miner-apps/target/release").join(name),
+        // Mujina fork builds
+        workspace_root.join("forks/mujina/target/release").join(name),
         // Workspace builds
         workspace_root.join("target/release").join(name),
         // Fork debug builds
         workspace_root.join("forks/sv2-apps/miner-apps/target/debug").join(name),
+        // Mujina fork debug builds
+        workspace_root.join("forks/mujina/target/debug").join(name),
         // Workspace debug builds
         workspace_root.join("target/debug").join(name),
     ];

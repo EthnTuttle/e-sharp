@@ -56,6 +56,10 @@ pub struct DevConfig {
     /// ehash-mint configuration
     #[serde(default)]
     pub ehash_mint: EhashMintConfig,
+
+    /// LND configuration (Lightning channel partner)
+    #[serde(default)]
+    pub lnd: LndConfig,
 }
 
 impl Default for DevConfig {
@@ -72,6 +76,7 @@ impl Default for DevConfig {
             translator: TranslatorConfig::default(),
             mujina: MujinaConfig::default(),
             ehash_mint: EhashMintConfig::default(),
+            lnd: LndConfig::default(),
         }
     }
 }
@@ -144,8 +149,9 @@ impl DevConfig {
         // jds: 1
         // jdc: 1
         // translator: 1
-        // ehash_mint: sv2 + http = 2
-        // Total: 12 ports
+        // ehash_mint: sv2 + http + ldk_p2p + ldk_web = 4
+        // lnd: listen + rpc + rest = 3
+        // Total: 16 ports
 
         let base_port = if self.data_dir_is_user_specified {
             // Derive deterministic port from data_dir path hash
@@ -157,7 +163,7 @@ impl DevConfig {
             );
             port
         } else {
-            let port = portalloc::port_alloc(12)?;
+            let port = portalloc::port_alloc(16)?;
             info!("Allocated dynamic port range starting at {}", port);
             port
         };
@@ -204,10 +210,30 @@ impl DevConfig {
         {
             self.ehash_mint.http_port = base_port + 10;
         }
-        // Port 11 reserved for future use
+        if self.ehash_mint.ldk_p2p_port == 0
+            || self.ehash_mint.ldk_p2p_port == default_ldk_p2p_port()
+        {
+            self.ehash_mint.ldk_p2p_port = base_port + 11;
+        }
+        if self.ehash_mint.ldk_web_port == 0
+            || self.ehash_mint.ldk_web_port == default_ldk_web_port()
+        {
+            self.ehash_mint.ldk_web_port = base_port + 12;
+        }
+
+        // LND ports
+        if self.lnd.listen_port == 0 || self.lnd.listen_port == default_lnd_listen_port() {
+            self.lnd.listen_port = base_port + 13;
+        }
+        if self.lnd.rpc_port == 0 || self.lnd.rpc_port == default_lnd_rpc_port() {
+            self.lnd.rpc_port = base_port + 14;
+        }
+        if self.lnd.rest_port == 0 || self.lnd.rest_port == default_lnd_rest_port() {
+            self.lnd.rest_port = base_port + 15;
+        }
 
         info!(
-            "Ports allocated: rpc={}, p2p={}, zmq_block={}, zmq_tx={}, pool={}, jds={}, jdc={}, translator={}, mint_sv2={}, mint_http={}",
+            "Ports allocated: rpc={}, p2p={}, zmq_block={}, zmq_tx={}, pool={}, jds={}, jdc={}, translator={}, mint_sv2={}, mint_http={}, ldk_p2p={}, ldk_web={}, lnd_listen={}, lnd_rpc={}, lnd_rest={}",
             self.bitcoind.rpc_port,
             self.bitcoind.p2p_port,
             self.bitcoind.zmq_block_port,
@@ -217,7 +243,12 @@ impl DevConfig {
             self.jdc.port,
             self.translator.port,
             self.ehash_mint.sv2_port,
-            self.ehash_mint.http_port
+            self.ehash_mint.http_port,
+            self.ehash_mint.ldk_p2p_port,
+            self.ehash_mint.ldk_web_port,
+            self.lnd.listen_port,
+            self.lnd.rpc_port,
+            self.lnd.rest_port
         );
 
         Ok(())
@@ -543,6 +574,14 @@ pub struct EhashMintConfig {
     #[serde(default = "default_ehash_mint_http_port")]
     pub http_port: u16,
 
+    /// LDK P2P listening port (Lightning peer connections)
+    #[serde(default = "default_ldk_p2p_port")]
+    pub ldk_p2p_port: u16,
+
+    /// LDK web UI port (for channel management)
+    #[serde(default = "default_ldk_web_port")]
+    pub ldk_web_port: u16,
+
     /// Whether to enable the mint (can be disabled for testing)
     #[serde(default = "default_ehash_mint_enabled")]
     pub enabled: bool,
@@ -554,6 +593,8 @@ impl Default for EhashMintConfig {
             bin: default_ehash_mint_bin(),
             sv2_port: default_ehash_mint_sv2_port(),
             http_port: default_ehash_mint_http_port(),
+            ldk_p2p_port: default_ldk_p2p_port(),
+            ldk_web_port: default_ldk_web_port(),
             enabled: default_ehash_mint_enabled(),
         }
     }
@@ -571,7 +612,71 @@ fn default_ehash_mint_http_port() -> u16 {
     8092
 }
 
+fn default_ldk_p2p_port() -> u16 {
+    9735
+}
+
+fn default_ldk_web_port() -> u16 {
+    8093
+}
+
 fn default_ehash_mint_enabled() -> bool {
+    true
+}
+
+/// LND configuration (Lightning channel partner for testing).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LndConfig {
+    /// Path to lnd binary
+    #[serde(default = "default_lnd_bin")]
+    pub bin: String,
+
+    /// P2P listening port
+    #[serde(default = "default_lnd_listen_port")]
+    pub listen_port: u16,
+
+    /// gRPC port
+    #[serde(default = "default_lnd_rpc_port")]
+    pub rpc_port: u16,
+
+    /// REST API port
+    #[serde(default = "default_lnd_rest_port")]
+    pub rest_port: u16,
+
+    /// Whether to enable LND (can be disabled)
+    #[serde(default = "default_lnd_enabled")]
+    pub enabled: bool,
+}
+
+impl Default for LndConfig {
+    fn default() -> Self {
+        Self {
+            bin: default_lnd_bin(),
+            listen_port: default_lnd_listen_port(),
+            rpc_port: default_lnd_rpc_port(),
+            rest_port: default_lnd_rest_port(),
+            enabled: default_lnd_enabled(),
+        }
+    }
+}
+
+fn default_lnd_bin() -> String {
+    "lnd".to_string()
+}
+
+fn default_lnd_listen_port() -> u16 {
+    9736
+}
+
+fn default_lnd_rpc_port() -> u16 {
+    10009
+}
+
+fn default_lnd_rest_port() -> u16 {
+    8080
+}
+
+fn default_lnd_enabled() -> bool {
     true
 }
 

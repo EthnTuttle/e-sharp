@@ -98,6 +98,46 @@ impl BitcoindService {
         info!("Wrote bitcoin.conf to {}", conf_path.display());
         Ok(conf_path)
     }
+
+    /// Wait for bitcoind RPC to respond to getblockchaininfo.
+    /// This ensures bitcoind is fully initialized including ZMQ sockets.
+    async fn wait_rpc_ready(&self, timeout: Duration) -> anyhow::Result<()> {
+        use crate::polling::{poll_until, DEFAULT_POLL_INTERVAL};
+        use tokio::process::Command;
+
+        let data_dir_arg = format!("-datadir={}", self.data_dir.to_string_lossy());
+        let rpc_port_arg = format!("-rpcport={}", self.config.rpc_port);
+        let rpc_user_arg = format!("-rpcuser={}", self.config.rpc_user);
+        let rpc_password_arg = format!("-rpcpassword={}", self.config.rpc_password);
+
+        poll_until(
+            "bitcoind-rpc",
+            || {
+                let data_dir = data_dir_arg.clone();
+                let rpc_port = rpc_port_arg.clone();
+                let rpc_user = rpc_user_arg.clone();
+                let rpc_password = rpc_password_arg.clone();
+                async move {
+                    Command::new("bitcoin-cli")
+                        .args([
+                            "-regtest",
+                            &data_dir,
+                            &rpc_port,
+                            &rpc_user,
+                            &rpc_password,
+                            "getblockchaininfo",
+                        ])
+                        .output()
+                        .await
+                        .map(|o| o.status.success())
+                        .unwrap_or(false)
+                }
+            },
+            DEFAULT_POLL_INTERVAL,
+            timeout,
+        )
+        .await
+    }
 }
 
 #[async_trait]
@@ -144,7 +184,12 @@ impl Service for BitcoindService {
     }
 
     async fn wait_ready(&self, timeout: Duration) -> anyhow::Result<()> {
-        poll_tcp_port(self.name(), "127.0.0.1", self.config.rpc_port, timeout).await
+        // Wait for RPC port to accept connections
+        poll_tcp_port(self.name(), "127.0.0.1", self.config.rpc_port, timeout).await?;
+
+        // Wait for RPC to actually respond (ensures bitcoind is fully initialized,
+        // including ZMQ sockets which are bound before RPC becomes responsive)
+        self.wait_rpc_ready(timeout).await
     }
 
     fn port(&self) -> Option<u16> {

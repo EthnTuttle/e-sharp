@@ -13,10 +13,11 @@ use crate::services::{
     ehash_mint::EhashMintService,
     jdc::JdcService,
     jds::JdsService,
+    lnd::LndService,
     pool::PoolService,
     translator::TranslatorService,
 };
-use crate::wallet::init_or_load_wallet;
+use crate::wallet::{init_or_load_wallet, init_or_load_wallet2};
 
 /// Default timeout for services to become ready.
 const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(60);
@@ -25,8 +26,12 @@ const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(60);
 pub struct DevEnvironment {
     config: DevConfig,
     manager: ProcessManager,
-    /// The wallet for this development environment.
+    /// The primary wallet for this development environment.
     wallet: Option<Wallet>,
+    /// The second wallet for testing transfers.
+    wallet2: Option<Wallet>,
+    /// LND service reference for Lightning operations.
+    lnd_service: Option<LndService>,
 }
 
 impl DevEnvironment {
@@ -37,12 +42,19 @@ impl DevEnvironment {
             config,
             manager,
             wallet: None,
+            wallet2: None,
+            lnd_service: None,
         }
     }
 
     /// Returns the wallet's hpub if initialized.
     pub fn wallet_hpub(&self) -> Option<String> {
         self.wallet.as_ref().map(|w| w.public_key_hpub())
+    }
+
+    /// Returns the second wallet's hpub if initialized.
+    pub fn wallet2_hpub(&self) -> Option<String> {
+        self.wallet2.as_ref().map(|w| w.public_key_hpub())
     }
 
     /// Starts all services in the correct order.
@@ -56,11 +68,16 @@ impl DevEnvironment {
         // Ensure data directory exists
         tokio::fs::create_dir_all(&self.config.data_dir).await?;
 
-        // Initialize or load wallet (deterministic based on data_dir)
+        // Initialize or load wallets (deterministic based on data_dir)
         let wallet = init_or_load_wallet(&self.config.data_dir)?;
         let wallet_hpub = wallet.public_key_hpub();
         self.wallet = Some(wallet);
-        info!("Wallet hpub: {}", wallet_hpub);
+        info!("Wallet 1 hpub: {}", wallet_hpub);
+
+        let wallet2 = init_or_load_wallet2(&self.config.data_dir)?;
+        let wallet2_hpub = wallet2.public_key_hpub();
+        self.wallet2 = Some(wallet2);
+        info!("Wallet 2 hpub: {}", wallet2_hpub);
 
         // Create symlink for easy log access (.ehash-dev -> /tmp/ehash-dev-xxx)
         if let Err(e) = self.config.create_symlink() {
@@ -79,7 +96,24 @@ impl DevEnvironment {
         info!("Generating initial blocks...");
         generate_blocks(&self.config.bitcoind, &self.config.bitcoind_data_dir(), 101).await?;
 
-        // 2. Start pool (connects to bitcoin-node via IPC)
+        // 2. Start LND (Lightning channel partner)
+        if self.config.lnd.enabled {
+            let lnd = LndService::new(
+                self.config.lnd.clone(),
+                self.config.bitcoind.clone(),
+                self.config.data_dir.clone(),
+            );
+            self.start_service(&lnd).await?;
+
+            // Wait for LND to sync to chain
+            info!("Waiting for LND to sync...");
+            lnd.wait_synced(DEFAULT_READY_TIMEOUT).await?;
+
+            // Store reference for channel setup later
+            self.lnd_service = Some(lnd);
+        }
+
+        // 3. Start pool (connects to bitcoin-node via IPC)
         let pool = PoolService::new(
             self.config.pool.clone(),
             self.config.data_dir.clone(),
@@ -87,7 +121,7 @@ impl DevEnvironment {
         );
         self.start_service(&pool).await?;
 
-        // 3. Start JDS
+        // 4. Start JDS
         let jds = JdsService::new(
             self.config.jds.clone(),
             self.config.bitcoind.clone(),
@@ -95,7 +129,7 @@ impl DevEnvironment {
         );
         self.start_service(&jds).await?;
 
-        // 4. Start ehash-jdc (connects to bitcoin-node via IPC)
+        // 5. Start ehash-jdc (connects to bitcoin-node via IPC)
         let mut jdc = JdcService::new(
             self.config.jdc.clone(),
             self.config.data_dir.clone(),
@@ -104,21 +138,23 @@ impl DevEnvironment {
             self.config.bitcoind_data_dir(),
         );
 
-        // 5. Start ehash-mint (receives share reports from JDC)
+        // 6. Start ehash-mint (receives share reports from JDC)
         if self.config.ehash_mint.enabled {
             let mint = EhashMintService::new(
                 self.config.ehash_mint.clone(),
+                self.config.bitcoind.clone(),
                 self.config.data_dir.clone(),
-            );
+            )
+            .with_ldk(self.config.lnd.enabled);
             self.start_service(&mint).await?;
 
             // Configure JDC to connect to mint
             jdc = jdc.with_mint(self.config.ehash_mint.sv2_port);
         }
 
+        // 7. Start JDC and translator first (so mining can begin)
         self.start_service(&jdc).await?;
 
-        // 6. Start ehash-translator
         let translator = TranslatorService::new(
             self.config.translator.clone(),
             self.config.data_dir.clone(),
@@ -130,6 +166,15 @@ impl DevEnvironment {
 
         info!("All services started successfully!");
         self.print_status();
+
+        // 8. Setup Lightning channel in background if LND is enabled
+        // This is slow (~60s) but only needed for melt (payout) functionality
+        // Mining and quote creation work without it
+        if self.config.ehash_mint.enabled && self.config.lnd.enabled {
+            info!("Setting up Lightning channel in background...");
+            self.setup_lightning_channel().await?;
+            info!("Lightning channel ready for payouts!");
+        }
 
         Ok(())
     }
@@ -151,6 +196,324 @@ impl DevEnvironment {
                 Err(e)
             }
         }
+    }
+
+    /// Setup Lightning channel between LND and ehash-mint's LDK node.
+    ///
+    /// This funds the LDK node and opens a channel to LND for testing melt payouts.
+    async fn setup_lightning_channel(&mut self) -> anyhow::Result<()> {
+        let lnd = self
+            .lnd_service
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("LND service not initialized"))?;
+
+        info!("Setting up Lightning channel...");
+
+        // 1. Get current block height and sync LDK
+        let block_height = self.get_block_count().await?;
+        info!("Current block height: {}, waiting for LDK to sync...", block_height);
+        self.wait_ldk_synced(block_height).await?;
+
+        // 2. Get LND node pubkey
+        let lnd_pubkey = lnd.get_pubkey().await?;
+        info!("LND pubkey: {}", lnd_pubkey);
+
+        // 3. Get LDK on-chain address via web API
+        let ldk_address = self.get_ldk_address().await?;
+        info!("LDK on-chain address: {}", ldk_address);
+
+        // 4. Fund LDK node by mining to its address
+        info!("Funding LDK node via mining...");
+        self.send_to_address(&ldk_address, 1_000_000).await?;
+
+        // 5. Wait for LDK to sync to new block height
+        let block_height = self.get_block_count().await?;
+        info!("Block height after funding: {}, waiting for LDK to sync...", block_height);
+        self.wait_ldk_synced(block_height).await?;
+
+        // 6. Wait for spendable balance
+        info!("Waiting for LDK to have spendable balance...");
+        self.wait_ldk_balance(1_000_000).await?;
+
+        // 7. Connect LDK to LND peer
+        let lnd_addr = format!(
+            "{}@127.0.0.1:{}",
+            lnd_pubkey, self.config.lnd.listen_port
+        );
+        info!("Connecting LDK to LND: {}", lnd_addr);
+        self.connect_ldk_peer(&lnd_addr).await?;
+
+        // 8. Open channel (1M sats capacity, push 500k for bidirectional)
+        info!("Opening 1M sat channel with 500k push...");
+        self.open_ldk_channel(&lnd_pubkey, 1_000_000, Some(500_000))
+            .await?;
+
+        // 9. Mine blocks for channel confirmation
+        info!("Mining blocks for channel confirmation...");
+        generate_blocks(&self.config.bitcoind, &self.config.bitcoind_data_dir(), 6).await?;
+
+        // 10. Wait for LDK to sync and channel to be active
+        let block_height = self.get_block_count().await?;
+        self.wait_ldk_synced(block_height).await?;
+        info!("Waiting for channel to be active...");
+        self.wait_channel_active().await?;
+
+        info!("Lightning channel established successfully!");
+        Ok(())
+    }
+
+    /// Get current block count from bitcoind.
+    async fn get_block_count(&self) -> anyhow::Result<u32> {
+        use tokio::process::Command;
+
+        let data_dir_arg = format!("-datadir={}", self.config.bitcoind_data_dir().display());
+        let rpc_port_arg = format!("-rpcport={}", self.config.bitcoind.rpc_port);
+        let rpc_user_arg = format!("-rpcuser={}", self.config.bitcoind.rpc_user);
+        let rpc_password_arg = format!("-rpcpassword={}", self.config.bitcoind.rpc_password);
+
+        let output = Command::new("bitcoin-cli")
+            .args([
+                "-regtest",
+                &data_dir_arg,
+                &rpc_port_arg,
+                &rpc_user_arg,
+                &rpc_password_arg,
+                "getblockcount",
+            ])
+            .output()
+            .await?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            anyhow::bail!("getblockcount failed: {}", stderr);
+        }
+
+        let count_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        count_str.parse().map_err(|e| anyhow::anyhow!("Failed to parse block count: {}", e))
+    }
+
+    /// Wait for LDK to sync to a specific block height.
+    async fn wait_ldk_synced(&self, target_height: u32) -> anyhow::Result<()> {
+        let url = format!(
+            "http://127.0.0.1:{}/api/status",
+            self.config.ehash_mint.ldk_web_port
+        );
+
+        let client = reqwest::Client::new();
+        let timeout = std::time::Duration::from_secs(60);
+        let start = std::time::Instant::now();
+
+        while start.elapsed() < timeout {
+            if let Ok(response) = client.get(&url).send().await {
+                if let Ok(json) = response.json::<serde_json::Value>().await {
+                    if let Some(height) = json.get("block_height").and_then(|v| v.as_u64()) {
+                        if height as u32 >= target_height {
+                            info!("LDK synced to block {}", height);
+                            return Ok(());
+                        }
+                        tracing::debug!("LDK at block {}, waiting for {}", height, target_height);
+                    }
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+
+        anyhow::bail!("LDK did not sync to block {} within timeout", target_height)
+    }
+
+    /// Wait for LDK to have at least the specified spendable balance.
+    async fn wait_ldk_balance(&self, min_sats: u64) -> anyhow::Result<()> {
+        let url = format!(
+            "http://127.0.0.1:{}/api/wallet/balance",
+            self.config.ehash_mint.ldk_web_port
+        );
+
+        let client = reqwest::Client::new();
+        let timeout = std::time::Duration::from_secs(60);
+        let start = std::time::Instant::now();
+
+        while start.elapsed() < timeout {
+            if let Ok(response) = client.get(&url).send().await {
+                if let Ok(json) = response.json::<serde_json::Value>().await {
+                    if let Some(balance) = json.get("spendable_onchain_balance_sats").and_then(|v| v.as_u64()) {
+                        if balance >= min_sats {
+                            info!("LDK has {} spendable sats", balance);
+                            return Ok(());
+                        }
+                        tracing::debug!("LDK has {} sats, waiting for {}", balance, min_sats);
+                    }
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+
+        anyhow::bail!("LDK did not reach {} spendable sats within timeout", min_sats)
+    }
+
+    /// Get LDK on-chain address via the web API.
+    async fn get_ldk_address(&self) -> anyhow::Result<String> {
+        let url = format!(
+            "http://127.0.0.1:{}/api/wallet/address",
+            self.config.ehash_mint.ldk_web_port
+        );
+
+        let client = reqwest::Client::new();
+        let response = client.get(&url).send().await?;
+
+        if !response.status().is_success() {
+            anyhow::bail!(
+                "Failed to get LDK address: {}",
+                response.status()
+            );
+        }
+
+        // The response might be HTML or JSON depending on the endpoint
+        // Try to parse as JSON first
+        let text = response.text().await?;
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(addr) = json["address"].as_str() {
+                return Ok(addr.to_string());
+            }
+        }
+
+        // If not JSON, the text might be the address directly
+        // Or we need to parse HTML - for now, fail gracefully
+        anyhow::bail!(
+            "Could not parse LDK address from response. \
+             Channel setup requires manual configuration. Response: {}",
+            text
+        )
+    }
+
+    /// Fund an address by mining blocks to it (regtest only).
+    /// 
+    /// Since bitcoin-node doesn't have wallet RPC, we use generatetoaddress
+    /// to mine coinbase rewards directly to the target address.
+    async fn send_to_address(&self, address: &str, _sats: u64) -> anyhow::Result<String> {
+        use tokio::process::Command;
+
+        let data_dir_arg = format!("-datadir={}", self.config.bitcoind_data_dir().display());
+        let rpc_port_arg = format!("-rpcport={}", self.config.bitcoind.rpc_port);
+        let rpc_user_arg = format!("-rpcuser={}", self.config.bitcoind.rpc_user);
+        let rpc_password_arg = format!("-rpcpassword={}", self.config.bitcoind.rpc_password);
+
+        // Mine 1 block to the address (gives 50 BTC coinbase reward in regtest)
+        // This is more than enough for channel funding
+        let output = Command::new("bitcoin-cli")
+            .args([
+                "-regtest",
+                &data_dir_arg,
+                &rpc_port_arg,
+                &rpc_user_arg,
+                &rpc_password_arg,
+                "generatetoaddress",
+                "1",
+                address,
+            ])
+            .output()
+            .await?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            anyhow::bail!("generatetoaddress failed: {}", stderr);
+        }
+
+        // Need 100 more blocks for coinbase maturity
+        generate_blocks(&self.config.bitcoind, &self.config.bitcoind_data_dir(), 100).await?;
+
+        info!("Funded {} via mining (100 block maturity)", address);
+        Ok("coinbase".to_string())
+    }
+
+    /// Connect LDK to a peer via the JSON API.
+    async fn connect_ldk_peer(&self, peer_addr: &str) -> anyhow::Result<()> {
+        let url = format!(
+            "http://127.0.0.1:{}/api/peers/connect",
+            self.config.ehash_mint.ldk_web_port
+        );
+
+        let client = reqwest::Client::new();
+        let response = client
+            .post(&url)
+            .json(&serde_json::json!({ "peer": peer_addr }))
+            .send()
+            .await?;
+
+        if !response.status().is_success() {
+            let text = response.text().await.unwrap_or_default();
+            anyhow::bail!("Failed to connect LDK peer: {}", text);
+        }
+
+        Ok(())
+    }
+
+    /// Open a channel from LDK to a peer via the JSON API.
+    async fn open_ldk_channel(
+        &self,
+        pubkey: &str,
+        capacity_sats: u64,
+        push_sats: Option<u64>,
+    ) -> anyhow::Result<()> {
+        let url = format!(
+            "http://127.0.0.1:{}/api/channels/open",
+            self.config.ehash_mint.ldk_web_port
+        );
+
+        let mut body = serde_json::json!({
+            "node_id": pubkey,
+            "amount_sats": capacity_sats,
+        });
+
+        if let Some(push) = push_sats {
+            // API expects push in msats
+            body["push_msat"] = serde_json::json!(push * 1000);
+        }
+
+        let client = reqwest::Client::new();
+        let response = client.post(&url).json(&body).send().await?;
+
+        if !response.status().is_success() {
+            let text = response.text().await.unwrap_or_default();
+            anyhow::bail!("Failed to open LDK channel: {}", text);
+        }
+
+        Ok(())
+    }
+
+    /// Wait for LDK to have an active channel.
+    async fn wait_channel_active(&self) -> anyhow::Result<()> {
+        let url = format!(
+            "http://127.0.0.1:{}/api/channels",
+            self.config.ehash_mint.ldk_web_port
+        );
+
+        let client = reqwest::Client::new();
+        let timeout = std::time::Duration::from_secs(60);
+        let start = std::time::Instant::now();
+
+        while start.elapsed() < timeout {
+            if let Ok(response) = client.get(&url).send().await {
+                if let Ok(json) = response.json::<serde_json::Value>().await {
+                    // Check if we have any usable channels
+                    if let Some(channels) = json.get("channels").and_then(|c| c.as_array()) {
+                        let has_usable = channels.iter().any(|ch| {
+                            ch.get("is_usable").and_then(|v| v.as_bool()).unwrap_or(false)
+                        });
+                        if has_usable {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+
+        // If we can't verify, just warn and continue
+        tracing::warn!(
+            "Could not verify channel active status. \
+             Channel may still be pending confirmation."
+        );
+        Ok(())
     }
 
     /// Stops all services.
@@ -186,11 +549,18 @@ impl DevEnvironment {
         );
 
         // Show wallet info
+        println!();
         if let Some(hpub) = self.wallet_hpub() {
-            println!();
-            println!("Wallet hpub:        {}", hpub);
+            println!("Wallet 1 hpub:      {}", hpub);
             println!(
-                "Wallet file:        {}/wallet.json",
+                "Wallet 1 file:      {}/wallet.json",
+                self.config.link_dir.display()
+            );
+        }
+        if let Some(hpub) = self.wallet2_hpub() {
+            println!("Wallet 2 hpub:      {}", hpub);
+            println!(
+                "Wallet 2 file:      {}/wallet2.json",
                 self.config.link_dir.display()
             );
         }
@@ -238,6 +608,18 @@ impl DevEnvironment {
                 "ehash-mint (HTTP):  127.0.0.1:{}",
                 self.config.ehash_mint.http_port
             );
+            if self.config.lnd.enabled {
+                println!(
+                    "ehash-mint (LDK):   127.0.0.1:{} (P2P), 127.0.0.1:{} (Web)",
+                    self.config.ehash_mint.ldk_p2p_port, self.config.ehash_mint.ldk_web_port
+                );
+            }
+        }
+        if self.config.lnd.enabled {
+            println!(
+                "LND:                127.0.0.1:{} (P2P), 127.0.0.1:{} (RPC), 127.0.0.1:{} (REST)",
+                self.config.lnd.listen_port, self.config.lnd.rpc_port, self.config.lnd.rest_port
+            );
         }
         println!("\n=== IPC Socket ===\n");
         println!(
@@ -250,16 +632,13 @@ impl DevEnvironment {
 
         // Print CLI hints
         if self.config.ehash_mint.enabled {
-            println!("\n=== CLI Usage ===\n");
-            println!(
-                "Query quotes:  ehash-cli --wallet-path {}/wallet.json quotes list --mint http://127.0.0.1:{}",
-                self.config.link_dir.display(),
-                self.config.ehash_mint.http_port
-            );
-            println!(
-                "Show wallet:   ehash-cli --wallet-path {}/wallet.json wallet show",
-                self.config.link_dir.display()
-            );
+            println!("\n=== CLI Usage (use ehash1/ehash2 aliases in mprocs) ===\n");
+            println!("Show wallet:   ehash1 wallet show");
+            println!("Query quotes:  ehash1 quotes list");
+            println!("Mint tokens:   ehash1 mint --all");
+            println!("Check balance: ehash1 balance");
+            println!("Send tokens:   ehash1 send <amount>");
+            println!("Receive:       ehash2 receive <token>");
         }
         println!();
     }

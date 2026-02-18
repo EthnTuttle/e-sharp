@@ -2,7 +2,7 @@
 # Run with: just dev (or mprocs directly)
 #
 # Architecture:
-#   - 'user' pane: Interactive fish shell inside nix develop
+#   - 'user' pane: Interactive fish shell with ehash1/ehash2 aliases
 #   - 'ehash-dev' pane: Orchestrator that starts/manages all services
 #   - Other panes: Tail individual service log files
 #
@@ -13,16 +13,15 @@
 # stops all child processes. Use 'just dev-kill' if processes get stuck.
 
 procs:
-  # Interactive fish shell inside nix develop for dev commands (wallet 1)
-  # Sets EHASH_WALLET_PATH for the dev wallet
-  # EHASH_MINT_URL is auto-detected from .ehash-dev/config/ehash-mint.toml by ehash-cli
+  # Interactive fish shell with wallet aliases
+  # ehash1 = wallet.json, ehash2 = wallet2.json
   user:
-    shell: "EHASH_WALLET_PATH=.ehash-dev/wallet.json nix develop --command fish"
-    stop: SIGTERM
-
-  # Second user pane with a separate wallet for testing transfers
-  user2:
-    shell: "EHASH_WALLET_PATH=.ehash-dev/wallet2.json nix develop --command fish"
+    shell: |
+      nix develop --command fish -C '
+        alias ehash1="ehash --wallet-path .ehash-dev/wallet.json"
+        alias ehash2="ehash --wallet-path .ehash-dev/wallet2.json"
+        echo "Aliases available: ehash1 (wallet1), ehash2 (wallet2)"
+      '
     stop: SIGTERM
 
   # Orchestrator - runs ehash-dev up inside nix develop
@@ -34,6 +33,10 @@ procs:
   # Remove stale log first, then wait for fresh one and tail it
   bitcoind:
     shell: "rm -f .ehash-dev/logs/bitcoind.log; while [ ! -f .ehash-dev/logs/bitcoind.log ]; do sleep 0.5; done; tail -F .ehash-dev/logs/bitcoind.log"
+    stop: SIGTERM
+
+  lnd:
+    shell: "rm -f .ehash-dev/logs/lnd.log; while [ ! -f .ehash-dev/logs/lnd.log ]; do sleep 0.5; done; tail -F .ehash-dev/logs/lnd.log"
     stop: SIGTERM
 
   pool:
@@ -57,7 +60,7 @@ procs:
     stop: SIGTERM
 
   # Mujina miner - runs directly in mprocs for interactive control
-  # Waits for wallet and translator config, then starts mining with the dev wallet's hpub
+  # Waits for wallet and translator config, then starts mining with wallet1's hpub
   mujina:
     shell: |
       nix develop --command bash -c '
@@ -89,22 +92,18 @@ procs:
         export MUJINA_CPUMINER_THREADS="2"
         export MUJINA_POOL_FORCED_RATE="6"
         export RUST_LOG="mujina_miner=info"
-        exec mujina-minerd
+        # Use fork binary with float difficulty fix
+        exec ./forks/mujina/target/release/mujina-minerd
       '
     stop: SIGTERM
 
   # Second miner with wallet2 for testing transfers between wallets
+  # wallet2 is created by ehash-dev during startup
   mujina2:
     shell: |
       nix develop --command bash -c '
-        echo "Waiting for translator config..."
-        while [ ! -f .ehash-dev/config/ehash-translator.toml ]; do sleep 0.5; done
-        
-        # Initialize wallet2 if it does not exist
-        if [ ! -f .ehash-dev/wallet2.json ]; then
-          echo "Initializing wallet2..."
-          ehash --wallet-path .ehash-dev/wallet2.json wallet init
-        fi
+        echo "Waiting for wallet2 and translator config..."
+        while [ ! -f .ehash-dev/wallet2.json ] || [ ! -f .ehash-dev/config/ehash-translator.toml ]; do sleep 0.5; done
         
         # Extract hpub from wallet2
         HPUB=$(ehash --wallet-path .ehash-dev/wallet2.json wallet show 2>/dev/null | grep "(hpub):" | awk "{print \$4}")
@@ -130,6 +129,7 @@ procs:
         export MUJINA_CPUMINER_THREADS="2"
         export MUJINA_POOL_FORCED_RATE="6"
         export RUST_LOG="mujina_miner=info"
-        exec mujina-minerd
+        # Use fork binary with float difficulty fix
+        exec ./forks/mujina/target/release/mujina-minerd
       '
     stop: SIGTERM

@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use tracing::info;
 
 use super::{find_binary, write_config_file, Service};
-use crate::config::EhashMintConfig;
+use crate::config::{BitcoindConfig, EhashMintConfig};
 use crate::polling::poll_tcp_port;
 use crate::process::ProcessManager;
 use crate::test_keys::{test_authority_public_key_hex, test_authority_secret_key_hex};
@@ -15,19 +15,38 @@ use crate::test_keys::{test_authority_public_key_hex, test_authority_secret_key_
 /// ehash-mint service.
 pub struct EhashMintService {
     config: EhashMintConfig,
+    bitcoind_config: BitcoindConfig,
     data_dir: PathBuf,
+    /// Whether LDK is enabled for Lightning payments.
+    ldk_enabled: bool,
 }
 
 impl EhashMintService {
     /// Creates a new ehash-mint service.
-    pub fn new(config: EhashMintConfig, data_dir: PathBuf) -> Self {
-        Self { config, data_dir }
+    pub fn new(
+        config: EhashMintConfig,
+        bitcoind_config: BitcoindConfig,
+        data_dir: PathBuf,
+    ) -> Self {
+        Self {
+            config,
+            bitcoind_config,
+            data_dir,
+            ldk_enabled: false,
+        }
+    }
+
+    /// Enable LDK for Lightning payments.
+    pub fn with_ldk(mut self, enabled: bool) -> Self {
+        self.ldk_enabled = enabled;
+        self
     }
 
     async fn write_mint_config(&self) -> anyhow::Result<PathBuf> {
         let db_path = self.data_dir.join("ehash-mint.db");
+        let ldk_storage_dir = self.data_dir.join("ldk-data");
 
-        let config_content = format!(
+        let mut config_content = format!(
             r#"# ehash-mint configuration for ehash-dev
 
 [sv2]
@@ -49,6 +68,12 @@ quote_expiry_secs = 86400
 type = "sqlite"
 path = "{db_path}"
 
+[bitcoin_rpc]
+host = "127.0.0.1"
+port = {btc_rpc_port}
+user = "{btc_rpc_user}"
+password = "{btc_rpc_pass}"
+
 [logging]
 level = "debug"
 format = "text"
@@ -58,7 +83,30 @@ format = "text"
             pub_key = test_authority_public_key_hex(),
             sec_key = test_authority_secret_key_hex(),
             db_path = db_path.display(),
+            btc_rpc_port = self.bitcoind_config.rpc_port,
+            btc_rpc_user = self.bitcoind_config.rpc_user,
+            btc_rpc_pass = self.bitcoind_config.rpc_password,
         );
+
+        // Add LDK config if enabled
+        if self.ldk_enabled {
+            config_content.push_str(&format!(
+                r#"
+[ldk]
+enabled = true
+storage_dir = "{ldk_storage_dir}"
+listen_host = "127.0.0.1"
+listen_port = {ldk_p2p_port}
+web_port = {ldk_web_port}
+network = "regtest"
+fee_percent = 0.01
+min_fee = 10
+"#,
+                ldk_storage_dir = ldk_storage_dir.display(),
+                ldk_p2p_port = self.config.ldk_p2p_port,
+                ldk_web_port = self.config.ldk_web_port,
+            ));
+        }
 
         write_config_file(&self.data_dir, "ehash-mint", &config_content).await
     }
@@ -80,16 +128,49 @@ impl Service for EhashMintService {
             .spawn(self.name(), &bin, &["-c", &config_path_str], env, None)
             .await?;
 
-        info!(
-            "ehash-mint started (sv2={}, http={})",
-            self.config.sv2_port, self.config.http_port
-        );
+        if self.ldk_enabled {
+            info!(
+                "ehash-mint started (sv2={}, http={}, ldk_p2p={}, ldk_web={})",
+                self.config.sv2_port,
+                self.config.http_port,
+                self.config.ldk_p2p_port,
+                self.config.ldk_web_port
+            );
+        } else {
+            info!(
+                "ehash-mint started (sv2={}, http={})",
+                self.config.sv2_port, self.config.http_port
+            );
+        }
         Ok(())
     }
 
     async fn wait_ready(&self, timeout: Duration) -> anyhow::Result<()> {
-        // Wait for the Sv2 listener to be ready (HTTP API not yet implemented)
-        poll_tcp_port(self.name(), "127.0.0.1", self.config.sv2_port, timeout).await
+        // Wait for the Sv2 listener to be ready
+        poll_tcp_port(self.name(), "127.0.0.1", self.config.sv2_port, timeout).await?;
+
+        // Wait for HTTP API
+        poll_tcp_port(self.name(), "127.0.0.1", self.config.http_port, timeout).await?;
+
+        // If LDK is enabled, wait for both P2P and web ports
+        if self.ldk_enabled {
+            poll_tcp_port(
+                &format!("{}-ldk-p2p", self.name()),
+                "127.0.0.1",
+                self.config.ldk_p2p_port,
+                timeout,
+            )
+            .await?;
+            poll_tcp_port(
+                &format!("{}-ldk-web", self.name()),
+                "127.0.0.1",
+                self.config.ldk_web_port,
+                timeout,
+            )
+            .await?;
+        }
+
+        Ok(())
     }
 
     fn port(&self) -> Option<u16> {

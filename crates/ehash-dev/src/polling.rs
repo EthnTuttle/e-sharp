@@ -103,6 +103,25 @@ pub async fn poll_bitcoind_rpc(
     poll_tcp_port(name, host, port, max_wait).await
 }
 
+/// Polls until a file exists.
+pub async fn poll_file_exists(
+    name: &str,
+    path: &std::path::Path,
+    max_wait: Duration,
+) -> anyhow::Result<()> {
+    let path = path.to_path_buf();
+    poll_until(
+        name,
+        || {
+            let p = path.clone();
+            async move { p.exists() }
+        },
+        DEFAULT_POLL_INTERVAL,
+        max_wait,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

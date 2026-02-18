@@ -32,6 +32,7 @@ nix = { version = "0.29", features = ["signal", "process"] }
 
 # Config file parsing
 toml = "0.8"
+serde_json = "1"
 
 # Async utilities
 async-trait = "0.1"
@@ -48,6 +49,9 @@ tempfile = "3"
 
 # For finding binaries in PATH
 which = "7"
+
+# HTTP client for LDK web API
+reqwest = { version = "0.11", default-features = false, features = ["rustls-tls"] }
 
 # For generating random suffixes in temp directories
 rand = "0.9"
