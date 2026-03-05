@@ -167,26 +167,25 @@ impl KeysetLifecycleManager {
 
     /// Handle an LN payment event - rotate keyset and enter calculating state.
     ///
-    /// Returns the ID of the new active keyset if rotation occurred.
+    /// Any incoming BOLT12 payment triggers keyset rotation, regardless of amount.
+    /// The payment amount determines the ehash:sat ratio for the keyset entering Melting.
+    ///
+    /// Returns the ID of the new active keyset.
     pub async fn handle_ln_payment(
         &self,
         payment_hash: [u8; 32],
         amount_sats: u64,
     ) -> Result<Option<KeysetId>, ManagerError> {
-        // Check if payment meets threshold
-        if amount_sats < self.config.ln_liquidity_threshold_sats {
-            debug!(
-                amount = amount_sats,
-                threshold = self.config.ln_liquidity_threshold_sats,
-                "LN payment below threshold, not rotating"
-            );
+        // Any payment triggers rotation (no threshold)
+        if amount_sats == 0 {
+            debug!("Zero-amount payment, not rotating");
             return Ok(None);
         }
 
         info!(
             payment_hash = %hex::encode(payment_hash),
             amount_sats = amount_sats,
-            "Handling LN payment event (above threshold)"
+            "Handling LN payment event - triggering keyset rotation"
         );
 
         // Get current active keyset
@@ -691,15 +690,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_ln_payment_below_threshold() {
+    async fn test_ln_payment_zero_amount_ignored() {
         let manager = test_manager().await;
         manager
             .initialize_active_keyset("keyset1".to_string())
             .await
             .unwrap();
 
-        // Payment below threshold
-        let result = manager.handle_ln_payment([0x42; 32], 50_000).await.unwrap();
+        // Zero-amount payment should be ignored
+        let result = manager.handle_ln_payment([0x42; 32], 0).await.unwrap();
         assert!(result.is_none());
 
         // Active keyset unchanged

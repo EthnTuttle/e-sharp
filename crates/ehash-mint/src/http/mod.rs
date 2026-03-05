@@ -3,12 +3,14 @@
 //! This module provides the HTTP server that exposes the standard Cashu NUT
 //! endpoints for token operations, plus the custom ehash payment method.
 
+mod bolt12;
 mod keyset_lifecycle;
 mod nut28;
 
 use crate::config::MintConfig;
 use crate::error::{Error, Result};
 use crate::keyset::KeysetLifecycleManager;
+use crate::ldk::Bolt12State;
 use crate::mint::QuoteManager;
 
 use cdk::mint::Mint;
@@ -23,6 +25,7 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tracing::info;
 
+pub use bolt12::{Bolt12ErrorResponse, Bolt12OfferResponse};
 pub use keyset_lifecycle::{
     KeysetLifecycleInfo, KeysetLifecycleResponse, KeysetLifecycleState, MeltInfoResponse,
     MeltPreviewRequest, MeltPreviewResponse,
@@ -41,6 +44,8 @@ pub struct HttpServer {
     quote_manager: Arc<QuoteManager>,
     /// Keyset lifecycle manager
     keyset_manager: Option<Arc<KeysetLifecycleManager>>,
+    /// BOLT12 state for offer endpoint
+    bolt12_state: Option<Bolt12State>,
 }
 
 impl HttpServer {
@@ -55,12 +60,19 @@ impl HttpServer {
             mint,
             quote_manager,
             keyset_manager: None,
+            bolt12_state: None,
         }
     }
 
     /// Set the keyset lifecycle manager for lifecycle endpoints.
     pub fn with_keyset_manager(mut self, manager: Arc<KeysetLifecycleManager>) -> Self {
         self.keyset_manager = Some(manager);
+        self
+    }
+
+    /// Set the BOLT12 state for the offer endpoint.
+    pub fn with_bolt12_state(mut self, state: Bolt12State) -> Self {
+        self.bolt12_state = Some(state);
         self
     }
 
@@ -108,10 +120,20 @@ impl HttpServer {
                 .with_state(keyset_state)
         });
 
+        // Create BOLT12 router if state is provided
+        let bolt12_router: Option<Router> = self.bolt12_state.map(|state| {
+            Router::new()
+                .route("/v1/info/bolt12-offer", get(bolt12::get_bolt12_offer))
+                .with_state(state)
+        });
+
         // Merge the routers - CDK router first, then our custom routes
         let mut app = cdk_router.merge(nut28_router);
         if let Some(keyset_router) = keyset_router {
             app = app.merge(keyset_router);
+        }
+        if let Some(bolt12_router) = bolt12_router {
+            app = app.merge(bolt12_router);
         }
         let app = app
             .layer(TraceLayer::new_for_http())

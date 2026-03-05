@@ -9,6 +9,12 @@
 //! chain source (same as orphan detection). When miners melt ehash tokens,
 //! this module handles paying their Lightning invoices.
 //!
+//! # BOLT12 Offers
+//!
+//! On startup, the mint creates a reusable BOLT12 offer that anyone can pay
+//! to fund miner payouts. Any incoming BOLT12 payment triggers keyset rotation
+//! and enables immediate melting at the calculated ehash:sat ratio.
+//!
 //! # Configuration
 //!
 //! LDK is optional and only enabled when `ldk.enabled = true` in config.
@@ -20,6 +26,7 @@ use std::sync::Arc;
 use cdk_common::common::FeeReserve;
 use cdk_ldk_node::{BitcoinRpcConfig as LdkBitcoinRpcConfig, ChainSource, CdkLdkNode, GossipSource};
 use ldk_node::lightning::ln::msgs::SocketAddress;
+use tokio::sync::RwLock;
 use tracing::{info, warn};
 
 use crate::bitcoin::BitcoinRpcConfig;
@@ -151,6 +158,96 @@ pub async fn start_ldk_node(node: CdkLdkNode) -> Result<Arc<CdkLdkNode>> {
     );
     
     Ok(node_arc)
+}
+
+/// BOLT12 offer information for the mint.
+///
+/// Contains the reusable BOLT12 offer that anyone can pay to fund miner payouts.
+#[derive(Debug, Clone)]
+pub struct Bolt12OfferInfo {
+    /// The BOLT12 offer string (lno1...)
+    pub offer: String,
+    /// The offer ID for tracking payments
+    pub offer_id: String,
+}
+
+/// Shared state for BOLT12 functionality.
+///
+/// This is passed to the HTTP server to expose the offer endpoint.
+#[derive(Debug, Clone)]
+pub struct Bolt12State {
+    inner: Arc<RwLock<Option<Bolt12OfferInfo>>>,
+}
+
+impl Bolt12State {
+    /// Create a new empty BOLT12 state.
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(RwLock::new(None)),
+        }
+    }
+
+    /// Set the BOLT12 offer info.
+    pub async fn set_offer(&self, offer: Bolt12OfferInfo) {
+        let mut guard = self.inner.write().await;
+        *guard = Some(offer);
+    }
+
+    /// Get the BOLT12 offer string, if available.
+    pub async fn get_offer(&self) -> Option<String> {
+        let guard = self.inner.read().await;
+        guard.as_ref().map(|info| info.offer.clone())
+    }
+
+    /// Get full offer info, if available.
+    pub async fn get_offer_info(&self) -> Option<Bolt12OfferInfo> {
+        let guard = self.inner.read().await;
+        guard.clone()
+    }
+}
+
+impl Default for Bolt12State {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Create a reusable BOLT12 offer for funding miner payouts.
+///
+/// This creates a variable-amount offer that anyone can pay. The offer
+/// is persisted across restarts (stored in LDK node data).
+///
+/// # Arguments
+/// * `node` - The started LDK node
+/// * `description` - Description for the offer (shown to payers)
+///
+/// # Returns
+/// The offer string and offer ID
+pub fn create_bolt12_offer(
+    node: &CdkLdkNode,
+    description: &str,
+) -> Result<Bolt12OfferInfo> {
+    let inner = node.node();
+    
+    // Create a variable-amount offer with no expiry (reusable forever)
+    let offer = inner
+        .bolt12_payment()
+        .receive_variable_amount(description, None)
+        .map_err(|e| Error::Ldk(format!("Failed to create BOLT12 offer: {}", e)))?;
+    
+    let offer_id = offer.id().to_string();
+    let offer_str = offer.to_string();
+    
+    info!(
+        offer_id = %offer_id,
+        offer = %offer_str,
+        "Created BOLT12 offer for miner payouts"
+    );
+    
+    Ok(Bolt12OfferInfo {
+        offer: offer_str,
+        offer_id,
+    })
 }
 
 #[cfg(test)]

@@ -84,6 +84,7 @@ pub use keyset::{
     KeysetLifecycle, KeysetLifecycleConfig, KeysetLifecycleManager, KeysetState, KeysetStore,
     PayoutTrigger,
 };
+pub use ldk::{Bolt12OfferInfo, Bolt12State};
 pub use mint::{calculate_ehash_amount, EhashCdkMint, QuoteManager, QuoteRecord, EHASH_PAYMENT_METHOD, ehash_unit};
 pub use sv2::{BlockFoundEvent, NoiseSv2Listener, ShareReport, Sv2Listener};
 
@@ -234,6 +235,7 @@ impl EhashMintDaemon {
         info!("Keyset rotate callback configured");
 
         // Initialize LDK Lightning node if configured
+        let bolt12_state = Bolt12State::new();
         let ldk_node: Option<std::sync::Arc<cdk_ldk_node::CdkLdkNode>> = 
             if let (Some(ldk_config), Some(rpc_config)) = 
                 (self.settings.ldk.as_ref().filter(|c| c.enabled), self.settings.bitcoin_rpc.as_ref()) 
@@ -249,6 +251,24 @@ impl EhashMintDaemon {
                         match ldk::start_ldk_node(node).await {
                             Ok(started_node) => {
                                 info!("LDK Lightning node started - melt payouts enabled");
+                                
+                                // Create BOLT12 offer for funding miner payouts
+                                match ldk::create_bolt12_offer(
+                                    &started_node,
+                                    "ehash mint - fund miner payouts",
+                                ) {
+                                    Ok(offer_info) => {
+                                        info!(
+                                            offer = %offer_info.offer,
+                                            "BOLT12 offer created - any payment triggers keyset rotation"
+                                        );
+                                        bolt12_state.set_offer(offer_info).await;
+                                    }
+                                    Err(e) => {
+                                        warn!(error = %e, "Failed to create BOLT12 offer - inbound payments disabled");
+                                    }
+                                }
+                                
                                 Some(started_node)
                             }
                             Err(e) => {
@@ -286,13 +306,14 @@ impl EhashMintDaemon {
         let (block_found_tx, block_found_rx) = async_channel::bounded::<BlockFoundEvent>(100);
         let (chain_tip_tx, chain_tip_rx) = async_channel::bounded::<ChainTipUpdateEvent>(100);
 
-        // Start the HTTP server with keyset lifecycle endpoints
+        // Start the HTTP server with keyset lifecycle endpoints and BOLT12 offer
         let http_server = HttpServer::new(
             &self.settings.mint,
             Arc::clone(cdk_mint.mint()),
             Arc::clone(&self.quote_manager),
         )
-        .with_keyset_manager(Arc::clone(&self.keyset_manager));
+        .with_keyset_manager(Arc::clone(&self.keyset_manager))
+        .with_bolt12_state(bolt12_state);
         let http_handle = tokio::spawn(async move {
             if let Err(e) = http_server.run().await {
                 error!("HTTP server error: {}", e);
@@ -325,6 +346,17 @@ impl EhashMintDaemon {
         let chain_tip_handle = tokio::spawn(async move {
             Self::process_chain_tip_events(chain_tip_rx, keyset_manager_for_tips).await;
         });
+
+        // Start BOLT12 payment listener if LDK is available
+        let bolt12_handle = if let Some(ref ldk) = ldk_node {
+            let ldk_for_payments = Arc::clone(ldk);
+            let keyset_manager_for_ln = Arc::clone(&self.keyset_manager);
+            Some(tokio::spawn(async move {
+                Self::process_bolt12_payments(ldk_for_payments, keyset_manager_for_ln).await;
+            }))
+        } else {
+            None
+        };
 
         // Start periodic cleanup and maintenance task
         let cleanup_manager = self.quote_manager.clone();
@@ -376,6 +408,15 @@ impl EhashMintDaemon {
             }
             _ = chain_tip_handle => {
                 warn!("Chain tip processor stopped unexpectedly");
+            }
+            _ = async { 
+                if let Some(handle) = bolt12_handle { 
+                    handle.await.ok(); 
+                } else { 
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                warn!("BOLT12 payment processor stopped unexpectedly");
             }
         }
 
@@ -505,6 +546,92 @@ impl EhashMintDaemon {
         }
 
         info!("Chain tip processor stopped");
+    }
+
+    /// Process incoming BOLT12 payments for keyset lifecycle.
+    ///
+    /// Any incoming BOLT12 payment to the mint's offer triggers keyset rotation
+    /// and enables immediate melting at the calculated ehash:sat ratio.
+    async fn process_bolt12_payments(
+        ldk_node: Arc<cdk_ldk_node::CdkLdkNode>,
+        keyset_manager: Arc<KeysetLifecycleManager>,
+    ) {
+        use cdk_common::payment::MintPayment;
+        use futures::StreamExt;
+
+        info!("BOLT12 payment processor started");
+
+        // Get the payment event stream
+        let stream = match ldk_node.wait_payment_event().await {
+            Ok(s) => s,
+            Err(e) => {
+                error!(error = %e, "Failed to get payment event stream");
+                return;
+            }
+        };
+
+        // Pin the stream for polling
+        let mut stream = stream;
+
+        while let Some(event) = stream.next().await {
+            match event {
+                cdk_common::payment::Event::PaymentReceived(payment) => {
+                    // Convert msat to sats
+                    let amount_msat: u64 = payment.payment_amount.value();
+                    let amount_sats = amount_msat / 1000;
+
+                    // Parse payment hash from payment_id (hex string)
+                    let payment_hash: [u8; 32] = match hex::decode(&payment.payment_id) {
+                        Ok(bytes) if bytes.len() == 32 => {
+                            let mut arr = [0u8; 32];
+                            arr.copy_from_slice(&bytes);
+                            arr
+                        }
+                        _ => {
+                            warn!(
+                                payment_id = %payment.payment_id,
+                                "Invalid payment hash format"
+                            );
+                            continue;
+                        }
+                    };
+
+                    info!(
+                        payment_id = %payment.payment_id,
+                        amount_sats = amount_sats,
+                        payment_identifier = ?payment.payment_identifier,
+                        "Received BOLT12 payment - triggering keyset rotation"
+                    );
+
+                    // Handle the LN payment (triggers rotation)
+                    match keyset_manager.handle_ln_payment(payment_hash, amount_sats).await {
+                        Ok(Some(new_keyset_id)) => {
+                            info!(
+                                new_keyset_id = %new_keyset_id,
+                                amount_sats = amount_sats,
+                                "Keyset rotated after BOLT12 payment - melting now available"
+                            );
+                        }
+                        Ok(None) => {
+                            // This shouldn't happen since we removed the threshold
+                            debug!(
+                                amount_sats = amount_sats,
+                                "BOLT12 payment processed (no rotation)"
+                            );
+                        }
+                        Err(e) => {
+                            warn!(
+                                error = %e,
+                                amount_sats = amount_sats,
+                                "Failed to handle BOLT12 payment"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        info!("BOLT12 payment processor stopped");
     }
 
     /// Get the quote manager for external access.

@@ -322,21 +322,8 @@ impl MintPayment for EhashMeltPayment {
             )));
         }
 
-        // Record the redemption first (optimistic)
-        self.keyset_manager
-            .record_redemption(&keyset_id, ehash_amount, sat_amount)
-            .await
-            .map_err(|e| PaymentError::Custom(format!("Failed to record redemption: {}", e)))?;
-
-        info!(
-            keyset_id = %keyset_id,
-            ehash_amount = ehash_amount,
-            sat_amount = sat_amount,
-            "Recorded ehash redemption"
-        );
-
-        // If we have an LN backend and bolt11 request, pay the invoice
-        // Otherwise, this is an internal/test melt
+        // If we have an LN backend and bolt11 request, pay the invoice first
+        // Only record redemption AFTER successful payment to avoid inconsistent state
         if let Some(bolt11_str) = bolt11_request {
             let ln_guard = self.ln_backend.read().await;
             if let Some(ln) = ln_guard.as_ref() {
@@ -366,23 +353,33 @@ impl MintPayment for EhashMeltPayment {
                 let bolt11_options = cdk_common::payment::Bolt11OutgoingPaymentOptions {
                     bolt11,
                     melt_options: None, // Use invoice amount
-                    max_fee_amount: Some((sat_amount / 100).into()), // 1% max fee (untyped Amount)
+                    max_fee_amount: Some((sat_amount / 100).into()), // 1% max fee
                     timeout_secs: Some(60), // 60 second timeout for LN payment
                 };
 
                 let payment_options =
                     OutgoingPaymentOptions::Bolt11(Box::new(bolt11_options));
 
-                // Make the LN payment
+                // Make the LN payment FIRST, before recording redemption
                 let ln_response = ln
                     .make_payment(&CurrencyUnit::Sat, payment_options)
                     .await
                     .map_err(|e| PaymentError::Custom(format!("LN payment failed: {}", e)))?;
 
+                // Only record redemption after successful payment
+                // This prevents inconsistent state where sats are decremented but payment failed
+                self.keyset_manager
+                    .record_redemption(&keyset_id, ehash_amount, sat_amount)
+                    .await
+                    .map_err(|e| PaymentError::Custom(format!("Failed to record redemption: {}", e)))?;
+
                 info!(
+                    keyset_id = %keyset_id,
+                    ehash_amount = ehash_amount,
+                    sat_amount = sat_amount,
                     status = ?ln_response.status,
                     payment_proof = ?ln_response.payment_proof,
-                    "LN payment completed for ehash melt"
+                    "LN payment completed and redemption recorded"
                 );
 
                 // Return the LN payment response with ehash spent amount
@@ -396,10 +393,27 @@ impl MintPayment for EhashMeltPayment {
                 warn!(
                     bolt11 = %bolt11_str,
                     sat_amount = sat_amount,
-                    "No LN backend configured - redemption recorded but no payment made"
+                    "No LN backend configured - cannot process melt with invoice"
                 );
+                return Err(PaymentError::Custom(
+                    "Lightning backend not available for melt payout".to_string(),
+                ));
             }
         }
+
+        // No bolt11 provided - this is a swap to ecash (internal melt)
+        // Record redemption immediately since no external payment is needed
+        self.keyset_manager
+            .record_redemption(&keyset_id, ehash_amount, sat_amount)
+            .await
+            .map_err(|e| PaymentError::Custom(format!("Failed to record redemption: {}", e)))?;
+
+        info!(
+            keyset_id = %keyset_id,
+            ehash_amount = ehash_amount,
+            sat_amount = sat_amount,
+            "Internal melt (swap) recorded"
+        );
 
         Ok(MakePaymentResponse {
             payment_lookup_id: PaymentIdentifier::CustomId(format!(
