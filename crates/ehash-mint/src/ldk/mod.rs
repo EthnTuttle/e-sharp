@@ -24,7 +24,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use cdk_common::common::FeeReserve;
-use cdk_ldk_node::{BitcoinRpcConfig as LdkBitcoinRpcConfig, ChainSource, CdkLdkNode, GossipSource};
+use cdk_ldk_node::{BitcoinRpcConfig as LdkBitcoinRpcConfig, ChainSource, CdkLdkNode, CdkLdkNodeBuilder, GossipSource};
 use ldk_node::lightning::ln::msgs::SocketAddress;
 use tokio::sync::RwLock;
 use tracing::{info, warn};
@@ -119,14 +119,17 @@ pub fn create_ldk_node(
         "Creating LDK node"
     );
     
-    let mut node = CdkLdkNode::new(
+    let builder = CdkLdkNodeBuilder::new(
         network,
         chain_source,
         gossip_source,
         storage_path,
         fee_reserve,
         vec![listen_addr],
-    ).map_err(|e| Error::Ldk(format!("Failed to create LDK node: {}", e)))?;
+    );
+    
+    let mut node = builder.build()
+        .map_err(|e| Error::Ldk(format!("Failed to create LDK node: {}", e)))?;
     
     // Configure web server if enabled
     if let Some(web_port) = ldk_config.web_port {

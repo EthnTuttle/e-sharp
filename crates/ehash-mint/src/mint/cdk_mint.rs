@@ -84,9 +84,10 @@ impl EhashCdkMint {
         let unit = ehash_unit();
 
         // Configure supported units with ehash
-        // Tuple is (input_fee_ppk, max_order) where max_order defines denomination range 2^0 to 2^(max_order-1)
-        let mut supported_units: HashMap<CurrencyUnit, (u64, u8)> = HashMap::new();
-        supported_units.insert(unit.clone(), (0, 32)); // No fees, denominations up to 2^31
+        // Tuple is (input_fee_ppk, denominations) - standard power-of-2 denominations up to 2^31
+        let denominations: Vec<u64> = (0..32).map(|i| 1u64 << i).collect();
+        let mut supported_units: HashMap<CurrencyUnit, (u64, Vec<u64>)> = HashMap::new();
+        supported_units.insert(unit.clone(), (0, denominations)); // No fees
 
         // Custom derivation path for ehash (since CurrencyUnit::Custom doesn't have a derivation_index)
         let mut custom_paths: HashMap<CurrencyUnit, DerivationPath> = HashMap::new();
@@ -262,7 +263,7 @@ impl EhashCdkMint {
 
         let new_keyset_info = self
             .mint
-            .rotate_keyset(unit.clone(), amounts, 0) // 0 input fee
+            .rotate_keyset(unit.clone(), amounts, 0, false, None) // 0 input fee, no keyset v2, no expiry
             .await
             .map_err(|e| Error::Database(format!("Failed to rotate keyset: {}", e)))?;
 
