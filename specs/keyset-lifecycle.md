@@ -16,6 +16,46 @@ This document specifies the keyset lifecycle system for ehash, enabling miners t
 5. **Configurable minimum melt** per keyset
 6. **Extensible** for future Ark/market integration
 
+## Solo Mining vs Pool Mining
+
+ehash supports two operational modes with different payout mechanisms:
+
+### Solo Mining Mode
+
+When JDC is solo mining (no upstream Pool connection):
+- JDC connects to Template Provider directly
+- JDC receives coinbase rewards directly
+- Payout triggers:
+  1. **Block Found**: BlockFoundReport → 100 confirmations → coinbase query → MELTING
+  2. **LN Payment**: Inbound BOLT12 payment ≥ threshold → instant MELTING
+
+Messages sent to mint:
+- ✅ ShareReport (regular shares)
+- ✅ BlockFoundReport (when block found)
+- ✅ ChainTipUpdate (on each SetNewPrevHash)
+
+### Pool Mining Mode
+
+When JDC connects to an upstream Pool:
+- Pool receives coinbase rewards
+- JDC receives pool payouts (PPLNS/PPS/etc.)
+- Payout triggers:
+  1. **LN Payment**: Inbound BOLT12 payment ≥ threshold → instant MELTING
+  2. **On-chain Payment**: Manual funding of mint wallet
+
+Messages sent to mint:
+- ✅ ShareReport (regular shares)
+- ❌ BlockFoundReport (NOT sent - Pool gets coinbase, not JDC)
+- ❌ ChainTipUpdate (NOT sent - no coinbase maturity to track)
+
+### Mode Switching
+
+JDC automatically falls back to solo mining if Pool connection is lost:
+- Connection lost → `JdMode::SoloMining`
+- Starts sending BlockFoundReport and ChainTipUpdate
+- Reconnects to Pool → Back to pool mining mode
+- Stops sending BlockFoundReport and ChainTipUpdate
+
 ## State Machine
 
 ```

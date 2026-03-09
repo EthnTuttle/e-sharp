@@ -71,6 +71,12 @@ The message type (0x01 vs 0x00) encodes the block-found status rather than a sep
 2. Triggers keyset rotation (ACTIVE -> CALCULATING)
 3. Records the block for confirmation tracking
 
+### Usage Note
+
+**Solo mining only.** JDC only sends BlockFoundReport when operating in solo mining mode (no upstream Pool connection). In pool mining mode, the Pool receives the coinbase reward, not the JDC, so BlockFoundReport should not be sent.
+
+The JDC detects its operating mode and conditionally sends this message only when `JdMode::SoloMining` is active.
+
 ## ChainTipUpdate (0x02)
 
 Sent by JDC when it receives a `SetNewPrevHash` message from the Template Provider, indicating a new best block.
@@ -94,6 +100,12 @@ The mint uses ChainTipUpdate for:
 
 1. **Confirmation counting**: Track blocks since a block was found to determine coinbase maturity (100 blocks)
 2. **Orphan detection**: Compare expected `prev_hash` against canonical chain via Bitcoin RPC
+
+### Usage Note
+
+**Solo mining only.** ChainTipUpdate is only sent in solo mining mode to track confirmations for coinbase maturity. In pool mining mode, keyset lifecycle is triggered by LN/on-chain payments instead, so confirmation counting is not needed.
+
+The JDC sends this message when receiving `SetNewPrevHash` from the Template Provider and `JdMode::SoloMining` is active.
 
 ## Amount Calculation
 

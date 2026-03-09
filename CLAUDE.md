@@ -81,17 +81,45 @@ The dev environment sets `EHASH_WALLET_PATH` automatically.
 
 ## Architecture
 
-### Share Flow
+### ehash JDC as Sub-Pool
+
+ehash is designed around the JDC (Job Declarator Client) acting as a "sub-pool" that issues ehash tokens:
+
+**Pool Mining Mode (normal operation):**
 ```
-[SV1 Miner] --> [Translator] --> [JDC] --> [Pool]
-                                   |
-                                   v (async, non-blocking)
-                             [ehash-mint]
-                                   |
-                             (Cashu HTTP API)
-                                   |
-                             [Miner Wallet]
+[Miners] → [Translator] → [ehash JDC] → [Vanilla Pool] → [Bitcoin Network]
+                              ↓
+                        ShareReport
+                              ↓
+                        [ehash-mint]
+                              ↑
+                    LN/on-chain payments
+                   (trigger keyset lifecycle)
 ```
+
+**Key principles:**
+- Pool remains vanilla (no ehash modifications needed)
+- JDC handles all ehash logic (hpub mapping, share reporting)
+- Works with any Stratum V2 pool
+- Keyset lifecycle triggered by LN payments or manual on-chain funding
+
+**Solo Mining Mode (fallback when Pool connection fails):**
+```
+[Miners] → [Translator] → [ehash JDC] → [Template Provider] → [Bitcoin Network]
+                              ↓
+                  ShareReport + BlockFoundReport
+                     + ChainTipUpdate
+                              ↓
+                        [ehash-mint]
+                   (coinbase-based lifecycle)
+```
+
+In solo mode:
+- JDC connects to Template Provider directly
+- BlockFoundReport sent when blocks found
+- ChainTipUpdate sent for confirmation tracking (100 blocks)
+- Keyset lifecycle uses coinbase rewards
+- Automatic fallback/reconnect when Pool availability changes
 
 ### Fork Dependencies
 The workspace uses `[patch]` in Cargo.toml to redirect dependencies to local forks:
