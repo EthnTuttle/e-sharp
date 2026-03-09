@@ -109,6 +109,48 @@ impl BitcoinRpcClient {
             }
         }
     }
+
+    /// Get the coinbase value from a block.
+    ///
+    /// Returns the total value of all outputs in the coinbase transaction
+    /// (block reward + transaction fees).
+    pub fn get_coinbase_value(&self, block_hash: &[u8; 32]) -> Result<u64, BitcoinRpcError> {
+        let hash = bitcoin::BlockHash::from_raw_hash(
+            bitcoin::hashes::sha256d::Hash::from_byte_array(*block_hash),
+        );
+
+        let block = self.client.get_block(&hash)?;
+
+        // Coinbase tx is always the first transaction
+        let coinbase_tx =
+            block
+                .txdata
+                .first()
+                .ok_or(BitcoinRpcError::Rpc(bitcoincore_rpc::Error::JsonRpc(
+                    bitcoincore_rpc::jsonrpc::Error::Rpc(
+                        bitcoincore_rpc::jsonrpc::error::RpcError {
+                            code: -1,
+                            message: "Block has no transactions".to_string(),
+                            data: None,
+                        },
+                    ),
+                )))?;
+
+        // Sum all outputs (block reward + fees)
+        let total_sats: u64 = coinbase_tx
+            .output
+            .iter()
+            .map(|output| output.value.to_sat())
+            .sum();
+
+        debug!(
+            block_hash = %hash,
+            coinbase_sats = total_sats,
+            "Queried coinbase value"
+        );
+
+        Ok(total_sats)
+    }
 }
 
 impl std::fmt::Debug for BitcoinRpcClient {
@@ -142,5 +184,22 @@ mod tests {
             .get_block_hash(0)
             .expect("Failed to get genesis hash");
         println!("Genesis hash: {}", hex::encode(hash));
+    }
+
+    #[test]
+    #[ignore]
+    fn test_get_coinbase_value() {
+        let config = BitcoinRpcConfig::default();
+        let client = BitcoinRpcClient::new(&config).expect("Failed to connect");
+        // Get genesis block hash and query its coinbase value
+        let hash = client
+            .get_block_hash(0)
+            .expect("Failed to get genesis hash");
+        let value = client
+            .get_coinbase_value(&hash)
+            .expect("Failed to get coinbase value");
+        println!("Genesis coinbase value: {} sats", value);
+        // Regtest genesis block has 50 BTC coinbase
+        assert_eq!(value, 50_0000_0000);
     }
 }

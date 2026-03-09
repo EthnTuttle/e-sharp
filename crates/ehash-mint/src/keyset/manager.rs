@@ -323,15 +323,59 @@ impl KeysetLifecycleManager {
                         "Keyset reached maturity, ready for ratio calculation"
                     );
 
-                    // If mock coinbase is configured, auto-transition to melting
-                    // In production, this would query Bitcoin RPC for the actual coinbase value
-                    if let Some(mock_coinbase) = self.config.mock_coinbase_sats {
+                    // Query actual coinbase value or use mock
+                    let coinbase_sats = if let Some(rpc) = &self.bitcoin_rpc {
+                        // Extract block hash from lifecycle trigger
+                        let block_hash = match &lifecycle.state {
+                            KeysetState::Calculating {
+                                trigger: PayoutTrigger::BlockFound { block_hash, .. },
+                                ..
+                            } => block_hash,
+                            _ => {
+                                warn!(
+                                    keyset_id = %lifecycle.keyset_id,
+                                    "Keyset not in expected state for coinbase query"
+                                );
+                                continue;
+                            }
+                        };
+
+                        // Query coinbase value via Bitcoin RPC
+                        match rpc.get_coinbase_value(block_hash) {
+                            Ok(value) => {
+                                info!(
+                                    keyset_id = %lifecycle.keyset_id,
+                                    coinbase_sats = value,
+                                    "Queried coinbase value from Bitcoin RPC"
+                                );
+                                Some(value)
+                            }
+                            Err(e) => {
+                                warn!(
+                                    keyset_id = %lifecycle.keyset_id,
+                                    error = %e,
+                                    "Failed to query coinbase value, will retry later"
+                                );
+                                None
+                            }
+                        }
+                    } else if let Some(mock_coinbase) = self.config.mock_coinbase_sats {
                         info!(
                             keyset_id = %lifecycle.keyset_id,
                             mock_coinbase_sats = mock_coinbase,
                             "Using mock coinbase value for ratio calculation"
                         );
-                        if let Err(e) = self.transition_to_melting(&lifecycle.keyset_id, mock_coinbase).await {
+                        Some(mock_coinbase)
+                    } else {
+                        warn!(
+                            keyset_id = %lifecycle.keyset_id,
+                            "No Bitcoin RPC configured and no mock value, cannot calculate ratio"
+                        );
+                        None
+                    };
+
+                    if let Some(value) = coinbase_sats {
+                        if let Err(e) = self.transition_to_melting(&lifecycle.keyset_id, value).await {
                             warn!(
                                 keyset_id = %lifecycle.keyset_id,
                                 error = %e,
@@ -339,9 +383,6 @@ impl KeysetLifecycleManager {
                             );
                         }
                     }
-                    // TODO: In production, query Bitcoin RPC for actual coinbase value
-                    // let coinbase_sats = bitcoin_rpc.get_coinbase_value(block_hash).await?;
-                    // self.transition_to_melting(&lifecycle.keyset_id, coinbase_sats).await?;
                 }
             }
         }
