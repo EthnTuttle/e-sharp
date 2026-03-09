@@ -323,7 +323,12 @@ impl KeysetLifecycleManager {
                         "Keyset reached maturity, ready for ratio calculation"
                     );
 
-                    // Query actual coinbase value or use mock
+                    // Query coinbase value based on configuration priority:
+                    // 1. Bitcoin RPC (if configured): Query actual coinbase value
+                    //    - On success: use value
+                    //    - On failure: skip transition, retry on next check (CRITICAL - do not fall back to mock!)
+                    // 2. Mock value (if RPC not configured): Use mock_coinbase_sats for dev/testing
+                    // 3. Neither configured: Skip transition, log error
                     let coinbase_sats = if let Some(rpc) = &self.bitcoin_rpc {
                         // Extract block hash from lifecycle trigger
                         let block_hash = match &lifecycle.state {
@@ -351,25 +356,28 @@ impl KeysetLifecycleManager {
                                 Some(value)
                             }
                             Err(e) => {
-                                warn!(
+                                // CRITICAL: If RPC is configured but fails, do NOT fall back to mock!
+                                // This is a production failure mode - we must retry with real data.
+                                error!(
                                     keyset_id = %lifecycle.keyset_id,
                                     error = %e,
-                                    "Failed to query coinbase value, will retry later"
+                                    "Failed to query coinbase value from Bitcoin RPC - skipping transition, will retry on next check"
                                 );
                                 None
                             }
                         }
                     } else if let Some(mock_coinbase) = self.config.mock_coinbase_sats {
+                        // Only use mock if RPC is NOT configured (dev/testing only)
                         info!(
                             keyset_id = %lifecycle.keyset_id,
                             mock_coinbase_sats = mock_coinbase,
-                            "Using mock coinbase value for ratio calculation"
+                            "Using mock coinbase value for ratio calculation (dev/testing mode)"
                         );
                         Some(mock_coinbase)
                     } else {
-                        warn!(
+                        error!(
                             keyset_id = %lifecycle.keyset_id,
-                            "No Bitcoin RPC configured and no mock value, cannot calculate ratio"
+                            "No Bitcoin RPC configured and no mock value - cannot calculate ratio"
                         );
                         None
                     };
