@@ -129,11 +129,11 @@ impl EhashMintDaemon {
             authority_secret_key,
         ));
 
-        // Initialize keyset lifecycle manager
-        // TODO: Make state file path configurable
-        let state_file = settings.database.path.parent()
-            .map(|p| p.join("keyset-state.json"));
-        let keyset_store = Arc::new(KeysetStore::new(state_file));
+        // Initialize keyset lifecycle manager using the same SQLite file CDK uses
+        let keyset_store = Arc::new(
+            KeysetStore::new(settings.database.path.clone())
+                .unwrap_or_else(|e| panic!("Failed to open keyset store: {e}")),
+        );
         
         // Create Bitcoin RPC client if configured (enables orphan detection)
         let keyset_manager = if let Some(ref rpc_config) = settings.bitcoin_rpc {

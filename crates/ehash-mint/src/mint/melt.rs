@@ -505,7 +505,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_melt_payment_creation() {
-        let store = Arc::new(KeysetStore::new(None));
+        let store = Arc::new(KeysetStore::new_in_memory());
         let manager = Arc::new(KeysetLifecycleManager::new(test_config(), store));
         let payment = EhashMeltPayment::new(manager);
 

@@ -699,7 +699,7 @@ mod tests {
     }
 
     async fn test_manager() -> KeysetLifecycleManager {
-        let store = Arc::new(KeysetStore::new(None));
+        let store = Arc::new(KeysetStore::new_in_memory());
         KeysetLifecycleManager::new(test_config(), store)
     }
 
@@ -877,7 +877,7 @@ mod tests {
             state_check_interval_secs: 1,
             mock_coinbase_sats: Some(1_000_000), // 1M sats mock coinbase
         };
-        let store = Arc::new(KeysetStore::new(None));
+        let store = Arc::new(KeysetStore::new_in_memory());
         let manager = KeysetLifecycleManager::new(config, store);
 
         // Initialize and record some issued tokens

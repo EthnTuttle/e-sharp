@@ -1,298 +1,844 @@
 //! Persistence layer for keyset lifecycle state.
 //!
-//! This module provides storage for keyset lifecycle information using
-//! an in-memory store with JSON file persistence for simplicity.
-//! A more robust implementation would use a database like redb or SQLite.
+//! Uses a separate `rusqlite` connection to the same SQLite file that CDK manages.
+//! All ehash-specific tables are prefixed with `ehash_` to avoid collisions.
+//!
+//! Public methods are `async` to match the original API — internally the SQLite
+//! calls are synchronous and fast (in-process, WAL mode).
+//!
+//! Schema overview:
+//!   ehash_keysets              — one row per keyset (state discriminant + shared fields)
+//!   ehash_keyset_calculating   — extra fields for Calculating state
+//!   ehash_keyset_orphaned      — extra fields for Orphaned state
+//!   ehash_keyset_melting       — extra fields for Melting state
+//!   ehash_keyset_bucketed      — orphan keysets sharing a Melting payout (many-to-many)
+//!   ehash_keyset_expired       — extra fields for Expired state
+//!   ehash_orphan_bucket        — keysets detected orphaned, waiting to be bucketed
+//!   ehash_chain_tips           — block height → prev_hash for orphan detection
 
-use super::state::{KeysetId, KeysetLifecycle, KeysetState};
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use super::state::{KeysetId, KeysetLifecycle, KeysetState, PayoutTrigger};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::path::PathBuf;
-use std::sync::Arc;
-use tokio::sync::RwLock;
+use std::sync::Mutex;
 use tracing::{debug, info};
 
-/// Store for keyset lifecycle state.
+// ---------------------------------------------------------------------------
+// KeysetStore
+// ---------------------------------------------------------------------------
+
+/// Store for keyset lifecycle state backed by SQLite.
 #[derive(Debug)]
 pub struct KeysetStore {
-    /// In-memory state
-    state: Arc<RwLock<StoreState>>,
-    /// Path to persist state (optional)
-    persist_path: Option<PathBuf>,
-}
-
-/// Internal store state.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct StoreState {
-    /// Keyset lifecycles by ID
-    keysets: HashMap<KeysetId, KeysetLifecycle>,
-    /// IDs of keysets in the orphan bucket (waiting to be bucketed with next block)
-    orphan_bucket: Vec<KeysetId>,
-    /// Chain tip history: height -> prev_hash
-    chain_tips: HashMap<u64, [u8; 32]>,
-    /// Current chain height
-    current_height: u64,
+    conn: Mutex<Connection>,
 }
 
 impl KeysetStore {
-    /// Create a new keyset store.
-    pub fn new(persist_path: Option<PathBuf>) -> Self {
-        Self {
-            state: Arc::new(RwLock::new(StoreState::default())),
-            persist_path,
-        }
+    /// Open (or create) the store using the given SQLite database path.
+    /// The connection runs in WAL mode and waits up to 5 s on lock contention.
+    pub fn new(db_path: PathBuf) -> Result<Self, StoreError> {
+        let conn = Connection::open(&db_path).map_err(StoreError::from_db)?;
+        configure(&conn)?;
+        create_tables(&conn)?;
+        info!("Keyset store opened at {:?}", db_path);
+        Ok(Self { conn: Mutex::new(conn) })
     }
 
-    /// Load state from disk if persist path is set.
-    pub async fn load(&self) -> Result<(), StoreError> {
-        let Some(path) = &self.persist_path else {
-            return Ok(());
-        };
-
-        if !path.exists() {
-            info!("No existing keyset state file at {:?}, starting fresh", path);
-            return Ok(());
-        }
-
-        let data = tokio::fs::read_to_string(path)
-            .await
-            .map_err(|e| StoreError::Io(e.to_string()))?;
-
-        let loaded: StoreState =
-            serde_json::from_str(&data).map_err(|e| StoreError::Serialization(e.to_string()))?;
-
-        let mut state = self.state.write().await;
-        *state = loaded;
-
-        info!(
-            "Loaded keyset state: {} keysets, {} in orphan bucket",
-            state.keysets.len(),
-            state.orphan_bucket.len()
-        );
-
-        Ok(())
+    /// Create an in-memory store for testing.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn new_in_memory() -> Self {
+        let conn = Connection::open_in_memory().expect("in-memory SQLite");
+        configure(&conn).expect("configure in-memory db");
+        create_tables(&conn).expect("create tables in in-memory db");
+        Self { conn: Mutex::new(conn) }
     }
 
-    /// Save state to disk if persist path is set.
-    pub async fn save(&self) -> Result<(), StoreError> {
-        let Some(path) = &self.persist_path else {
-            return Ok(());
-        };
+    // -----------------------------------------------------------------------
+    // Read methods (async wrapper around sync internals)
+    // -----------------------------------------------------------------------
 
-        let state = self.state.read().await;
-        let data = serde_json::to_string_pretty(&*state)
-            .map_err(|e| StoreError::Serialization(e.to_string()))?;
-
-        // Write to temp file first, then rename for atomicity
-        let temp_path = path.with_extension("tmp");
-        tokio::fs::write(&temp_path, &data)
-            .await
-            .map_err(|e| StoreError::Io(e.to_string()))?;
-
-        tokio::fs::rename(&temp_path, path)
-            .await
-            .map_err(|e| StoreError::Io(e.to_string()))?;
-
-        debug!("Saved keyset state to {:?}", path);
-
-        Ok(())
-    }
-
-    /// Get a keyset lifecycle by ID.
+    /// Fetch a single `KeysetLifecycle` by ID.
     pub async fn get(&self, keyset_id: &KeysetId) -> Option<KeysetLifecycle> {
-        let state = self.state.read().await;
-        state.keysets.get(keyset_id).cloned()
+        match self.get_sync(keyset_id) {
+            Ok(v) => v,
+            Err(e) => { tracing::error!("store.get({keyset_id}): {e}"); None }
+        }
     }
 
-    /// Get all keyset lifecycles.
+    /// Fetch all keyset lifecycles.
     pub async fn get_all(&self) -> Vec<KeysetLifecycle> {
-        let state = self.state.read().await;
-        state.keysets.values().cloned().collect()
+        self.get_by_state_str(None).unwrap_or_else(|e| {
+            tracing::error!("store.get_all: {e}"); vec![]
+        })
     }
 
-    /// Get keysets in a specific state.
-    pub async fn get_by_state(&self, filter: impl Fn(&KeysetState) -> bool) -> Vec<KeysetLifecycle> {
-        let state = self.state.read().await;
-        state
-            .keysets
-            .values()
-            .filter(|k| filter(&k.state))
-            .cloned()
-            .collect()
-    }
-
-    /// Get the currently active keyset (there should be only one).
+    /// Get the single active keyset.
     pub async fn get_active(&self) -> Option<KeysetLifecycle> {
-        let state = self.state.read().await;
-        state
-            .keysets
-            .values()
-            .find(|k| k.state.is_active())
-            .cloned()
+        match self.get_by_state_str(Some("active")) {
+            Ok(mut v) => v.pop(),
+            Err(e) => { tracing::error!("store.get_active: {e}"); None }
+        }
     }
 
-    /// Get all keysets in calculating state.
+    /// Get all keysets in Calculating state.
     pub async fn get_calculating(&self) -> Vec<KeysetLifecycle> {
-        self.get_by_state(|s| s.is_calculating()).await
+        self.get_by_state_str(Some("calculating")).unwrap_or_else(|e| {
+            tracing::error!("store.get_calculating: {e}"); vec![]
+        })
     }
 
-    /// Get all keysets in melting state.
+    /// Get all keysets in Melting state.
     pub async fn get_melting(&self) -> Vec<KeysetLifecycle> {
-        self.get_by_state(|s| s.is_melting()).await
+        self.get_by_state_str(Some("melting")).unwrap_or_else(|e| {
+            tracing::error!("store.get_melting: {e}"); vec![]
+        })
     }
 
-    /// Get all keysets in orphaned state.
+    /// Get all keysets in Orphaned state.
     pub async fn get_orphaned(&self) -> Vec<KeysetLifecycle> {
-        self.get_by_state(|s| s.is_orphaned()).await
+        self.get_by_state_str(Some("orphaned")).unwrap_or_else(|e| {
+            tracing::error!("store.get_orphaned: {e}"); vec![]
+        })
     }
+
+    // -----------------------------------------------------------------------
+    // Write methods
+    // -----------------------------------------------------------------------
 
     /// Insert or update a keyset lifecycle.
     pub async fn upsert(&self, lifecycle: KeysetLifecycle) -> Result<(), StoreError> {
-        let mut state = self.state.write().await;
-        state.keysets.insert(lifecycle.keyset_id.clone(), lifecycle);
-        drop(state);
-
-        self.save().await
+        let conn = self.conn.lock().unwrap();
+        write_lifecycle(&conn, &lifecycle, false)
     }
 
-    /// Update a keyset lifecycle if it exists.
+    /// Update a keyset lifecycle — errors if the keyset does not already exist.
     pub async fn update(&self, lifecycle: KeysetLifecycle) -> Result<(), StoreError> {
-        let mut state = self.state.write().await;
-        if !state.keysets.contains_key(&lifecycle.keyset_id) {
+        let conn = self.conn.lock().unwrap();
+        let exists: bool = conn
+            .query_row(
+                "SELECT 1 FROM ehash_keysets WHERE keyset_id = ?1",
+                params![lifecycle.keyset_id],
+                |_| Ok(true),
+            )
+            .optional()
+            .map_err(StoreError::from_db)?
+            .unwrap_or(false);
+
+        if !exists {
             return Err(StoreError::NotFound(lifecycle.keyset_id));
         }
-        state.keysets.insert(lifecycle.keyset_id.clone(), lifecycle);
-        drop(state);
-
-        self.save().await
+        write_lifecycle(&conn, &lifecycle, true)
     }
 
-    /// Record ehash issued for a keyset.
+    /// Increment `total_issued_ehash` for a keyset. Returns the new total.
     pub async fn record_issued(
         &self,
         keyset_id: &KeysetId,
         amount: u64,
     ) -> Result<u64, StoreError> {
-        let mut state = self.state.write().await;
-        let lifecycle = state
-            .keysets
-            .get_mut(keyset_id)
-            .ok_or_else(|| StoreError::NotFound(keyset_id.clone()))?;
+        let conn = self.conn.lock().unwrap();
+        let rows = conn
+            .execute(
+                "UPDATE ehash_keysets
+                 SET total_issued_ehash = total_issued_ehash + ?1
+                 WHERE keyset_id = ?2",
+                params![amount, keyset_id],
+            )
+            .map_err(StoreError::from_db)?;
 
-        lifecycle.record_issued(amount);
-        let total = lifecycle.total_issued_ehash;
-        drop(state);
+        if rows == 0 {
+            return Err(StoreError::NotFound(keyset_id.clone()));
+        }
 
-        self.save().await?;
+        let total: u64 = conn
+            .query_row(
+                "SELECT total_issued_ehash FROM ehash_keysets WHERE keyset_id = ?1",
+                params![keyset_id],
+                |r| r.get(0),
+            )
+            .map_err(StoreError::from_db)?;
+
         Ok(total)
     }
 
-    /// Add a keyset to the orphan bucket.
+    // -----------------------------------------------------------------------
+    // Orphan bucket
+    // -----------------------------------------------------------------------
+
     pub async fn add_to_orphan_bucket(&self, keyset_id: KeysetId) -> Result<(), StoreError> {
-        let mut state = self.state.write().await;
-        if !state.orphan_bucket.contains(&keyset_id) {
-            state.orphan_bucket.push(keyset_id);
-        }
-        drop(state);
-
-        self.save().await
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO ehash_orphan_bucket (keyset_id) VALUES (?1)",
+            params![keyset_id],
+        )
+        .map_err(StoreError::from_db)?;
+        Ok(())
     }
 
-    /// Get all keyset IDs in the orphan bucket.
     pub async fn get_orphan_bucket(&self) -> Vec<KeysetId> {
-        let state = self.state.read().await;
-        state.orphan_bucket.clone()
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = match conn.prepare("SELECT keyset_id FROM ehash_orphan_bucket") {
+            Ok(s) => s,
+            Err(e) => { tracing::error!("store.get_orphan_bucket: {e}"); return vec![]; }
+        };
+        stmt.query_map([], |r| r.get(0))
+            .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
+            .unwrap_or_else(|e| { tracing::error!("store.get_orphan_bucket: {e}"); vec![] })
     }
 
-    /// Clear the orphan bucket (after keysets have been bucketed with a confirmed block).
     pub async fn clear_orphan_bucket(&self) -> Result<Vec<KeysetId>, StoreError> {
-        let mut state = self.state.write().await;
-        let bucket = std::mem::take(&mut state.orphan_bucket);
-        drop(state);
-
-        self.save().await?;
-        Ok(bucket)
+        let conn = self.conn.lock().unwrap();
+        let ids: Vec<KeysetId> = conn
+            .prepare("SELECT keyset_id FROM ehash_orphan_bucket")
+            .map_err(StoreError::from_db)?
+            .query_map([], |r| r.get(0))
+            .map_err(StoreError::from_db)?
+            .collect::<Result<_, _>>()
+            .map_err(StoreError::from_db)?;
+        conn.execute("DELETE FROM ehash_orphan_bucket", [])
+            .map_err(StoreError::from_db)?;
+        Ok(ids)
     }
 
-    /// Record a new chain tip.
-    pub async fn record_chain_tip(&self, height: u64, prev_hash: [u8; 32]) -> Result<(), StoreError> {
-        let mut state = self.state.write().await;
-        state.chain_tips.insert(height, prev_hash);
-        if height > state.current_height {
-            state.current_height = height;
-        }
-        drop(state);
+    // -----------------------------------------------------------------------
+    // Chain tips
+    // -----------------------------------------------------------------------
 
-        self.save().await
+    pub async fn record_chain_tip(
+        &self,
+        height: u64,
+        prev_hash: [u8; 32],
+    ) -> Result<(), StoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO ehash_chain_tips (height, prev_hash) VALUES (?1, ?2)
+             ON CONFLICT(height) DO UPDATE SET prev_hash = excluded.prev_hash",
+            params![height, prev_hash.as_slice()],
+        )
+        .map_err(StoreError::from_db)?;
+        Ok(())
     }
 
-    /// Get the current chain height.
     pub async fn current_height(&self) -> u64 {
-        let state = self.state.read().await;
-        state.current_height
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT COALESCE(MAX(height), 0) FROM ehash_chain_tips",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or_else(|e| { tracing::error!("store.current_height: {e}"); 0 })
     }
 
-    /// Get a chain tip by height.
     pub async fn get_chain_tip(&self, height: u64) -> Option<[u8; 32]> {
-        let state = self.state.read().await;
-        state.chain_tips.get(&height).copied()
+        let conn = self.conn.lock().unwrap();
+        let blob: Vec<u8> = conn
+            .query_row(
+                "SELECT prev_hash FROM ehash_chain_tips WHERE height = ?1",
+                params![height],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap_or_else(|e| { tracing::error!("store.get_chain_tip: {e}"); None })?;
+
+        blob.try_into()
+            .map_err(|_| { tracing::error!("store.get_chain_tip: prev_hash is not 32 bytes"); })
+            .ok()
     }
 
-    /// Check if a block hash exists in our chain tip history.
-    /// Returns the height if found.
     pub async fn find_block_in_chain(&self, block_hash: &[u8; 32]) -> Option<u64> {
-        let state = self.state.read().await;
-        for (height, hash) in &state.chain_tips {
-            if hash == block_hash {
-                return Some(*height);
-            }
-        }
-        None
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT height FROM ehash_chain_tips WHERE prev_hash = ?1",
+            params![block_hash.as_slice()],
+            |r| r.get(0),
+        )
+        .optional()
+        .unwrap_or_else(|e| { tracing::error!("store.find_block_in_chain: {e}"); None })
     }
 
-    /// Prune old chain tips to save memory.
-    /// Keeps tips within `keep_blocks` of the current height.
     pub async fn prune_chain_tips(&self, keep_blocks: u64) -> Result<usize, StoreError> {
-        let mut state = self.state.write().await;
-        let current = state.current_height;
-        let cutoff = current.saturating_sub(keep_blocks);
-
-        let before = state.chain_tips.len();
-        state.chain_tips.retain(|height, _| *height >= cutoff);
-        let pruned = before - state.chain_tips.len();
-        drop(state);
-
+        let conn = self.conn.lock().unwrap();
+        let pruned = conn
+            .execute(
+                "DELETE FROM ehash_chain_tips
+                 WHERE height < (SELECT MAX(height) FROM ehash_chain_tips) - ?1",
+                params![keep_blocks],
+            )
+            .map_err(StoreError::from_db)?;
         if pruned > 0 {
-            self.save().await?;
             debug!("Pruned {} old chain tips", pruned);
         }
-
         Ok(pruned)
     }
 
-    /// Get store statistics.
+    // -----------------------------------------------------------------------
+    // Stats
+    // -----------------------------------------------------------------------
+
     pub async fn stats(&self) -> StoreStats {
-        let state = self.state.read().await;
-        let mut stats = StoreStats::default();
+        let conn = self.conn.lock().unwrap();
+        stats_sync(&conn).unwrap_or_else(|e| {
+            tracing::error!("store.stats: {e}");
+            StoreStats::default()
+        })
+    }
 
-        for lifecycle in state.keysets.values() {
-            match &lifecycle.state {
-                KeysetState::Active => stats.active += 1,
-                KeysetState::Calculating { .. } => stats.calculating += 1,
-                KeysetState::Orphaned { .. } => stats.orphaned += 1,
-                KeysetState::Melting { .. } => stats.melting += 1,
-                KeysetState::Expired { .. } => stats.expired += 1,
-            }
-            stats.total_issued_ehash += lifecycle.total_issued_ehash;
-        }
+    // -----------------------------------------------------------------------
+    // Private sync helpers
+    // -----------------------------------------------------------------------
 
-        stats.orphan_bucket_size = state.orphan_bucket.len();
-        stats.chain_tips_stored = state.chain_tips.len();
-        stats.current_height = state.current_height;
+    fn get_sync(&self, keyset_id: &KeysetId) -> Result<Option<KeysetLifecycle>, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        get_with_conn(&conn, keyset_id)
+    }
 
-        stats
+    fn get_by_state_str(
+        &self,
+        state: Option<&str>,
+    ) -> Result<Vec<KeysetLifecycle>, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        fetch_by_state(&conn, state)
     }
 }
+
+// ---------------------------------------------------------------------------
+// Free functions (operate on &Connection, used inside Mutex guard)
+// ---------------------------------------------------------------------------
+
+fn configure(conn: &Connection) -> Result<(), StoreError> {
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         PRAGMA busy_timeout=5000;
+         PRAGMA foreign_keys=ON;",
+    )
+    .map_err(StoreError::from_db)
+}
+
+fn create_tables(conn: &Connection) -> Result<(), StoreError> {
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS ehash_keysets (
+            keyset_id          TEXT    PRIMARY KEY,
+            state              TEXT    NOT NULL
+                CHECK(state IN ('active','calculating','orphaned','melting','expired')),
+            total_issued_ehash INTEGER NOT NULL DEFAULT 0,
+            created_at         INTEGER NOT NULL,
+            notes              TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS ehash_keyset_calculating (
+            keyset_id         TEXT    PRIMARY KEY
+                REFERENCES ehash_keysets(keyset_id) ON DELETE CASCADE,
+            trigger_type      TEXT    NOT NULL
+                CHECK(trigger_type IN ('block_found','ln_payment')),
+            block_hash        BLOB,
+            prev_hash         BLOB,
+            found_at_height   INTEGER,
+            payment_hash      BLOB,
+            ln_amount_sats    INTEGER,
+            started_at        INTEGER NOT NULL,
+            started_at_height INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS ehash_keyset_orphaned (
+            keyset_id           TEXT PRIMARY KEY
+                REFERENCES ehash_keysets(keyset_id) ON DELETE CASCADE,
+            orphaned_at         INTEGER NOT NULL,
+            original_block_hash BLOB    NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS ehash_keyset_melting (
+            keyset_id          TEXT    PRIMARY KEY
+                REFERENCES ehash_keysets(keyset_id) ON DELETE CASCADE,
+            ehash_to_sat_ratio REAL    NOT NULL,
+            available_sats     INTEGER NOT NULL,
+            total_ehash        INTEGER NOT NULL,
+            min_melt_sats      INTEGER NOT NULL,
+            entered_at         INTEGER NOT NULL,
+            paid_out_sats      INTEGER NOT NULL DEFAULT 0,
+            redeemed_ehash     INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS ehash_keyset_bucketed (
+            melting_keyset_id TEXT NOT NULL
+                REFERENCES ehash_keysets(keyset_id) ON DELETE CASCADE,
+            orphan_keyset_id  TEXT NOT NULL
+                REFERENCES ehash_keysets(keyset_id) ON DELETE CASCADE,
+            PRIMARY KEY (melting_keyset_id, orphan_keyset_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS ehash_keyset_expired (
+            keyset_id        TEXT    PRIMARY KEY
+                REFERENCES ehash_keysets(keyset_id) ON DELETE CASCADE,
+            expired_at       INTEGER NOT NULL,
+            unredeemed_ehash INTEGER NOT NULL,
+            unredeemed_sats  INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS ehash_orphan_bucket (
+            keyset_id TEXT PRIMARY KEY
+                REFERENCES ehash_keysets(keyset_id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS ehash_chain_tips (
+            height    INTEGER PRIMARY KEY,
+            prev_hash BLOB    NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_ehash_keysets_state
+            ON ehash_keysets(state);
+        ",
+    )
+    .map_err(StoreError::from_db)
+}
+
+fn get_with_conn(
+    conn: &Connection,
+    keyset_id: &KeysetId,
+) -> Result<Option<KeysetLifecycle>, StoreError> {
+    let row: Option<(String, u64, u64, Option<String>)> = conn
+        .query_row(
+            "SELECT state, total_issued_ehash, created_at, notes
+             FROM ehash_keysets WHERE keyset_id = ?1",
+            params![keyset_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .map_err(StoreError::from_db)?;
+
+    let Some((state_str, total_issued_ehash, created_at, notes)) = row else {
+        return Ok(None);
+    };
+
+    let state = fetch_state(conn, keyset_id, &state_str)?;
+
+    Ok(Some(KeysetLifecycle {
+        keyset_id: keyset_id.clone(),
+        state,
+        total_issued_ehash,
+        created_at,
+        notes,
+    }))
+}
+
+fn fetch_by_state(
+    conn: &Connection,
+    state: Option<&str>,
+) -> Result<Vec<KeysetLifecycle>, StoreError> {
+    type Row = (KeysetId, String, u64, u64, Option<String>);
+
+    let sql_filtered = "SELECT keyset_id, state, total_issued_ehash, created_at, notes
+                        FROM ehash_keysets WHERE state = ?1";
+    let sql_all = "SELECT keyset_id, state, total_issued_ehash, created_at, notes
+                   FROM ehash_keysets";
+
+    let rows: Vec<Row> = {
+        let mut stmt = conn
+            .prepare(if state.is_some() { sql_filtered } else { sql_all })
+            .map_err(StoreError::from_db)?;
+
+        let mapped = if let Some(s) = state {
+            stmt.query_map(params![s], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .map_err(StoreError::from_db)?
+            .collect::<Result<Vec<Row>, _>>()
+        } else {
+            stmt.query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .map_err(StoreError::from_db)?
+            .collect::<Result<Vec<Row>, _>>()
+        };
+        mapped.map_err(StoreError::from_db)?
+    };
+
+    let mut out = Vec::with_capacity(rows.len());
+    for (keyset_id, state_str, total_issued_ehash, created_at, notes) in rows {
+        let state = fetch_state(conn, &keyset_id, &state_str)?;
+        out.push(KeysetLifecycle { keyset_id, state, total_issued_ehash, created_at, notes });
+    }
+    Ok(out)
+}
+
+fn fetch_state(
+    conn: &Connection,
+    keyset_id: &KeysetId,
+    state_str: &str,
+) -> Result<KeysetState, StoreError> {
+    match state_str {
+        "active" => Ok(KeysetState::Active),
+
+        "calculating" => {
+            let row: (String, Option<Vec<u8>>, Option<Vec<u8>>, Option<u64>,
+                       Option<Vec<u8>>, Option<u64>, u64, u64) = conn
+                .query_row(
+                    "SELECT trigger_type, block_hash, prev_hash, found_at_height,
+                            payment_hash, ln_amount_sats, started_at, started_at_height
+                     FROM ehash_keyset_calculating WHERE keyset_id = ?1",
+                    params![keyset_id],
+                    |r| Ok((
+                        r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?,
+                        r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?,
+                    )),
+                )
+                .map_err(StoreError::from_db)?;
+
+            let (trigger_type, block_hash, prev_hash, found_at_height,
+                 payment_hash, ln_amount_sats, started_at, started_at_height) = row;
+
+            let trigger = match trigger_type.as_str() {
+                "block_found" => PayoutTrigger::BlockFound {
+                    block_hash: blob_to_hash32(block_hash, "block_hash")?,
+                    prev_hash: blob_to_hash32(prev_hash, "prev_hash")?,
+                    found_at_height: found_at_height.unwrap_or(0),
+                },
+                "ln_payment" => PayoutTrigger::LnPayment {
+                    payment_hash: blob_to_hash32(payment_hash, "payment_hash")?,
+                    amount_sats: ln_amount_sats.unwrap_or(0),
+                },
+                other => {
+                    return Err(StoreError::Serialization(format!(
+                        "unknown trigger_type: {other}"
+                    )))
+                }
+            };
+
+            Ok(KeysetState::Calculating { trigger, started_at, started_at_height })
+        }
+
+        "orphaned" => {
+            let (orphaned_at, hash_blob): (u64, Vec<u8>) = conn
+                .query_row(
+                    "SELECT orphaned_at, original_block_hash
+                     FROM ehash_keyset_orphaned WHERE keyset_id = ?1",
+                    params![keyset_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map_err(StoreError::from_db)?;
+
+            Ok(KeysetState::Orphaned {
+                orphaned_at,
+                original_block_hash: blob_to_hash32(Some(hash_blob), "original_block_hash")?,
+            })
+        }
+
+        "melting" => {
+            let (ratio, available_sats, total_ehash, min_melt_sats,
+                 entered_at, paid_out_sats, redeemed_ehash): (f64, u64, u64, u64, u64, u64, u64) =
+                conn.query_row(
+                    "SELECT ehash_to_sat_ratio, available_sats, total_ehash, min_melt_sats,
+                            entered_at, paid_out_sats, redeemed_ehash
+                     FROM ehash_keyset_melting WHERE keyset_id = ?1",
+                    params![keyset_id],
+                    |r| Ok((
+                        r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?,
+                        r.get(4)?, r.get(5)?, r.get(6)?,
+                    )),
+                )
+                .map_err(StoreError::from_db)?;
+
+            let bucketed_keysets: Vec<KeysetId> = conn
+                .prepare(
+                    "SELECT orphan_keyset_id FROM ehash_keyset_bucketed
+                     WHERE melting_keyset_id = ?1",
+                )
+                .map_err(StoreError::from_db)?
+                .query_map(params![keyset_id], |r| r.get(0))
+                .map_err(StoreError::from_db)?
+                .collect::<Result<_, _>>()
+                .map_err(StoreError::from_db)?;
+
+            Ok(KeysetState::Melting {
+                ehash_to_sat_ratio: ratio,
+                available_sats,
+                total_ehash,
+                min_melt_sats,
+                entered_at,
+                bucketed_keysets,
+                paid_out_sats,
+                redeemed_ehash,
+            })
+        }
+
+        "expired" => {
+            let (expired_at, unredeemed_ehash, unredeemed_sats): (u64, u64, u64) = conn
+                .query_row(
+                    "SELECT expired_at, unredeemed_ehash, unredeemed_sats
+                     FROM ehash_keyset_expired WHERE keyset_id = ?1",
+                    params![keyset_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .map_err(StoreError::from_db)?;
+
+            Ok(KeysetState::Expired { expired_at, unredeemed_ehash, unredeemed_sats })
+        }
+
+        other => Err(StoreError::Serialization(format!("unknown state: {other}"))),
+    }
+}
+
+/// Core write: upsert base row, write state-specific row, clean stale rows.
+/// `update_only = true` uses UPDATE instead of INSERT OR REPLACE on the base row.
+fn write_lifecycle(
+    conn: &Connection,
+    lc: &KeysetLifecycle,
+    update_only: bool,
+) -> Result<(), StoreError> {
+    let state_str = state_discriminant(&lc.state);
+    let tx = conn.unchecked_transaction().map_err(StoreError::from_db)?;
+
+    if update_only {
+        tx.execute(
+            "UPDATE ehash_keysets
+             SET state = ?1, total_issued_ehash = ?2, notes = ?3
+             WHERE keyset_id = ?4",
+            params![state_str, lc.total_issued_ehash, lc.notes, lc.keyset_id],
+        )
+        .map_err(StoreError::from_db)?;
+    } else {
+        tx.execute(
+            "INSERT INTO ehash_keysets (keyset_id, state, total_issued_ehash, created_at, notes)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(keyset_id) DO UPDATE SET
+                 state              = excluded.state,
+                 total_issued_ehash = excluded.total_issued_ehash,
+                 notes              = excluded.notes",
+            params![lc.keyset_id, state_str, lc.total_issued_ehash, lc.created_at, lc.notes],
+        )
+        .map_err(StoreError::from_db)?;
+    }
+
+    // Delete stale state-specific rows for states we're no longer in.
+    let stale_tables: &[&str] = match &lc.state {
+        KeysetState::Active => &[
+            "ehash_keyset_calculating",
+            "ehash_keyset_orphaned",
+            "ehash_keyset_melting",
+            "ehash_keyset_expired",
+        ],
+        KeysetState::Calculating { .. } => &[
+            "ehash_keyset_orphaned",
+            "ehash_keyset_melting",
+            "ehash_keyset_expired",
+        ],
+        KeysetState::Orphaned { .. } => &[
+            "ehash_keyset_calculating",
+            "ehash_keyset_melting",
+            "ehash_keyset_expired",
+        ],
+        KeysetState::Melting { .. } => &[
+            "ehash_keyset_calculating",
+            "ehash_keyset_orphaned",
+            "ehash_keyset_expired",
+        ],
+        KeysetState::Expired { .. } => &[
+            "ehash_keyset_calculating",
+            "ehash_keyset_orphaned",
+            "ehash_keyset_melting",
+        ],
+    };
+    for table in stale_tables {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE keyset_id = ?1"),
+            params![lc.keyset_id],
+        )
+        .map_err(StoreError::from_db)?;
+    }
+
+    // Write the new state-specific row.
+    match &lc.state {
+        KeysetState::Active => {}
+
+        KeysetState::Calculating { trigger, started_at, started_at_height } => {
+            let (trigger_type, block_hash, prev_hash, found_at_height,
+                 payment_hash, ln_amount_sats) = match trigger {
+                PayoutTrigger::BlockFound { block_hash, prev_hash, found_at_height } => (
+                    "block_found",
+                    Some(block_hash.as_slice().to_vec()),
+                    Some(prev_hash.as_slice().to_vec()),
+                    Some(*found_at_height),
+                    None::<Vec<u8>>,
+                    None::<u64>,
+                ),
+                PayoutTrigger::LnPayment { payment_hash, amount_sats } => (
+                    "ln_payment",
+                    None,
+                    None,
+                    None,
+                    Some(payment_hash.as_slice().to_vec()),
+                    Some(*amount_sats),
+                ),
+            };
+            tx.execute(
+                "INSERT INTO ehash_keyset_calculating
+                     (keyset_id, trigger_type, block_hash, prev_hash, found_at_height,
+                      payment_hash, ln_amount_sats, started_at, started_at_height)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+                 ON CONFLICT(keyset_id) DO UPDATE SET
+                     trigger_type=excluded.trigger_type,
+                     block_hash=excluded.block_hash,
+                     prev_hash=excluded.prev_hash,
+                     found_at_height=excluded.found_at_height,
+                     payment_hash=excluded.payment_hash,
+                     ln_amount_sats=excluded.ln_amount_sats,
+                     started_at=excluded.started_at,
+                     started_at_height=excluded.started_at_height",
+                params![
+                    lc.keyset_id, trigger_type,
+                    block_hash, prev_hash, found_at_height,
+                    payment_hash, ln_amount_sats,
+                    started_at, started_at_height
+                ],
+            )
+            .map_err(StoreError::from_db)?;
+        }
+
+        KeysetState::Orphaned { orphaned_at, original_block_hash } => {
+            tx.execute(
+                "INSERT INTO ehash_keyset_orphaned
+                     (keyset_id, orphaned_at, original_block_hash)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(keyset_id) DO UPDATE SET
+                     orphaned_at=excluded.orphaned_at,
+                     original_block_hash=excluded.original_block_hash",
+                params![lc.keyset_id, orphaned_at, original_block_hash.as_slice()],
+            )
+            .map_err(StoreError::from_db)?;
+        }
+
+        KeysetState::Melting {
+            ehash_to_sat_ratio,
+            available_sats,
+            total_ehash,
+            min_melt_sats,
+            entered_at,
+            bucketed_keysets,
+            paid_out_sats,
+            redeemed_ehash,
+        } => {
+            tx.execute(
+                "INSERT INTO ehash_keyset_melting
+                     (keyset_id, ehash_to_sat_ratio, available_sats, total_ehash,
+                      min_melt_sats, entered_at, paid_out_sats, redeemed_ehash)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+                 ON CONFLICT(keyset_id) DO UPDATE SET
+                     ehash_to_sat_ratio=excluded.ehash_to_sat_ratio,
+                     available_sats=excluded.available_sats,
+                     total_ehash=excluded.total_ehash,
+                     min_melt_sats=excluded.min_melt_sats,
+                     entered_at=excluded.entered_at,
+                     paid_out_sats=excluded.paid_out_sats,
+                     redeemed_ehash=excluded.redeemed_ehash",
+                params![
+                    lc.keyset_id, ehash_to_sat_ratio, available_sats, total_ehash,
+                    min_melt_sats, entered_at, paid_out_sats, redeemed_ehash
+                ],
+            )
+            .map_err(StoreError::from_db)?;
+
+            // Sync bucketed keysets: delete then re-insert.
+            tx.execute(
+                "DELETE FROM ehash_keyset_bucketed WHERE melting_keyset_id = ?1",
+                params![lc.keyset_id],
+            )
+            .map_err(StoreError::from_db)?;
+            for orphan_id in bucketed_keysets {
+                tx.execute(
+                    "INSERT OR IGNORE INTO ehash_keyset_bucketed
+                         (melting_keyset_id, orphan_keyset_id)
+                     VALUES (?1, ?2)",
+                    params![lc.keyset_id, orphan_id],
+                )
+                .map_err(StoreError::from_db)?;
+            }
+        }
+
+        KeysetState::Expired { expired_at, unredeemed_ehash, unredeemed_sats } => {
+            tx.execute(
+                "INSERT INTO ehash_keyset_expired
+                     (keyset_id, expired_at, unredeemed_ehash, unredeemed_sats)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(keyset_id) DO UPDATE SET
+                     expired_at=excluded.expired_at,
+                     unredeemed_ehash=excluded.unredeemed_ehash,
+                     unredeemed_sats=excluded.unredeemed_sats",
+                params![lc.keyset_id, expired_at, unredeemed_ehash, unredeemed_sats],
+            )
+            .map_err(StoreError::from_db)?;
+        }
+    }
+
+    tx.commit().map_err(StoreError::from_db)?;
+    debug!("Wrote keyset {} (state={})", lc.keyset_id, state_str);
+    Ok(())
+}
+
+fn stats_sync(conn: &Connection) -> Result<StoreStats, StoreError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT state, COUNT(*), SUM(total_issued_ehash)
+             FROM ehash_keysets GROUP BY state",
+        )
+        .map_err(StoreError::from_db)?;
+
+    let mut stats = StoreStats::default();
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, usize>(1)?, r.get::<_, u64>(2)?))
+        })
+        .map_err(StoreError::from_db)?;
+
+    for row in rows {
+        let (state, count, issued) = row.map_err(StoreError::from_db)?;
+        stats.total_issued_ehash += issued;
+        match state.as_str() {
+            "active"      => stats.active      = count,
+            "calculating" => stats.calculating  = count,
+            "orphaned"    => stats.orphaned     = count,
+            "melting"     => stats.melting      = count,
+            "expired"     => stats.expired      = count,
+            _ => {}
+        }
+    }
+
+    stats.orphan_bucket_size = conn
+        .query_row("SELECT COUNT(*) FROM ehash_orphan_bucket", [], |r| r.get(0))
+        .map_err(StoreError::from_db)?;
+
+    stats.chain_tips_stored = conn
+        .query_row("SELECT COUNT(*) FROM ehash_chain_tips", [], |r| r.get(0))
+        .map_err(StoreError::from_db)?;
+
+    stats.current_height = conn
+        .query_row("SELECT COALESCE(MAX(height), 0) FROM ehash_chain_tips", [], |r| r.get(0))
+        .map_err(StoreError::from_db)?;
+
+    Ok(stats)
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+fn state_discriminant(state: &KeysetState) -> &'static str {
+    match state {
+        KeysetState::Active             => "active",
+        KeysetState::Calculating { .. } => "calculating",
+        KeysetState::Orphaned { .. }    => "orphaned",
+        KeysetState::Melting { .. }     => "melting",
+        KeysetState::Expired { .. }     => "expired",
+    }
+}
+
+fn blob_to_hash32(blob: Option<Vec<u8>>, field: &str) -> Result<[u8; 32], StoreError> {
+    let b = blob.ok_or_else(|| StoreError::Serialization(format!("{field} is NULL")))?;
+    b.try_into()
+        .map_err(|_| StoreError::Serialization(format!("{field} is not 32 bytes")))
+}
+
+// ---------------------------------------------------------------------------
+// StoreStats
+// ---------------------------------------------------------------------------
 
 /// Store statistics.
 #[derive(Debug, Clone, Default)]
@@ -327,29 +873,45 @@ impl std::fmt::Display for StoreStats {
     }
 }
 
-/// Errors from the keyset store.
-#[derive(Debug, Clone, thiserror::Error)]
+// ---------------------------------------------------------------------------
+// StoreError
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("Keyset not found: {0}")]
     NotFound(KeysetId),
 
-    #[error("IO error: {0}")]
-    Io(String),
+    #[error("Database error: {0}")]
+    Db(#[from] rusqlite::Error),
 
     #[error("Serialization error: {0}")]
     Serialization(String),
 }
 
+impl StoreError {
+    fn from_db(e: rusqlite::Error) -> Self {
+        StoreError::Db(e)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn in_memory_store() -> KeysetStore {
+        KeysetStore::new_in_memory()
+    }
+
     #[tokio::test]
     async fn test_create_and_get() {
-        let store = KeysetStore::new(None);
+        let store = in_memory_store();
         let lifecycle = KeysetLifecycle::new_active("test_keyset".to_string());
-
-        store.upsert(lifecycle.clone()).await.unwrap();
+        store.upsert(lifecycle).await.unwrap();
 
         let retrieved = store.get(&"test_keyset".to_string()).await;
         assert!(retrieved.is_some());
@@ -358,16 +920,12 @@ mod tests {
 
     #[tokio::test]
     async fn test_get_active() {
-        let store = KeysetStore::new(None);
-
-        // No active keyset yet
+        let store = in_memory_store();
         assert!(store.get_active().await.is_none());
 
-        // Add an active keyset
         let lifecycle = KeysetLifecycle::new_active("test_keyset".to_string());
         store.upsert(lifecycle).await.unwrap();
 
-        // Now we have one
         let active = store.get_active().await;
         assert!(active.is_some());
         assert!(active.unwrap().state.is_active());
@@ -375,35 +933,27 @@ mod tests {
 
     #[tokio::test]
     async fn test_record_issued() {
-        let store = KeysetStore::new(None);
+        let store = in_memory_store();
         let lifecycle = KeysetLifecycle::new_active("test_keyset".to_string());
         store.upsert(lifecycle).await.unwrap();
 
-        let total = store
-            .record_issued(&"test_keyset".to_string(), 1000)
-            .await
-            .unwrap();
+        let total = store.record_issued(&"test_keyset".to_string(), 1000).await.unwrap();
         assert_eq!(total, 1000);
 
-        let total = store
-            .record_issued(&"test_keyset".to_string(), 500)
-            .await
-            .unwrap();
+        let total = store.record_issued(&"test_keyset".to_string(), 500).await.unwrap();
         assert_eq!(total, 1500);
     }
 
     #[tokio::test]
     async fn test_orphan_bucket() {
-        let store = KeysetStore::new(None);
+        let store = in_memory_store();
 
-        store
-            .add_to_orphan_bucket("keyset1".to_string())
-            .await
-            .unwrap();
-        store
-            .add_to_orphan_bucket("keyset2".to_string())
-            .await
-            .unwrap();
+        // Insert keysets first (FK constraint)
+        store.upsert(KeysetLifecycle::new_active("keyset1".to_string())).await.unwrap();
+        store.upsert(KeysetLifecycle::new_active("keyset2".to_string())).await.unwrap();
+
+        store.add_to_orphan_bucket("keyset1".to_string()).await.unwrap();
+        store.add_to_orphan_bucket("keyset2".to_string()).await.unwrap();
 
         let bucket = store.get_orphan_bucket().await;
         assert_eq!(bucket.len(), 2);
@@ -411,15 +961,14 @@ mod tests {
         let cleared = store.clear_orphan_bucket().await.unwrap();
         assert_eq!(cleared.len(), 2);
 
-        let bucket = store.get_orphan_bucket().await;
-        assert!(bucket.is_empty());
+        assert!(store.get_orphan_bucket().await.is_empty());
     }
 
     #[tokio::test]
     async fn test_chain_tips() {
-        let store = KeysetStore::new(None);
-        let hash1 = [0x41; 32];
-        let hash2 = [0x42; 32];
+        let store = in_memory_store();
+        let hash1 = [0x41u8; 32];
+        let hash2 = [0x42u8; 32];
 
         store.record_chain_tip(100, hash1).await.unwrap();
         store.record_chain_tip(101, hash2).await.unwrap();
@@ -432,49 +981,37 @@ mod tests {
 
     #[tokio::test]
     async fn test_find_block_in_chain() {
-        let store = KeysetStore::new(None);
-        let hash = [0x42; 32];
-
+        let store = in_memory_store();
+        let hash = [0x42u8; 32];
         store.record_chain_tip(100, hash).await.unwrap();
 
         assert_eq!(store.find_block_in_chain(&hash).await, Some(100));
-        assert_eq!(store.find_block_in_chain(&[0x00; 32]).await, None);
+        assert_eq!(store.find_block_in_chain(&[0x00u8; 32]).await, None);
     }
 
     #[tokio::test]
     async fn test_prune_chain_tips() {
-        let store = KeysetStore::new(None);
-
-        // Add tips at heights 100-110 (11 tips total)
-        for i in 100..=110 {
+        let store = in_memory_store();
+        for i in 100u64..=110 {
             store.record_chain_tip(i, [i as u8; 32]).await.unwrap();
         }
-
-        // Prune, keeping only last 5 blocks
-        // Current height = 110, cutoff = 110 - 5 = 105
-        // Keep heights >= 105 (105, 106, 107, 108, 109, 110) = 6 tips
-        // Prune heights < 105 (100, 101, 102, 103, 104) = 5 tips
+        // keep_blocks=5: prune heights < MAX(110) - 5 = 105 → prune 100-104
         let pruned = store.prune_chain_tips(5).await.unwrap();
-        assert_eq!(pruned, 5); // Heights 100-104 pruned
+        assert_eq!(pruned, 5);
 
-        // Check remaining
         assert!(store.get_chain_tip(104).await.is_none());
         assert!(store.get_chain_tip(105).await.is_some());
     }
 
     #[tokio::test]
     async fn test_stats() {
-        let store = KeysetStore::new(None);
-
+        let store = in_memory_store();
         let mut lifecycle = KeysetLifecycle::new_active("keyset1".to_string());
         lifecycle.record_issued(1000);
         store.upsert(lifecycle).await.unwrap();
 
-        store
-            .add_to_orphan_bucket("orphan1".to_string())
-            .await
-            .unwrap();
-        store.record_chain_tip(100, [0x42; 32]).await.unwrap();
+        store.add_to_orphan_bucket("keyset1".to_string()).await.unwrap();
+        store.record_chain_tip(100, [0x42u8; 32]).await.unwrap();
 
         let stats = store.stats().await;
         assert_eq!(stats.active, 1);
@@ -482,5 +1019,132 @@ mod tests {
         assert_eq!(stats.orphan_bucket_size, 1);
         assert_eq!(stats.chain_tips_stored, 1);
         assert_eq!(stats.current_height, 100);
+    }
+
+    #[tokio::test]
+    async fn test_state_roundtrip_calculating_block() {
+        let store = in_memory_store();
+        let mut lc = KeysetLifecycle::new_active("ks".to_string());
+        lc.transition_to_calculating_block([0x01; 32], [0x02; 32], 42).unwrap();
+        store.upsert(lc).await.unwrap();
+
+        let loaded = store.get(&"ks".to_string()).await.unwrap();
+        match loaded.state {
+            KeysetState::Calculating {
+                trigger: PayoutTrigger::BlockFound { block_hash, prev_hash, found_at_height },
+                started_at_height,
+                ..
+            } => {
+                assert_eq!(block_hash, [0x01; 32]);
+                assert_eq!(prev_hash, [0x02; 32]);
+                assert_eq!(found_at_height, 42);
+                assert_eq!(started_at_height, 42);
+            }
+            other => panic!("unexpected state: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_state_roundtrip_calculating_ln() {
+        let store = in_memory_store();
+        let mut lc = KeysetLifecycle::new_active("ks".to_string());
+        lc.transition_to_calculating_ln([0x03; 32], 1_000_000).unwrap();
+        store.upsert(lc).await.unwrap();
+
+        let loaded = store.get(&"ks".to_string()).await.unwrap();
+        match loaded.state {
+            KeysetState::Calculating {
+                trigger: PayoutTrigger::LnPayment { payment_hash, amount_sats },
+                ..
+            } => {
+                assert_eq!(payment_hash, [0x03; 32]);
+                assert_eq!(amount_sats, 1_000_000);
+            }
+            other => panic!("unexpected state: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_state_roundtrip_orphaned() {
+        let store = in_memory_store();
+        let mut lc = KeysetLifecycle::new_active("ks".to_string());
+        lc.transition_to_calculating_block([0x01; 32], [0x02; 32], 10).unwrap();
+        lc.transition_to_orphaned([0x01; 32]).unwrap();
+        store.upsert(lc).await.unwrap();
+
+        let loaded = store.get(&"ks".to_string()).await.unwrap();
+        match loaded.state {
+            KeysetState::Orphaned { original_block_hash, .. } => {
+                assert_eq!(original_block_hash, [0x01; 32]);
+            }
+            other => panic!("unexpected state: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_state_roundtrip_melting_with_bucketed() {
+        let store = in_memory_store();
+
+        // Insert orphan keyset first (FK for bucketed)
+        store.upsert(KeysetLifecycle::new_active("orphan_ks".to_string())).await.unwrap();
+
+        let mut lc = KeysetLifecycle::new_active("ks".to_string());
+        lc.transition_to_calculating_block([0x01; 32], [0x02; 32], 10).unwrap();
+        lc.transition_to_melting(0.98, 980_000, 1_000_000, 1000, vec!["orphan_ks".to_string()])
+            .unwrap();
+        store.upsert(lc).await.unwrap();
+
+        let loaded = store.get(&"ks".to_string()).await.unwrap();
+        match loaded.state {
+            KeysetState::Melting { ehash_to_sat_ratio, available_sats, bucketed_keysets, .. } => {
+                assert!((ehash_to_sat_ratio - 0.98).abs() < f64::EPSILON);
+                assert_eq!(available_sats, 980_000);
+                assert_eq!(bucketed_keysets, vec!["orphan_ks"]);
+            }
+            other => panic!("unexpected state: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_state_roundtrip_expired() {
+        let store = in_memory_store();
+        let mut lc = KeysetLifecycle::new_active("ks".to_string());
+        lc.record_issued(1_000_000);
+        lc.transition_to_calculating_block([0x01; 32], [0x02; 32], 10).unwrap();
+        lc.transition_to_melting(0.98, 980_000, 1_000_000, 1000, vec![]).unwrap();
+        lc.record_redemption(100_000, 98_000).unwrap();
+        lc.transition_to_expired().unwrap();
+        store.upsert(lc).await.unwrap();
+
+        let loaded = store.get(&"ks".to_string()).await.unwrap();
+        match loaded.state {
+            KeysetState::Expired { unredeemed_ehash, unredeemed_sats, .. } => {
+                assert_eq!(unredeemed_ehash, 900_000);
+                assert_eq!(unredeemed_sats, 882_000);
+            }
+            other => panic!("unexpected state: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_state_cleanup_on_transition() {
+        let store = in_memory_store();
+        let mut lc = KeysetLifecycle::new_active("ks".to_string());
+        lc.transition_to_calculating_block([0x01; 32], [0x02; 32], 10).unwrap();
+        store.upsert(lc.clone()).await.unwrap();
+
+        // Transition to melting — calculating row should be cleaned up
+        lc.transition_to_melting(1.0, 1000, 1000, 10, vec![]).unwrap();
+        store.update(lc).await.unwrap();
+
+        let conn = store.conn.lock().unwrap();
+        let calc_count: usize = conn
+            .query_row(
+                "SELECT COUNT(*) FROM ehash_keyset_calculating WHERE keyset_id = 'ks'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(calc_count, 0, "calculating row should be gone after melting transition");
     }
 }

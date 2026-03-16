@@ -54,6 +54,9 @@ axum = { workspace = true }
 tower = { workspace = true }
 tower-http = { workspace = true }
 
+# SQLite (same version as cdk-sqlite to ensure Cargo unifies to one copy)
+rusqlite = { version = "0.31", features = ["bundled"] }
+
 # Utilities
 hex = "0.4"
 thiserror = { workspace = true }
