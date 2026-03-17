@@ -37,10 +37,6 @@ pub struct DevConfig {
     #[serde(default)]
     pub jds: JdsConfig,
 
-    /// Template Provider configuration
-    #[serde(default)]
-    pub template_provider: TemplateProviderConfig,
-
     /// ehash-jdc configuration
     #[serde(default)]
     pub jdc: JdcConfig,
@@ -71,7 +67,6 @@ impl Default for DevConfig {
             bitcoind: BitcoindConfig::default(),
             pool: PoolConfig::default(),
             jds: JdsConfig::default(),
-            template_provider: TemplateProviderConfig::default(),
             jdc: JdcConfig::default(),
             translator: TranslatorConfig::default(),
             mujina: MujinaConfig::default(),
@@ -140,8 +135,7 @@ impl DevConfig {
     /// When `data_dir_is_user_specified` is false (auto-generated temp dir),
     /// ports are allocated dynamically using the portalloc crate.
     ///
-    /// Note: Pool and JDC connect to bitcoin-node via IPC socket, so no
-    /// template_provider port is needed.
+    /// Note: Pool and JDC connect to bitcoin-node via IPC socket.
     pub fn allocate_ports(&mut self) -> anyhow::Result<()> {
         // Count how many ports we need
         // bitcoind: rpc + p2p + p2p_localhost + zmq_block + zmq_tx = 5
@@ -427,35 +421,6 @@ fn default_jds_bin() -> String {
 
 fn default_jds_port() -> u16 {
     34264
-}
-
-/// Template Provider configuration.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TemplateProviderConfig {
-    /// Path to template provider binary
-    #[serde(default = "default_tp_bin")]
-    pub bin: String,
-
-    /// Listening port
-    #[serde(default = "default_tp_port")]
-    pub port: u16,
-}
-
-impl Default for TemplateProviderConfig {
-    fn default() -> Self {
-        Self {
-            bin: default_tp_bin(),
-            port: default_tp_port(),
-        }
-    }
-}
-
-fn default_tp_bin() -> String {
-    "sv2-tp".to_string()
-}
-
-fn default_tp_port() -> u16 {
-    8442
 }
 
 /// ehash-jdc configuration.

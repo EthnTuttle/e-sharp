@@ -6,7 +6,6 @@
 //! - Bitcoin Core (regtest)
 //! - SV2 Pool (from sv2-apps)
 //! - JDS (Job Declarator Server from sv2-apps)
-//! - Template Provider (from sv2-apps)
 //! - ehash-jdc (ehash-aware Job Declarator Client)
 //! - ehash-translator (ehash-aware SV1->SV2 translator)
 //!
