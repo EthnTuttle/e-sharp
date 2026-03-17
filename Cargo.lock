@@ -1522,7 +1522,6 @@ dependencies = [
  "clap 4.5.54",
  "dirs 6.0.0",
  "ehash-core",
- "ehash-utils",
  "hex",
  "rand 0.8.5",
  "reqwest 0.11.27",
@@ -1541,7 +1540,6 @@ name = "ehash-core"
 version = "0.1.0"
 dependencies = [
  "bech32",
- "ehash-utils",
  "parsers_sv2",
  "serde",
  "thiserror 2.0.17",
@@ -1559,7 +1557,6 @@ dependencies = [
  "clap 4.5.54",
  "ehash-cli",
  "ehash-core",
- "ehash-utils",
  "futures",
  "hex",
  "nix",
@@ -1645,18 +1642,6 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "test-log",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "ehash-utils"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror 2.0.17",
  "tokio",
  "tracing",
  "tracing-subscriber",

@@ -15,7 +15,6 @@ path = "src/main.rs"
 
 [dependencies]
 ehash-core = { workspace = true }
-ehash-utils = { workspace = true }
 cashu = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }

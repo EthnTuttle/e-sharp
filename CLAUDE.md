@@ -15,7 +15,6 @@ e#/
 │   ├── ehash-dev/        # Development environment orchestrator
 │   ├── ehash-cli/        # CLI wallet: quotes, minting, melt, send/receive
 │   ├── ehash-tests/      # E2E and integration tests
-│   ├── ehash-utils/      # Shared utilities
 │   └── portalloc/        # Dynamic port allocation for tests
 ├── forks/
 │   ├── stratum/          # PioneerHash/stratum fork (submodule)

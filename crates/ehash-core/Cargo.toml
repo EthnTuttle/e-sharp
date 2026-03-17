@@ -6,7 +6,6 @@ license.workspace = true
 description = "Core logic: Integrates stratum + cdk for ehash"
 
 [dependencies]
-ehash-utils = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 serde = { workspace = true }
