@@ -93,14 +93,6 @@ impl KeysetStore {
         })
     }
 
-    /// Get all keysets in Orphaned state.
-    #[cfg(any(test, feature = "test-utils"))]
-    pub async fn get_orphaned(&self) -> Vec<KeysetLifecycle> {
-        self.get_by_state_str(Some("orphaned")).unwrap_or_else(|e| {
-            tracing::error!("store.get_orphaned: {e}"); vec![]
-        })
-    }
-
     // -----------------------------------------------------------------------
     // Write methods
     // -----------------------------------------------------------------------
@@ -229,7 +221,7 @@ impl KeysetStore {
         .unwrap_or_else(|e| { tracing::error!("store.current_height: {e}"); 0 })
     }
 
-    #[cfg(any(test, feature = "test-utils"))]
+    #[cfg(test)]
     pub async fn get_chain_tip(&self, height: u64) -> Option<[u8; 32]> {
         let conn = self.conn.lock().unwrap();
         let blob: Vec<u8> = conn
@@ -270,7 +262,7 @@ impl KeysetStore {
         }
     }
 
-    #[cfg(any(test, feature = "test-utils"))]
+    #[cfg(test)]
     pub async fn find_block_in_chain(&self, block_hash: &[u8; 32]) -> Option<u64> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -301,7 +293,7 @@ impl KeysetStore {
     // Stats
     // -----------------------------------------------------------------------
 
-    #[cfg(any(test, feature = "test-utils"))]
+    #[cfg(test)]
     pub async fn stats(&self) -> StoreStats {
         let conn = self.conn.lock().unwrap();
         stats_sync(&conn).unwrap_or_else(|e| {
@@ -801,7 +793,7 @@ fn write_lifecycle(
     Ok(())
 }
 
-#[cfg(any(test, feature = "test-utils"))]
+#[cfg(test)]
 fn stats_sync(conn: &Connection) -> Result<StoreStats, StoreError> {
     let mut stmt = conn
         .prepare(
@@ -870,6 +862,7 @@ fn blob_to_hash32(blob: Option<Vec<u8>>, field: &str) -> Result<[u8; 32], StoreE
 // ---------------------------------------------------------------------------
 
 /// Store statistics.
+#[cfg(test)]
 #[derive(Debug, Clone, Default)]
 pub struct StoreStats {
     pub active: usize,
@@ -883,6 +876,7 @@ pub struct StoreStats {
     pub current_height: u64,
 }
 
+#[cfg(test)]
 impl std::fmt::Display for StoreStats {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
