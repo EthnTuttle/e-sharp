@@ -608,6 +608,12 @@ impl KeysetLifecycleManager {
             .map_err(|e| ManagerError::RotateFailed(e))
     }
 
+    /// Returns the most recently recorded chain tip as (height, prev_hash).
+    /// Returns None if no chain tip has been recorded yet.
+    pub async fn latest_chain_tip(&self) -> Option<(u64, [u8; 32])> {
+        self.store.latest_chain_tip().await.ok().flatten()
+    }
+
     /// Run periodic maintenance tasks.
     /// Should be called from a background task.
     pub async fn run_maintenance(&self) -> Result<MaintenanceReport, ManagerError> {

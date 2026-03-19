@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use anyhow::Context;
 use clap::{Parser, Subcommand};
 use ehash_dev::{DevConfig, DevEnvironment};
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
@@ -85,8 +86,17 @@ async fn main() -> anyhow::Result<()> {
 
     match args.command {
         Commands::Up => {
-            let mut env = DevEnvironment::new(config);
+            let mut env = DevEnvironment::new(config.clone());
             env.start().await?;
+
+            // Write PID file so `down` can find and stop these processes
+            let pid_file = config.link_dir.join("pids.json");
+            let pids = env.running_pids();
+            if !pids.is_empty() {
+                if let Ok(json) = serde_json::to_string_pretty(&pids) {
+                    let _ = tokio::fs::write(&pid_file, json).await;
+                }
+            }
 
             println!("\nPress Ctrl+C to stop all services...\n");
 
@@ -103,14 +113,65 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
 
+            let _ = tokio::fs::remove_file(&pid_file).await;
             env.stop().await?;
         }
 
         Commands::Down => {
-            let mut env = DevEnvironment::new(config);
-            // TODO: Find running processes by PID file
-            println!("Stopping services...");
-            env.stop().await?;
+            let pid_file = config.link_dir.join("pids.json");
+
+            if !pid_file.exists() {
+                println!(
+                    "No running ehash-dev instance found (no PID file at {})",
+                    pid_file.display()
+                );
+                return Ok(());
+            }
+
+            let json = tokio::fs::read_to_string(&pid_file)
+                .await
+                .context("Failed to read PID file")?;
+            let pids: std::collections::HashMap<String, u32> =
+                serde_json::from_str(&json).context("Failed to parse PID file")?;
+
+            if pids.is_empty() {
+                println!("No processes to stop.");
+                let _ = tokio::fs::remove_file(&pid_file).await;
+                return Ok(());
+            }
+
+            println!("Stopping {} service(s)...", pids.len());
+
+            for (name, pid) in &pids {
+                use nix::sys::signal::{Signal, kill};
+                use nix::unistd::Pid;
+                let nix_pid = Pid::from_raw(*pid as i32);
+                match kill(nix_pid, Signal::SIGTERM) {
+                    Ok(_) => println!("  Sent SIGTERM to {} (PID {})", name, pid),
+                    Err(nix::errno::Errno::ESRCH) => {
+                        println!("  {} (PID {}) already stopped", name, pid)
+                    }
+                    Err(e) => eprintln!("  Failed to stop {} (PID {}): {}", name, pid, e),
+                }
+            }
+
+            // Wait for graceful shutdown
+            tokio::time::sleep(tokio::time::Duration::from_secs(3)).await;
+
+            // SIGKILL any survivors
+            for (name, pid) in &pids {
+                use nix::sys::signal::{Signal, kill};
+                use nix::unistd::Pid;
+                let nix_pid = Pid::from_raw(*pid as i32);
+                // kill with None = existence check (signal 0)
+                if kill(nix_pid, None).is_ok() {
+                    eprintln!("  {} (PID {}) still running, sending SIGKILL", name, pid);
+                    let _ = kill(nix_pid, Signal::SIGKILL);
+                }
+            }
+
+            let _ = tokio::fs::remove_file(&pid_file).await;
+            println!("Done.");
         }
 
         Commands::Status => {
@@ -175,25 +236,67 @@ async fn main() -> anyhow::Result<()> {
 }
 
 async fn tail_log(path: &PathBuf, lines: usize, follow: bool) -> anyhow::Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncSeekExt, BufReader};
+
     if !path.exists() {
         println!("Log file not found: {}", path.display());
         return Ok(());
     }
 
+    // Read and display the initial tail
     let content = tokio::fs::read_to_string(path).await?;
     let all_lines: Vec<&str> = content.lines().collect();
     let start = all_lines.len().saturating_sub(lines);
-
     for line in &all_lines[start..] {
         println!("{}", line);
     }
 
-    if follow {
-        // TODO: Implement proper follow with inotify or polling
-        println!(
-            "(follow mode not yet implemented, showing last {} lines)",
-            lines
-        );
+    if !follow {
+        return Ok(());
+    }
+
+    // Follow mode: poll for new content
+    let mut file = tokio::fs::File::open(path).await?;
+    // Seek to end of current content
+    let end_pos = file.seek(std::io::SeekFrom::End(0)).await?;
+    let mut last_pos = end_pos;
+
+    loop {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {
+                break;
+            }
+            _ = tokio::time::sleep(tokio::time::Duration::from_millis(250)) => {
+                // Check if file has grown
+                let metadata = match tokio::fs::metadata(path).await {
+                    Ok(m) => m,
+                    Err(_) => continue,
+                };
+                let current_size = metadata.len();
+
+                if current_size > last_pos {
+                    file.seek(std::io::SeekFrom::Start(last_pos)).await?;
+                    let mut reader = BufReader::new(&mut file);
+                    let mut line = String::new();
+                    loop {
+                        line.clear();
+                        match reader.read_line(&mut line).await {
+                            Ok(0) => break, // EOF
+                            Ok(_) => {
+                                // Lines from the log file already include \n
+                                print!("{}", line);
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    last_pos = current_size;
+                } else if current_size < last_pos {
+                    // File was truncated/rotated — reopen from beginning
+                    file = tokio::fs::File::open(path).await?;
+                    last_pos = 0;
+                }
+            }
+        }
     }
 
     Ok(())

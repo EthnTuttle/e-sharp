@@ -220,13 +220,36 @@ impl MintPayment for EhashMeltPayment {
             )));
         }
 
-        // If we have a bolt11 request and LN backend, get the actual fee
-        let fee_sats = if let (Some(_bolt11), Some(_ln)) =
+        // If we have a bolt11 request and LN backend, get the actual fee estimate.
+        // CdkLdkNode::get_payment_quote() only handles Bolt11 options (not Custom),
+        // so we construct Bolt11 options from the invoice string.
+        let fee_sats = if let (Some(ref invoice_str), Some(ln)) =
             (bolt11_request.as_ref(), self.ln_backend.read().await.as_ref())
         {
-            // TODO: Query LN backend for actual routing fee
-            // For now, use a fixed fee estimate
-            0u64
+            match invoice_str.parse::<cdk_common::Bolt11Invoice>() {
+                Ok(bolt11) => {
+                    let bolt11_opts = cdk_common::payment::Bolt11OutgoingPaymentOptions {
+                        bolt11,
+                        melt_options: None,
+                        max_fee_amount: None,
+                        timeout_secs: None,
+                    };
+                    match ln.get_payment_quote(
+                        &CurrencyUnit::Sat,
+                        cdk_common::payment::OutgoingPaymentOptions::Bolt11(Box::new(bolt11_opts)),
+                    ).await {
+                        Ok(quote_resp) => quote_resp.fee.value(),
+                        Err(e) => {
+                            warn!(error = %e, "Failed to get LN routing fee estimate, defaulting to 0");
+                            0u64
+                        }
+                    }
+                }
+                Err(e) => {
+                    warn!(error = %e, "Failed to parse bolt11 invoice for fee estimation, defaulting to 0");
+                    0u64
+                }
+            }
         } else {
             0u64
         };

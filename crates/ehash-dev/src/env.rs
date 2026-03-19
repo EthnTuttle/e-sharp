@@ -524,6 +524,11 @@ impl DevEnvironment {
         Ok(())
     }
 
+    /// Returns a map of running process name → PID for all currently running processes.
+    pub fn running_pids(&self) -> std::collections::HashMap<String, u32> {
+        self.manager.running_pids()
+    }
+
     /// Returns the process manager for direct access.
     pub fn manager(&self) -> &ProcessManager {
         &self.manager

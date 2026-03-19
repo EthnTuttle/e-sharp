@@ -145,6 +145,19 @@ impl ProcessManager {
             .collect()
     }
 
+    /// Returns a map of running process name → PID for all currently running processes.
+    pub fn running_pids(&self) -> std::collections::HashMap<String, u32> {
+        self.startup_order
+            .iter()
+            .filter_map(|name| {
+                self.processes
+                    .get(name)
+                    .and_then(|h| h.pid())
+                    .map(|pid| (name.clone(), pid))
+            })
+            .collect()
+    }
+
     /// Waits for all processes to exit.
     pub async fn wait_all(&mut self) -> anyhow::Result<()> {
         for name in &self.startup_order {

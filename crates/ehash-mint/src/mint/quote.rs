@@ -85,10 +85,14 @@ impl QuoteRecord {
             .map(|pk| pk.to_string())
             .unwrap_or_default();
 
-        // Check if block found (encoded in request or we can check amount)
-        // For now, we don't have this info in the CDK quote, so default to false
-        // TODO: Store block_found in quote metadata
-        let block_found = false;
+        // block_found is stored in extra_json when the quote was created from a block-finding share.
+        // Defaults to false for quotes created before this field was introduced.
+        let block_found = quote
+            .extra_json
+            .as_ref()
+            .and_then(|v| v.get("block_found"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
 
         QuoteRecord {
             quote_id: quote.id.to_string(),

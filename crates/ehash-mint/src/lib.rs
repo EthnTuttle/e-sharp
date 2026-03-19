@@ -192,10 +192,8 @@ impl EhashMintDaemon {
         info!("Mint fee: {}%", self.settings.keyset.mint_fee_percent);
 
         // Initialize CDK mint for HTTP API and share processing
-        // Use a deterministic seed derived from the authority secret key for now
-        // TODO: Make seed configurable or use proper key derivation
-        let seed = self.settings.sv2.authority_secret_key_bytes()
-            .expect("Already validated in new()");
+        let seed = self.settings.mint.seed_bytes(&self.settings.sv2)
+            .map_err(|e| crate::Error::InvalidConfig(format!("Failed to derive mint seed: {}", e)))?;
         
         let cdk_mint = Arc::new(EhashCdkMint::new(
             self.settings.mint.clone(),
@@ -492,13 +490,16 @@ impl EhashMintDaemon {
                 "Processing block found event"
             );
 
-            // For now, use the share_hash as a placeholder for block_hash
-            // In a real implementation, we'd get the actual block hash from the chain
-            // The prev_hash would come from the SetNewPrevHash that triggered this block
-            // TODO: Get actual block hash and prev_hash from chain tracking
+            // The share hash IS the block hash for a winning share that met the difficulty threshold.
             let block_hash = event.share_hash;
-            let prev_hash = [0u8; 32]; // Placeholder - will be filled by chain tip tracking
-            let height = 0u64; // Placeholder - will be filled by chain tip tracking
+
+            // Look up the latest known chain tip for prev_hash and height.
+            // BlockFoundReport arrives before ChainTipUpdate (miner submits share before
+            // SetNewPrevHash propagates), so this will correctly reflect the pre-block chain state.
+            let (height, prev_hash) = keyset_manager
+                .latest_chain_tip()
+                .await
+                .unwrap_or((0u64, [0u8; 32]));
 
             match keyset_manager.handle_block_found(block_hash, prev_hash, height).await {
                 Ok(new_keyset_id) => {

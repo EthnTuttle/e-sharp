@@ -195,7 +195,11 @@ impl EhashCdkMint {
             now,
             vec![],
             vec![],
-            None, // extra_json
+            if report.block_found {
+                Some(serde_json::json!({"block_found": true}))
+            } else {
+                None
+            }, // extra_json
         );
 
         // Store quote in database first (without payment)

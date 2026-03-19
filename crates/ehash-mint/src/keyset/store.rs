@@ -244,6 +244,30 @@ impl KeysetStore {
             .ok()
     }
 
+    /// Returns the most recently recorded chain tip as (height, prev_hash).
+    /// Returns None if no chain tip has been recorded yet.
+    pub async fn latest_chain_tip(&self) -> Result<Option<(u64, [u8; 32])>, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        let row: Option<(u64, Vec<u8>)> = conn
+            .query_row(
+                "SELECT height, prev_hash FROM ehash_chain_tips ORDER BY height DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(StoreError::from_db)?;
+
+        match row {
+            None => Ok(None),
+            Some((height, blob)) => {
+                let prev_hash = blob.try_into().map_err(|_| {
+                    StoreError::Serialization("prev_hash is not 32 bytes".to_string())
+                })?;
+                Ok(Some((height, prev_hash)))
+            }
+        }
+    }
+
     pub async fn find_block_in_chain(&self, block_hash: &[u8; 32]) -> Option<u64> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(

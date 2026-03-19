@@ -191,6 +191,12 @@ pub struct MintConfig {
     /// Quote expiry time in seconds
     #[serde(default = "default_quote_expiry_secs")]
     pub quote_expiry_secs: u64,
+
+    /// Optional explicit seed for CDK mint key derivation (hex-encoded 32 bytes).
+    /// If not set, a seed is derived from the authority secret key using SHA-256
+    /// domain separation (safe but less configurable).
+    #[serde(default)]
+    pub mint_seed: Option<String>,
 }
 
 impl MintConfig {
@@ -199,6 +205,30 @@ impl MintConfig {
         format!("{}:{}", self.listen_host, self.listen_port)
             .parse()
             .expect("Invalid mint listen address")
+    }
+
+    /// Returns the 32-byte seed for CDK mint key derivation.
+    /// If `mint_seed` is configured, uses that directly.
+    /// Otherwise, derives a seed from the authority secret key using SHA-256 domain separation.
+    pub fn seed_bytes(&self, sv2: &Sv2Config) -> Result<[u8; 32], crate::Error> {
+        if let Some(ref hex_seed) = self.mint_seed {
+            let bytes = hex::decode(hex_seed).map_err(|e| {
+                crate::Error::InvalidPubkey(format!("Invalid mint_seed hex: {}", e))
+            })?;
+            bytes
+                .try_into()
+                .map_err(|_| crate::Error::InvalidPubkey("mint_seed must be 32 bytes".to_string()))
+        } else {
+            // Derive seed via SHA-256 domain separation from the authority secret key.
+            // This ensures the CDK mint key is cryptographically separated from the
+            // Sv2 Noise transport key even though they share the same source material.
+            use sha2::{Digest, Sha256};
+            let authority_bytes = sv2.authority_secret_key_bytes()?;
+            let mut hasher = Sha256::new();
+            hasher.update(b"ehash-mint-cdk-seed");
+            hasher.update(&authority_bytes);
+            Ok(hasher.finalize().into())
+        }
     }
 }
 

@@ -63,6 +63,11 @@ block_bonus_multiplier = 100
 # Default: 86400 (24 hours)
 quote_expiry_secs = 86400
 
+# Optional: explicit 32-byte hex seed for CDK mint key derivation.
+# If not set, a seed is derived from authority_secret_key using SHA-256 domain separation.
+# Set this to ensure CDK signing keys are fully independent of the Sv2 transport key.
+# mint_seed = "your-32-byte-hex-seed-here"
+
 # ============================================================================
 # Database Configuration
 # ============================================================================
