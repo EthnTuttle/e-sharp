@@ -2,12 +2,14 @@
 #
 # This file configures the ehash-mint daemon that issues ecash tokens
 # for mining shares received from JDC via Sv2 protocol.
+#
+# Run with: ehash-mint --config example.config.toml
 
 # ============================================================================
 # Sv2 Listener Configuration
 # ============================================================================
 # The Sv2 listener accepts Noise-encrypted connections from JDC instances.
-# JDC sends EhashShareReport messages for each valid mining share.
+# JDC sends ShareReport/BlockFoundReport messages for each valid mining share.
 
 [sv2]
 # Host to listen on for Sv2 connections from JDC
@@ -31,14 +33,13 @@ authority_secret_key = "1b7e1b7e1b7e1b7e1b7e1b7e1b7e1b7e1b7e1b7e1b7e1b7e1b7e1b7e
 # ============================================================================
 # Mint Configuration
 # ============================================================================
-# The mint creates ecash quotes for mining shares.
-# Future: This will also serve the Cashu HTTP API for token redemption.
+# The mint creates ecash quotes for mining shares and serves the Cashu HTTP API.
 
 [mint]
-# Host to listen on for HTTP API (future CDK integration)
+# Host to listen on for Cashu HTTP API
 listen_host = "127.0.0.1"
 
-# Port to listen on for HTTP API
+# Port to listen on for Cashu HTTP API
 listen_port = 8092
 
 # Mint name (displayed in wallet info)
@@ -71,18 +72,58 @@ quote_expiry_secs = 86400
 # ============================================================================
 # Database Configuration
 # ============================================================================
-# Storage for quotes and share tracking.
-# Currently uses in-memory storage; database support coming with CDK integration.
+# SQLite storage for keyset lifecycle state and chain tip tracking.
 
 [database]
-# Database type: "sqlite" or "postgres" (future)
+# Database type: "sqlite" (only supported backend currently)
 type = "sqlite"
 
 # Path for SQLite database file
 path = "./ehash-mint.db"
 
-# Connection string for PostgreSQL (optional, for future use)
-# connection_string = "postgresql://user:pass@localhost/ehash_mint"
+# ============================================================================
+# Bitcoin RPC Configuration (optional)
+# ============================================================================
+# Required for solo mining mode: orphan detection, confirmation counting,
+# and coinbase value queries. Not needed for pool mining mode.
+
+# [bitcoin_rpc]
+# host = "127.0.0.1"
+# port = 18443
+# user = "bitcoin"
+# password = "bitcoin"
+
+# ============================================================================
+# LDK Lightning Configuration (optional)
+# ============================================================================
+# Enables Lightning Network payouts via LDK. When enabled, the mint can
+# accept LN payments to trigger keyset lifecycle transitions and process
+# melt (ehash-to-sats) conversions.
+
+# [ldk]
+# enabled = true
+# storage_dir = "./ldk-data"
+# listen_host = "0.0.0.0"
+# listen_port = 9735
+# # web_port = 9736        # Optional: REST API for LDK node management
+# network = "regtest"
+# fee_percent = 0.01       # 1% melt fee
+# min_fee = 10             # Minimum fee in sats
+
+# ============================================================================
+# Keyset Lifecycle Configuration (optional)
+# ============================================================================
+# Controls keyset state machine parameters. Defaults are sensible for
+# most deployments.
+
+# [keyset]
+# coinbase_maturity_blocks = 100     # Blocks before coinbase is spendable
+# melting_duration_secs = 1209600    # 2 weeks melting window
+# ln_liquidity_threshold_sats = 1000000  # 0.01 BTC triggers keyset rotation
+# mint_fee_percent = 2.0             # 2% fee on minted tokens
+# default_min_melt_sats = 1000       # Minimum melt amount in sats
+# state_check_interval_secs = 60     # How often to check keyset states
+# # mock_coinbase_sats = 5000000000  # For testing: mock coinbase value
 
 # ============================================================================
 # Logging Configuration
@@ -144,3 +185,4 @@ format = "text"
 #   EHASH_MINT__SV2__LISTEN_PORT=34267
 #   EHASH_MINT__MINT__BASE_REWARD=2000000
 #   EHASH_MINT__LOGGING__LEVEL=debug
+#   EHASH_MINT__BITCOIN_RPC__HOST=10.0.0.1

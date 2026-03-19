@@ -17,7 +17,7 @@ ehash defines a set of Sv2 extension messages for communication between JDC (Job
 |-----------|------|------|-------------|
 | 0x00 | ShareReport | 73 bytes | Regular share submission |
 | 0x01 | BlockFoundReport | 73 bytes | Share that found a block |
-| 0x02 | RegisterChannelPubkey | 37 bytes | Register miner hpub for a channel |
+| 0x02 | RegisterChannelPubkey | 37 bytes | Associate hpub with a channel |
 | 0x03 | ChainTipUpdate | 40 bytes | New chain tip notification |
 
 ## ShareReport (0x00)
@@ -80,8 +80,9 @@ The JDC detects its operating mode and conditionally sends this message only whe
 
 ## RegisterChannelPubkey (0x02)
 
-Sent by translator to JDC after `mining.authorize` is received, associating the
-miner's hpub with their channel for ehash token issuance.
+Sent from the translator to JDC after `mining.authorize` is received, to associate the miner's hpub with their already-opened channel for ehash token issuance.
+
+This message solves the timing problem where the channel must be opened before the miner's authorize message is received (to provide extranonce in the subscribe response), but the hpub is only known after authorize.
 
 ### Wire Format
 
@@ -90,18 +91,24 @@ miner's hpub with their channel for ehash token issuance.
 | Field      | Bytes  | Description                    |
 +------------+--------+--------------------------------+
 | channel_id | 4      | Channel ID (little-endian u32) |
-| pubkey     | 33     | Miner's compressed secp256k1 pubkey |
+| pubkey     | 33     | Compressed secp256k1 pubkey    |
 +------------+--------+--------------------------------+
 | Total      | 37     |                                |
 +------------+--------+--------------------------------+
 ```
 
-### Semantics
+### Field Details
 
-This message solves a timing problem: the channel must be opened before the
-miner's `mining.authorize` message is received (to provide extranonce in the
-subscribe response), but the hpub is only known after authorize. JDC buffers
-shares until the pubkey is registered.
+- **channel_id**: The channel ID assigned during `OpenStandardMiningChannel.Success`. Little-endian u32.
+- **pubkey**: 33-byte compressed secp256k1 public key parsed from the miner's `mining.authorize` user identity (bech32 "hpub" format).
+
+### Timing
+
+JDC must receive this message within 5 seconds of channel open. If the timeout is exceeded, the downstream miner is disconnected. Shares received on the channel before this message arrives are buffered and processed once the pubkey is registered.
+
+### Usage Note
+
+Sent in both pool mining and solo mining modes. Unlike BlockFoundReport and ChainTipUpdate, this message is required whenever a miner connects, regardless of operating mode.
 
 ## ChainTipUpdate (0x03)
 

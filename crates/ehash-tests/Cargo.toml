@@ -10,7 +10,7 @@ publish = false
 # Internal crates
 ehash-dev = { path = "../ehash-dev" }
 ehash-cli = { path = "../ehash-cli" }
-portalloc = { workspace = true }
+portalloc = { path = "../portalloc" }
 
 # Async runtime
 tokio = { version = "1", features = ["full", "process", "time", "sync"] }
