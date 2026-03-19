@@ -2,11 +2,13 @@
 //!
 //! Implements the `TlvField` trait from parsers_sv2 for the `EhashPubkey` type.
 
-use crate::error::EhashPubkeyError;
 use crate::pubkey::{
-    EHASH_PUBKEY_LENGTH, EXTENSION_TYPE_EHASH, EhashPubkey, TLV_FIELD_TYPE_EHASH_PUBKEY,
+    EhashPubkey, EHASH_PUBKEY_LENGTH, EXTENSION_TYPE_EHASH, TLV_FIELD_TYPE_EHASH_PUBKEY,
 };
 use parsers_sv2::{ParserError, Tlv, TlvError, TlvField};
+
+#[cfg(test)]
+use crate::error::EhashPubkeyError;
 
 impl TlvField for EhashPubkey {
     const EXTENSION_TYPE: u16 = EXTENSION_TYPE_EHASH;
@@ -71,7 +73,8 @@ impl TlvField for EhashPubkey {
 ///
 /// This provides more detailed error information than the `TlvField` trait implementation,
 /// which is constrained by the `ParserError` type.
-pub fn ehash_pubkey_from_tlv(tlv: &Tlv) -> Result<EhashPubkey, EhashPubkeyError> {
+#[cfg(test)]
+fn ehash_pubkey_from_tlv(tlv: &Tlv) -> Result<EhashPubkey, EhashPubkeyError> {
     // Verify extension type
     if tlv.r#type.extension_type != EXTENSION_TYPE_EHASH {
         return Err(EhashPubkeyError::InvalidExtensionType(

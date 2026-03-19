@@ -8,7 +8,6 @@ use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tracing::{debug, error, info, warn};
 
@@ -24,8 +23,6 @@ pub struct ProcessHandle {
     child: Option<Child>,
     /// Path to the log file
     log_file: PathBuf,
-    /// Sender for log lines (for real-time monitoring)
-    log_tx: Option<mpsc::Sender<String>>,
 }
 
 impl ProcessHandle {
@@ -136,7 +133,6 @@ impl ProcessHandle {
             name,
             child: Some(child),
             log_file,
-            log_tx: None,
         })
     }
 

@@ -221,15 +221,6 @@ impl MintClient {
         Ok(quote)
     }
 
-    /// Checks if the mint is reachable.
-    #[allow(dead_code)]
-    pub async fn health_check(&self) -> Result<bool> {
-        let url = format!("{}/v1/info", self.base_url);
-        match self.client.get(&url).send().await {
-            Ok(response) => Ok(response.status().is_success()),
-            Err(_) => Ok(false),
-        }
-    }
 }
 
 /// Builds the message to sign for quote lookup.

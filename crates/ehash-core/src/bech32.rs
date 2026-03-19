@@ -6,7 +6,7 @@
 use bech32::{Bech32m, Hrp};
 
 use crate::error::EhashPubkeyError;
-use crate::pubkey::{EHASH_PUBKEY_LENGTH, EhashPubkey};
+use crate::pubkey::{EhashPubkey, EHASH_PUBKEY_LENGTH};
 
 /// Human-readable part for ehash pubkeys.
 pub const HPUB_HRP: &str = "hpub";

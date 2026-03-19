@@ -22,7 +22,6 @@ tracing-subscriber = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
-thiserror = { workspace = true }
 clap = { version = "4", features = ["derive", "env"] }
 # Use bitcoin's secp256k1 re-export to match cashu's version
 bitcoin = { version = "0.32", default-features = false, features = ["secp-lowmemory"] }
@@ -33,4 +32,3 @@ toml = "0.8"
 sha2 = "0.10"
 chrono = { version = "0.4", features = ["serde"] }
 rand = "0.8"
-base64 = "0.22"

@@ -55,7 +55,6 @@ pub use messages::{
     RegisterChannelPubkey,
     ShareReport,
     // Constants
-    CHAIN_TIP_UPDATE_SIZE,
     CHANNEL_BIT_BLOCK_FOUND_REPORT,
     CHANNEL_BIT_CHAIN_TIP_UPDATE,
     CHANNEL_BIT_REGISTER_CHANNEL_PUBKEY,
@@ -65,7 +64,6 @@ pub use messages::{
     MSG_TYPE_CHAIN_TIP_UPDATE,
     MSG_TYPE_REGISTER_CHANNEL_PUBKEY,
     MSG_TYPE_SHARE_REPORT,
-    REGISTER_CHANNEL_PUBKEY_SIZE,
     SHARE_REPORT_SIZE,
 };
 
@@ -74,9 +72,3 @@ pub use parser::{EhashMessage, EhashMessageTypes, EhashParserError};
 // Re-export framing types for convenience
 pub use framing_sv2::framing::Sv2Frame;
 pub use framing_sv2::header::Header;
-
-/// Type alias for ehash Sv2 frames with Vec<u8> buffer.
-pub type EhashFrame<'a> = Sv2Frame<EhashMessage<'a>, Vec<u8>>;
-
-/// Type alias for static ehash messages (no borrowed data).
-pub type StaticEhashMessage = EhashMessage<'static>;

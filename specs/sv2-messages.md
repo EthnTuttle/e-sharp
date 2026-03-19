@@ -17,7 +17,8 @@ ehash defines a set of Sv2 extension messages for communication between JDC (Job
 |-----------|------|------|-------------|
 | 0x00 | ShareReport | 73 bytes | Regular share submission |
 | 0x01 | BlockFoundReport | 73 bytes | Share that found a block |
-| 0x02 | ChainTipUpdate | 40 bytes | New chain tip notification |
+| 0x02 | RegisterChannelPubkey | 37 bytes | Register miner hpub for a channel |
+| 0x03 | ChainTipUpdate | 40 bytes | New chain tip notification |
 
 ## ShareReport (0x00)
 
@@ -77,7 +78,32 @@ The message type (0x01 vs 0x00) encodes the block-found status rather than a sep
 
 The JDC detects its operating mode and conditionally sends this message only when `JdMode::SoloMining` is active.
 
-## ChainTipUpdate (0x02)
+## RegisterChannelPubkey (0x02)
+
+Sent by translator to JDC after `mining.authorize` is received, associating the
+miner's hpub with their channel for ehash token issuance.
+
+### Wire Format
+
+```
++------------+--------+--------------------------------+
+| Field      | Bytes  | Description                    |
++------------+--------+--------------------------------+
+| channel_id | 4      | Channel ID (little-endian u32) |
+| pubkey     | 33     | Miner's compressed secp256k1 pubkey |
++------------+--------+--------------------------------+
+| Total      | 37     |                                |
++------------+--------+--------------------------------+
+```
+
+### Semantics
+
+This message solves a timing problem: the channel must be opened before the
+miner's `mining.authorize` message is received (to provide extranonce in the
+subscribe response), but the hpub is only known after authorize. JDC buffers
+shares until the pubkey is registered.
+
+## ChainTipUpdate (0x03)
 
 Sent by JDC when it receives a `SetNewPrevHash` message from the Template Provider, indicating a new best block.
 

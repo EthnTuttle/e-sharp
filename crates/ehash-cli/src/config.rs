@@ -38,12 +38,6 @@ pub fn config_path() -> Result<PathBuf> {
     Ok(config_dir()?.join("config.toml"))
 }
 
-/// Checks if a config file exists.
-#[allow(dead_code)]
-pub fn config_exists() -> Result<bool> {
-    Ok(config_path()?.exists())
-}
-
 /// Saves config to disk.
 pub fn save_config(config: &Config) -> Result<()> {
     let dir = config_dir()?;

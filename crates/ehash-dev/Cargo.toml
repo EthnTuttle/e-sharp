@@ -14,7 +14,6 @@ name = "ehash-dev"
 path = "src/main.rs"
 
 [dependencies]
-ehash-core = { workspace = true }
 ehash-cli = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
@@ -35,10 +34,6 @@ serde_json = "1"
 
 # Async utilities
 async-trait = "0.1"
-futures = "0.3"
-
-# For polling/retries
-tokio-retry = "0.3"
 
 # For port management
 portalloc = { workspace = true }

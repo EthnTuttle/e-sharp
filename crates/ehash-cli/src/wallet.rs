@@ -128,21 +128,9 @@ pub fn wallet_path() -> Result<PathBuf> {
     Ok(config_dir()?.join("wallet.json"))
 }
 
-/// Checks if a wallet exists at the default path.
-pub fn wallet_exists() -> Result<bool> {
-    Ok(wallet_path()?.exists())
-}
-
 /// Checks if a wallet exists at the specified path.
 pub fn wallet_exists_at(path: &std::path::Path) -> bool {
     path.exists()
-}
-
-/// Saves a wallet to the default path.
-pub fn save_wallet(wallet: &Wallet) -> Result<()> {
-    let dir = config_dir()?;
-    fs::create_dir_all(&dir).context("Failed to create config directory")?;
-    save_wallet_to(wallet, &wallet_path()?)
 }
 
 /// Saves a wallet to the specified path.
@@ -173,11 +161,6 @@ pub fn save_wallet_to(wallet: &Wallet, path: &std::path::Path) -> Result<()> {
     }
 
     Ok(())
-}
-
-/// Loads a wallet from the default path.
-pub fn load_wallet() -> Result<Wallet> {
-    load_wallet_from(&wallet_path()?)
 }
 
 /// Loads a wallet from the specified path.

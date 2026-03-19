@@ -94,6 +94,7 @@ impl KeysetStore {
     }
 
     /// Get all keysets in Orphaned state.
+    #[cfg(any(test, feature = "test-utils"))]
     pub async fn get_orphaned(&self) -> Vec<KeysetLifecycle> {
         self.get_by_state_str(Some("orphaned")).unwrap_or_else(|e| {
             tracing::error!("store.get_orphaned: {e}"); vec![]
@@ -228,6 +229,7 @@ impl KeysetStore {
         .unwrap_or_else(|e| { tracing::error!("store.current_height: {e}"); 0 })
     }
 
+    #[cfg(any(test, feature = "test-utils"))]
     pub async fn get_chain_tip(&self, height: u64) -> Option<[u8; 32]> {
         let conn = self.conn.lock().unwrap();
         let blob: Vec<u8> = conn
@@ -268,6 +270,7 @@ impl KeysetStore {
         }
     }
 
+    #[cfg(any(test, feature = "test-utils"))]
     pub async fn find_block_in_chain(&self, block_hash: &[u8; 32]) -> Option<u64> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -298,6 +301,7 @@ impl KeysetStore {
     // Stats
     // -----------------------------------------------------------------------
 
+    #[cfg(any(test, feature = "test-utils"))]
     pub async fn stats(&self) -> StoreStats {
         let conn = self.conn.lock().unwrap();
         stats_sync(&conn).unwrap_or_else(|e| {
@@ -797,6 +801,7 @@ fn write_lifecycle(
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 fn stats_sync(conn: &Connection) -> Result<StoreStats, StoreError> {
     let mut stmt = conn
         .prepare(

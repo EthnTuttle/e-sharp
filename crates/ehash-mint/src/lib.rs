@@ -635,18 +635,4 @@ impl EhashMintDaemon {
         info!("BOLT12 payment processor stopped");
     }
 
-    /// Get the quote manager for external access.
-    pub fn quote_manager(&self) -> &Arc<QuoteManager> {
-        &self.quote_manager
-    }
-
-    /// Get the Noise Sv2 listener for external access.
-    pub fn noise_listener(&self) -> &Arc<NoiseSv2Listener> {
-        &self.noise_listener
-    }
-
-    /// Get the keyset lifecycle manager for external access.
-    pub fn keyset_manager(&self) -> &Arc<KeysetLifecycleManager> {
-        &self.keyset_manager
-    }
 }

@@ -44,6 +44,7 @@ impl BitcoinRpcClient {
     }
 
     /// Get the current block count (chain height).
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn get_block_count(&self) -> Result<u64, BitcoinRpcError> {
         let count = self.client.get_block_count()?;
         debug!(block_count = count, "Got block count");
@@ -59,6 +60,7 @@ impl BitcoinRpcClient {
     }
 
     /// Get the best (tip) block hash.
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn get_best_block_hash(&self) -> Result<[u8; 32], BitcoinRpcError> {
         let hash = self.client.get_best_block_hash()?;
         let bytes: [u8; 32] = *hash.as_raw_hash().as_byte_array();
@@ -69,6 +71,7 @@ impl BitcoinRpcClient {
     /// Check if a block hash is the canonical block at its height.
     ///
     /// Returns `true` if the block is in the main chain, `false` if orphaned.
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn is_block_in_chain(
         &self,
         block_hash: &[u8; 32],
@@ -81,6 +84,7 @@ impl BitcoinRpcClient {
     /// Get the number of confirmations for a block.
     ///
     /// Returns `None` if the block is not in the main chain (orphaned).
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn get_block_confirmations(
         &self,
         block_hash: &[u8; 32],

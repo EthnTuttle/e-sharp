@@ -6,10 +6,7 @@ license.workspace = true
 description = "Core logic: Integrates stratum + cdk for ehash"
 
 [dependencies]
-tokio = { workspace = true }
 tracing = { workspace = true }
-serde = { workspace = true }
-thiserror = { workspace = true }
 bech32 = { workspace = true }
 
 # Stratum V2

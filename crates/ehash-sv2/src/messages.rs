@@ -47,14 +47,6 @@ pub const CHANNEL_BIT_REGISTER_CHANNEL_PUBKEY: bool = false;
 /// Channel bit for chain tip update (connection-level).
 pub const CHANNEL_BIT_CHAIN_TIP_UPDATE: bool = false;
 
-/// Size of RegisterChannelPubkey on the wire (37 bytes).
-/// 4 (channel_id) + 33 (pubkey)
-pub const REGISTER_CHANNEL_PUBKEY_SIZE: usize = 37;
-
-/// Size of ChainTipUpdate on the wire (40 bytes).
-/// 32 (prev_hash) + 8 (height)
-pub const CHAIN_TIP_UPDATE_SIZE: usize = 40;
-
 /// Size of ShareReport/BlockFoundReport on the wire (73 bytes).
 /// 33 (pubkey) + 32 (share_hash) + 8 (difficulty_ratio as f64)
 pub const SHARE_REPORT_SIZE: usize = 73;

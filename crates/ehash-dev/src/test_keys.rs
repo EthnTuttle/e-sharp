@@ -17,15 +17,6 @@ pub const TEST_AUTHORITY_SECRET_KEY: &str = "mkDLTBBRxdBv998612qipDYoTK3YUrqLe8u
 /// This is a well-known test address for regtest.
 pub const TEST_COINBASE_ADDRESS: &str = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
 
-/// Test ehash pubkey (bech32m encoded with "hpub" HRP).
-/// This is the generator point G encoded as a compressed pubkey.
-///
-/// DEPRECATED: The dev environment now creates a deterministic wallet instead.
-/// This constant is kept only for unit tests.
-#[allow(dead_code)]
-pub const TEST_EHASH_HPUB: &str =
-    "hpub1qfumuen7l8wthtz45p3ftn58pvrs9xlumvkuu2xet8egzkcklqtes9s6pqw";
-
 /// Decodes a base58check-encoded secret key to raw 32 bytes.
 pub fn decode_secret_key(encoded: &str) -> [u8; 32] {
     let decoded = bs58::decode(encoded)

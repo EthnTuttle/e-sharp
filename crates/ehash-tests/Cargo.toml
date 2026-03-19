@@ -9,18 +9,14 @@ publish = false
 [dependencies]
 # Internal crates
 ehash-dev = { path = "../ehash-dev" }
-ehash-core = { path = "../ehash-core" }
 ehash-cli = { path = "../ehash-cli" }
+portalloc = { workspace = true }
 
 # Async runtime
 tokio = { version = "1", features = ["full", "process", "time", "sync"] }
 
 # HTTP client
 reqwest = { version = "0.11", features = ["json"] }
-
-# Serialization
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 
 # Crypto
 bitcoin = { version = "0.32", features = ["rand-std"] }
@@ -39,3 +35,7 @@ test-log = { version = "0.2", features = ["trace"] }
 [[test]]
 name = "e2e_quote_flow"
 path = "tests/e2e_quote_flow.rs"
+
+[[test]]
+name = "integration_mint_api"
+path = "tests/integration_mint_api.rs"

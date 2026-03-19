@@ -88,9 +88,10 @@ async fn test_mint_api_starts() -> anyhow::Result<()> {
         let temp_dir = tempfile::tempdir()?;
         let data_dir = temp_dir.path();
 
-        // Start mint
-        let http_port = 18092;
-        let sv2_port = 18266;
+        // Allocate ports dynamically to avoid conflicts when tests run in parallel
+        let base_port = portalloc::port_alloc(2)?;
+        let http_port = base_port;
+        let sv2_port = base_port + 1;
         let mut mint = start_mint(data_dir, http_port, sv2_port).await?;
 
         // Wait for API to be ready

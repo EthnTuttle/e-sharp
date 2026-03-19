@@ -23,7 +23,4 @@ pub use melt::{
     MeltInfo, MeltPreviewResponse, MeltQuoteResponse, ProofForMelt,
 };
 pub use mint::{MintRedeemer, StoredProof, TokenStore};
-pub use wallet::{
-    load_wallet, load_wallet_from, save_wallet, save_wallet_to, wallet_exists, wallet_exists_at,
-    wallet_path, Wallet,
-};
+pub use wallet::{load_wallet_from, save_wallet_to, wallet_exists_at, wallet_path, Wallet};

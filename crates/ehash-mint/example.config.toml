@@ -96,6 +96,45 @@ level = "info"
 format = "text"
 
 # ============================================================================
+# Bitcoin RPC Configuration (optional)
+# ============================================================================
+# Enables orphan detection and confirmation tracking for solo mining mode.
+
+# [bitcoin_rpc]
+# host = "127.0.0.1"
+# port = 18443
+# user = "bitcoin"
+# password = "bitcoin"
+
+# ============================================================================
+# LDK Lightning Node Configuration (optional)
+# ============================================================================
+# Enables Lightning melt payouts (pool mining mode).
+# Requires [bitcoin_rpc] to also be configured.
+
+# [ldk]
+# enabled = true
+# network = "regtest"
+# storage_dir = "./ldk-data"
+# listen_host = "0.0.0.0"
+# listen_port = 9735
+# fee_percent = 0.01
+# min_fee = 10
+
+# ============================================================================
+# Keyset Lifecycle Configuration (optional)
+# ============================================================================
+# Controls keyset state machine timing and payout parameters.
+
+# [keyset]
+# coinbase_maturity_blocks = 100
+# melting_duration_secs = 1209600
+# ln_liquidity_threshold_sats = 1000000
+# mint_fee_percent = 2.0
+# default_min_melt_sats = 1000
+# state_check_interval_secs = 60
+
+# ============================================================================
 # Environment Variable Overrides
 # ============================================================================
 # All settings can be overridden via environment variables with the prefix

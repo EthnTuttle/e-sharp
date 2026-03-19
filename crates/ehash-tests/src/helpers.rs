@@ -10,29 +10,6 @@ use tokio::process::{Child, Command};
 use tokio::time::sleep;
 use tracing::{debug, info};
 
-/// Default test timeout (5 minutes).
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
-
-/// Wait for a port to be accepting connections.
-pub async fn wait_for_port(host: &str, port: u16, timeout: Duration) -> Result<()> {
-    let start = std::time::Instant::now();
-    let addr = format!("{}:{}", host, port);
-
-    while start.elapsed() < timeout {
-        match tokio::net::TcpStream::connect(&addr).await {
-            Ok(_) => {
-                debug!("Port {} is ready", port);
-                return Ok(());
-            }
-            Err(_) => {
-                sleep(Duration::from_millis(100)).await;
-            }
-        }
-    }
-
-    anyhow::bail!("Timeout waiting for port {} to be ready", port);
-}
-
 /// Wait for the mint HTTP API to be ready.
 pub async fn wait_for_mint_api(base_url: &str, timeout: Duration) -> Result<()> {
     let start = std::time::Instant::now();

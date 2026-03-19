@@ -68,19 +68,6 @@ impl EhashMeltPayment {
         }
     }
 
-    /// Parse ehash amount from the request.
-    ///
-    /// Format: "keyset:<keyset_id>:amount:<ehash_amount>"
-    #[allow(dead_code)]
-    fn parse_amount(request: &str) -> Option<u64> {
-        // Try to extract amount from request
-        // Format: "keyset:<id>:amount:<amount>" or just amount as number
-        if let Some(amount_part) = request.split(":amount:").nth(1) {
-            amount_part.parse().ok()
-        } else {
-            request.parse().ok()
-        }
-    }
 }
 
 impl std::fmt::Debug for EhashMeltPayment {

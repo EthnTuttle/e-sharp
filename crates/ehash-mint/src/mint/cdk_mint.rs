@@ -282,14 +282,6 @@ impl EhashCdkMint {
         Ok(new_keyset_id)
     }
 
-    /// Get the active keyset ID for the ehash unit.
-    pub fn active_keyset_id(&self) -> Option<String> {
-        let unit = ehash_unit();
-        self.mint
-            .get_active_keysets()
-            .get(&unit)
-            .map(|id| id.to_string())
-    }
 }
 
 /// Parse a 33-byte compressed pubkey into CDK's PublicKey type.
