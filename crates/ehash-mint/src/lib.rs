@@ -359,8 +359,9 @@ impl EhashMintDaemon {
         // Start periodic cleanup and maintenance task
         let cleanup_manager = self.quote_manager.clone();
         let maintenance_manager = self.keyset_manager.clone();
+        let maintenance_interval_secs = self.keyset_manager.config().state_check_interval_secs;
         let cleanup_handle = tokio::spawn(async move {
-            let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(300));
+            let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(maintenance_interval_secs));
             loop {
                 interval.tick().await;
                 
