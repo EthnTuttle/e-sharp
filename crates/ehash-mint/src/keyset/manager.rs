@@ -871,6 +871,86 @@ mod tests {
         }
     }
 
+    // Helper: put a keyset into Calculating state with a BlockFound trigger
+    async fn setup_calculating(manager: &KeysetLifecycleManager, id: &str, block_hash: [u8; 32], height: u64, ehash: u64) {
+        manager.initialize_active_keyset(id.to_string()).await.unwrap();
+        manager.record_issued(ehash).await.unwrap();
+        let mut lc = manager.store.get(&id.to_string()).await.unwrap();
+        lc.transition_to_calculating_block(block_hash, [0x00; 32], height).unwrap();
+        manager.store.update(lc).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_chained_orphans_combined_in_melt() {
+        // Two orphaned keysets + one normal calculating keyset all melt together
+        let manager = test_manager().await;
+
+        setup_calculating(&manager, "keyset1", [0x11; 32], 100, 300_000).await;
+        manager.mark_orphaned(&"keyset1".to_string(), [0x11; 32]).await.unwrap();
+
+        // keyset2 must be manually upserted since rotation isn't called
+        let lc2 = KeysetLifecycle::new_active("keyset2".to_string());
+        manager.store.upsert(lc2).await.unwrap();
+        manager.record_issued(400_000).await.unwrap();
+        let mut lc2 = manager.store.get(&"keyset2".to_string()).await.unwrap();
+        lc2.transition_to_calculating_block([0x22; 32], [0x00; 32], 101).unwrap();
+        manager.store.update(lc2).await.unwrap();
+        manager.mark_orphaned(&"keyset2".to_string(), [0x22; 32]).await.unwrap();
+
+        // keyset3 is the one that reaches maturity and triggers the melt
+        let lc3 = KeysetLifecycle::new_active("keyset3".to_string());
+        manager.store.upsert(lc3).await.unwrap();
+        manager.record_issued(300_000).await.unwrap();
+        let mut lc3 = manager.store.get(&"keyset3".to_string()).await.unwrap();
+        lc3.transition_to_calculating_block([0x33; 32], [0x00; 32], 102).unwrap();
+        manager.store.update(lc3).await.unwrap();
+
+        manager.transition_to_melting(&"keyset3".to_string(), 1_000_000).await.unwrap();
+
+        // All three should be Melting with combined total_ehash (300k + 400k + 300k = 1M)
+        for id in &["keyset1", "keyset2", "keyset3"] {
+            let lc = manager.store.get(&id.to_string()).await.unwrap();
+            assert!(lc.state.is_melting(), "{id} should be Melting");
+            if let KeysetState::Melting { total_ehash, .. } = &lc.state {
+                assert_eq!(*total_ehash, 1_000_000, "{id} total_ehash should be 1M");
+            }
+        }
+
+        // Orphan bucket should be cleared
+        assert!(manager.store.get_orphan_bucket().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_orphan_bucket_cleared_after_melt() {
+        let manager = test_manager().await;
+
+        setup_calculating(&manager, "keyset1", [0x42; 32], 100, 500_000).await;
+        manager.mark_orphaned(&"keyset1".to_string(), [0x42; 32]).await.unwrap();
+
+        assert_eq!(manager.store.get_orphan_bucket().await.len(), 1);
+
+        let lc2 = KeysetLifecycle::new_active("keyset2".to_string());
+        manager.store.upsert(lc2).await.unwrap();
+        manager.record_issued(500_000).await.unwrap();
+        let mut lc2 = manager.store.get(&"keyset2".to_string()).await.unwrap();
+        lc2.transition_to_calculating_block([0x43; 32], [0x00; 32], 101).unwrap();
+        manager.store.update(lc2).await.unwrap();
+
+        manager.transition_to_melting(&"keyset2".to_string(), 1_000_000).await.unwrap();
+
+        assert!(manager.store.get_orphan_bucket().await.is_empty(), "Bucket must be empty after melt");
+    }
+
+    #[tokio::test]
+    async fn test_mark_orphaned_wrong_state_fails() {
+        let manager = test_manager().await;
+        manager.initialize_active_keyset("keyset1".to_string()).await.unwrap();
+
+        // Active keyset (not Calculating) cannot be orphaned
+        let result = manager.mark_orphaned(&"keyset1".to_string(), [0x42; 32]).await;
+        assert!(result.is_err(), "Should fail to orphan a non-Calculating keyset");
+    }
+
     #[tokio::test]
     async fn test_auto_transition_with_mock_coinbase() {
         // Create manager with mock coinbase value
