@@ -40,3 +40,7 @@ path = "tests/e2e_quote_flow.rs"
 [[test]]
 name = "integration_mint_api"
 path = "tests/integration_mint_api.rs"
+
+[[test]]
+name = "e2e_quote_to_token"
+path = "tests/e2e_quote_to_token.rs"
