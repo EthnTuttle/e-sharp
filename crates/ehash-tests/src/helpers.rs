@@ -117,6 +117,21 @@ pub fn test_wallet_with_hpub() -> (Wallet, String) {
     (wallet, hpub)
 }
 
+/// Generate a second deterministic test wallet (distinct from `test_wallet()`).
+///
+/// Secret is sha256("ehash-test-wallet-2").
+pub fn test_wallet2() -> Wallet {
+    let secret_hex = "11fac061d18f997d06892ee806437f45827e121c3244670617149a1814d6c517";
+    Wallet::from_hex(secret_hex).expect("valid test secret key")
+}
+
+/// Generate the second test wallet and return it along with its hpub.
+pub fn test_wallet2_with_hpub() -> (Wallet, String) {
+    let wallet = test_wallet2();
+    let hpub = wallet.public_key_hpub();
+    (wallet, hpub)
+}
+
 /// Generate a test wallet and return it along with its EhashPubkey and hpub string.
 pub fn create_test_wallet() -> (Wallet, EhashPubkey, String) {
     let wallet = test_wallet();

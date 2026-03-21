@@ -44,3 +44,7 @@ path = "tests/integration_mint_api.rs"
 [[test]]
 name = "e2e_quote_to_token"
 path = "tests/e2e_quote_to_token.rs"
+
+[[test]]
+name = "e2e_multi_miner"
+path = "tests/e2e_multi_miner.rs"
