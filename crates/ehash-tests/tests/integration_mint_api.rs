@@ -7,7 +7,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use ehash_cli::{MintClient, QuoteState};
-use ehash_tests::helpers::{test_wallet_with_hpub, wait_for_mint_api};
+use ehash_tests::helpers::{init_tracing, test_wallet_with_hpub, wait_for_mint_api};
 use portalloc::port_alloc;
 
 use tokio::process::{Child, Command};
@@ -16,16 +16,6 @@ use tracing::info;
 
 /// Test timeout.
 const TEST_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// Initialize tracing for tests.
-fn init_tracing() {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .try_init();
-}
 
 /// Start ehash-mint from the built binary.
 async fn start_mint(data_dir: &std::path::Path, http_port: u16, sv2_port: u16) -> anyhow::Result<Child> {

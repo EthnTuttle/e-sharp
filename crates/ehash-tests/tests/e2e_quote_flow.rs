@@ -11,23 +11,13 @@ use std::time::Duration;
 use ehash_cli::{MintClient, QuoteState};
 use ehash_dev::config::DevConfig;
 use ehash_dev::env::DevEnvironment;
-use ehash_tests::helpers::{start_mujina, test_wallet_with_hpub, wait_for_mint_api, wait_for_quotes};
+use ehash_tests::helpers::{init_tracing, start_mujina, test_wallet_with_hpub, wait_for_mint_api, wait_for_quotes};
 
 use tokio::time::timeout;
 use tracing::{info, warn};
 
 /// Timeout for the entire test.
 const TEST_TIMEOUT: Duration = Duration::from_secs(180); // 3 minutes
-
-/// Initialize tracing for tests.
-fn init_tracing() {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .try_init();
-}
 
 /// E2E test: Mine shares, query quotes, verify
 ///

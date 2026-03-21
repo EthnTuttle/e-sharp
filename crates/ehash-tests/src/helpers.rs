@@ -4,7 +4,8 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use ehash_cli::{MintClient, QuoteState, Wallet};
+use ehash_cli::{KeysetLifecycleInfo, MintClient, MintRedeemer, QuoteState, StoredProof, TokenStore, Wallet};
+use ehash_core::EhashPubkey;
 use ehash_dev::config::DevConfig;
 use tokio::process::{Child, Command};
 use tokio::time::sleep;
@@ -114,6 +115,171 @@ pub fn test_wallet_with_hpub() -> (Wallet, String) {
     let wallet = test_wallet();
     let hpub = wallet.public_key_hpub();
     (wallet, hpub)
+}
+
+/// Generate a test wallet and return it along with its EhashPubkey and hpub string.
+pub fn create_test_wallet() -> (Wallet, EhashPubkey, String) {
+    let wallet = test_wallet();
+    let pubkey = EhashPubkey::from_bytes(&wallet.public_key_bytes())
+        .expect("wallet pubkey is a valid compressed secp256k1 key");
+    let hpub = wallet.public_key_hpub();
+    (wallet, pubkey, hpub)
+}
+
+/// Initialize tracing for tests. Safe to call multiple times.
+pub fn init_tracing() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .try_init();
+}
+
+/// Mint tokens from all PAID quotes for the given wallet.
+///
+/// Returns the populated `TokenStore` and the total amount minted.
+pub async fn mint_all_quotes(mint_url: &str, wallet: &Wallet) -> Result<(TokenStore, u64)> {
+    let client = MintClient::new(mint_url);
+    let redeemer = MintRedeemer::new(mint_url);
+
+    let quotes = client
+        .query_quotes_by_pubkey(wallet, None, QuoteState::Paid)
+        .await
+        .context("Failed to query PAID quotes")?;
+
+    if quotes.is_empty() {
+        return Ok((TokenStore::default(), 0));
+    }
+
+    let keyset_id = redeemer
+        .get_ehash_keyset_id()
+        .await
+        .context("Failed to get active ehash keyset")?;
+    let keys = redeemer
+        .get_keyset_keys(&keyset_id)
+        .await
+        .context("Failed to get keyset keys")?;
+
+    let mut store = TokenStore::default();
+    let mut total: u64 = 0;
+
+    for quote in &quotes {
+        let proofs = redeemer
+            .mint_tokens(quote, keyset_id.clone(), &keys, wallet)
+            .await
+            .with_context(|| format!("Failed to mint quote {}", quote.quote))?;
+
+        let amount: u64 = proofs.iter().map(|p| u64::from(p.amount)).sum();
+        let stored: Vec<StoredProof> = proofs
+            .iter()
+            .map(|p| StoredProof::from_proof(p, mint_url))
+            .collect();
+
+        store.add_proofs(stored);
+        total += amount;
+        info!(quote_id = %quote.quote, amount, "Minted quote");
+    }
+
+    info!(total, "mint_all_quotes complete");
+    Ok((store, total))
+}
+
+/// Poll the mint's keyset lifecycle endpoint until a keyset in `target_state` appears.
+///
+/// Returns the first matching `KeysetLifecycleInfo`.
+pub async fn wait_for_keyset_state(
+    mint_url: &str,
+    target_state: &str,
+    timeout: Duration,
+) -> Result<KeysetLifecycleInfo> {
+    let start = std::time::Instant::now();
+    let client = MintClient::new(mint_url);
+
+    while start.elapsed() < timeout {
+        match client.get_keysets_lifecycle().await {
+            Ok(keysets) => {
+                if let Some(k) = keysets.into_iter().find(|k| k.state == target_state) {
+                    info!(keyset_id = %k.keyset_id, state = target_state, "Keyset reached target state");
+                    return Ok(k);
+                }
+                debug!(target_state, "No keyset in target state yet");
+            }
+            Err(e) => {
+                debug!(error = %e, "get_keysets_lifecycle failed, retrying");
+            }
+        }
+        sleep(Duration::from_secs(2)).await;
+    }
+
+    anyhow::bail!(
+        "Timeout waiting for a keyset in state '{}' at {}",
+        target_state,
+        mint_url
+    )
+}
+
+/// Run `bitcoin-cli getbestblockhash` and return the hex string.
+pub async fn get_best_block_hash(config: &DevConfig) -> Result<String> {
+    let data_dir_arg = format!("-datadir={}", config.bitcoind_data_dir().to_string_lossy());
+    let rpc_port_arg = format!("-rpcport={}", config.bitcoind.rpc_port);
+    let rpc_user_arg = format!("-rpcuser={}", config.bitcoind.rpc_user);
+    let rpc_password_arg = format!("-rpcpassword={}", config.bitcoind.rpc_password);
+
+    let output = Command::new("bitcoin-cli")
+        .args([
+            "-regtest",
+            &data_dir_arg,
+            &rpc_port_arg,
+            &rpc_user_arg,
+            &rpc_password_arg,
+            "getbestblockhash",
+        ])
+        .output()
+        .await
+        .context("Failed to run bitcoin-cli getbestblockhash")?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        anyhow::bail!("getbestblockhash failed: {}", stderr);
+    }
+
+    let hash = String::from_utf8(output.stdout)
+        .context("Non-UTF8 output from bitcoin-cli")?
+        .trim()
+        .to_string();
+
+    Ok(hash)
+}
+
+/// Run `bitcoin-cli invalidateblock <hash>` to trigger a reorg on regtest.
+pub async fn invalidate_block(config: &DevConfig, block_hash: &str) -> Result<()> {
+    let data_dir_arg = format!("-datadir={}", config.bitcoind_data_dir().to_string_lossy());
+    let rpc_port_arg = format!("-rpcport={}", config.bitcoind.rpc_port);
+    let rpc_user_arg = format!("-rpcuser={}", config.bitcoind.rpc_user);
+    let rpc_password_arg = format!("-rpcpassword={}", config.bitcoind.rpc_password);
+
+    let output = Command::new("bitcoin-cli")
+        .args([
+            "-regtest",
+            &data_dir_arg,
+            &rpc_port_arg,
+            &rpc_user_arg,
+            &rpc_password_arg,
+            "invalidateblock",
+            block_hash,
+        ])
+        .output()
+        .await
+        .context("Failed to run bitcoin-cli invalidateblock")?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        anyhow::bail!("invalidateblock failed: {}", stderr);
+    }
+
+    info!(block_hash, "Block invalidated");
+    Ok(())
 }
 
 #[cfg(test)]

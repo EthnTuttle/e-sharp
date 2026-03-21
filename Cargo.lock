@@ -1544,6 +1544,7 @@ dependencies = [
  "anyhow",
  "bitcoin",
  "ehash-cli",
+ "ehash-core",
  "ehash-dev",
  "hex",
  "portalloc",
