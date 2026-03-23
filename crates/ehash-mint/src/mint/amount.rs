@@ -146,6 +146,7 @@ mod tests {
             base_reward: 1_000_000,
             block_bonus_multiplier: 100,
             quote_expiry_secs: 86400,
+            mint_seed: None,
         }
     }
 
