@@ -234,6 +234,47 @@ pub async fn wait_for_keyset_state(
     )
 }
 
+/// Fetch the mint's BOLT12 offer string from GET /v1/info/bolt12-offer.
+pub async fn get_bolt12_offer(mint_url: &str) -> Result<String> {
+    let url = format!("{}/v1/info/bolt12-offer", mint_url);
+    let client = reqwest::Client::new();
+    let response = client
+        .get(&url)
+        .send()
+        .await
+        .context("Failed to request BOLT12 offer")?;
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        anyhow::bail!("BOLT12 offer endpoint returned {}: {}", status, body);
+    }
+
+    let json: serde_json::Value = response.json().await.context("Failed to parse BOLT12 offer response")?;
+    let offer = json["offer"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("offer field missing in BOLT12 offer response"))?
+        .to_string();
+
+    Ok(offer)
+}
+
+/// Pay a BOLT12 offer via CLN using `fetchinvoice` + `pay`.
+///
+/// Requires `config.cln.enabled = true` and a CLN channel to LDK.
+pub async fn pay_bolt12_offer_via_cln(config: &DevConfig, offer: &str) -> Result<()> {
+    use ehash_dev::services::cln::ClnService;
+
+    let cln = ClnService::new(
+        config.cln.clone(),
+        config.bitcoind.clone(),
+        config.data_dir.clone(),
+    );
+    cln.pay_bolt12_offer(offer)
+        .await
+        .context("CLN failed to pay BOLT12 offer")
+}
+
 /// Run `bitcoin-cli getbestblockhash` and return the hex string.
 pub async fn get_best_block_hash(config: &DevConfig) -> Result<String> {
     let data_dir_arg = format!("-datadir={}", config.bitcoind_data_dir().to_string_lossy());

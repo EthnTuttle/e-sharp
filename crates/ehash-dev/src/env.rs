@@ -10,6 +10,7 @@ use crate::process::ProcessManager;
 use crate::services::{
     Service,
     bitcoind::{BitcoindService, generate_blocks},
+    cln::ClnService,
     ehash_mint::EhashMintService,
     jdc::JdcService,
     jds::JdsService,
@@ -32,6 +33,8 @@ pub struct DevEnvironment {
     wallet2: Option<Wallet>,
     /// LND service reference for Lightning operations.
     lnd_service: Option<LndService>,
+    /// CLN service reference for BOLT12 operations.
+    cln_service: Option<ClnService>,
 }
 
 impl DevEnvironment {
@@ -44,6 +47,7 @@ impl DevEnvironment {
             wallet: None,
             wallet2: None,
             lnd_service: None,
+            cln_service: None,
         }
     }
 
@@ -113,7 +117,18 @@ impl DevEnvironment {
             self.lnd_service = Some(lnd);
         }
 
-        // 3. Start pool (connects to bitcoin-node via IPC)
+        // 3. Start CLN (BOLT12 paying node, disabled by default)
+        if self.config.cln.enabled {
+            let cln = ClnService::new(
+                self.config.cln.clone(),
+                self.config.bitcoind.clone(),
+                self.config.data_dir.clone(),
+            );
+            self.start_service(&cln).await?;
+            self.cln_service = Some(cln);
+        }
+
+        // 4. Start pool (connects to bitcoin-node via IPC)
         let pool = PoolService::new(
             self.config.pool.clone(),
             self.config.data_dir.clone(),
@@ -121,7 +136,7 @@ impl DevEnvironment {
         );
         self.start_service(&pool).await?;
 
-        // 4. Start JDS
+        // 5. Start JDS
         let jds = JdsService::new(
             self.config.jds.clone(),
             self.config.bitcoind.clone(),
@@ -129,7 +144,7 @@ impl DevEnvironment {
         );
         self.start_service(&jds).await?;
 
-        // 5. Start ehash-jdc (connects to bitcoin-node via IPC)
+        // 6. Start ehash-jdc (connects to bitcoin-node via IPC)
         let mut jdc = JdcService::new(
             self.config.jdc.clone(),
             self.config.data_dir.clone(),
@@ -138,7 +153,7 @@ impl DevEnvironment {
             self.config.bitcoind_data_dir(),
         );
 
-        // 6. Start ehash-mint (receives share reports from JDC)
+        // 7. Start ehash-mint (receives share reports from JDC)
         if self.config.ehash_mint.enabled {
             let mint = EhashMintService::new(
                 self.config.ehash_mint.clone(),
@@ -152,7 +167,7 @@ impl DevEnvironment {
             jdc = jdc.with_mint(self.config.ehash_mint.sv2_port);
         }
 
-        // 7. Start JDC and translator first (so mining can begin)
+        // 8. Start JDC and translator first (so mining can begin)
         self.start_service(&jdc).await?;
 
         let translator = TranslatorService::new(
@@ -167,13 +182,20 @@ impl DevEnvironment {
         info!("All services started successfully!");
         self.print_status();
 
-        // 8. Setup Lightning channel in background if LND is enabled
+        // 9. Setup LND Lightning channel if enabled
         // This is slow (~60s) but only needed for melt (payout) functionality
         // Mining and quote creation work without it
         if self.config.ehash_mint.enabled && self.config.lnd.enabled {
-            info!("Setting up Lightning channel in background...");
+            info!("Setting up LND Lightning channel...");
             self.setup_lightning_channel().await?;
-            info!("Lightning channel ready for payouts!");
+            info!("LND Lightning channel ready for payouts!");
+        }
+
+        // 10. Setup CLN channel if enabled (for BOLT12 tests)
+        if self.config.ehash_mint.enabled && self.config.cln.enabled {
+            info!("Setting up CLN channel to LDK...");
+            self.setup_cln_channel().await?;
+            info!("CLN channel ready for BOLT12 payments!");
         }
 
         Ok(())
@@ -260,6 +282,83 @@ impl DevEnvironment {
 
         info!("Lightning channel established successfully!");
         Ok(())
+    }
+
+    /// Setup CLN channel to the ehash-mint LDK node for BOLT12 testing.
+    async fn setup_cln_channel(&mut self) -> anyhow::Result<()> {
+        let cln = self
+            .cln_service
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("CLN service not initialized"))?;
+
+        info!("Setting up CLN channel to LDK...");
+
+        // 1. Fund CLN node (get address, mine coinbase to it + 100 maturity blocks)
+        info!("Funding CLN node...");
+        cln.fund_from_bitcoind(&self.config.bitcoind_data_dir()).await?;
+
+        // 2. Wait for LDK to sync after new blocks
+        let block_height = self.get_block_count().await?;
+        info!("Block height after CLN funding: {}, waiting for LDK to sync...", block_height);
+        self.wait_ldk_synced(block_height).await?;
+
+        // 3. Get LDK node_id from the mint API
+        let ldk_node_id = self.get_ldk_node_id().await?;
+        info!("LDK node_id: {}", ldk_node_id);
+
+        // 4. Get LDK P2P address
+        let ldk_addr = format!("127.0.0.1:{}", self.config.ehash_mint.ldk_p2p_port);
+
+        // 5. Connect CLN to LDK peer
+        info!("Connecting CLN to LDK: {}@{}", ldk_node_id, ldk_addr);
+        cln.connect_peer(&ldk_node_id, &ldk_addr).await?;
+
+        // 6. Open channel from CLN to LDK (1M sats)
+        info!("Opening CLN→LDK channel (1M sats)...");
+        cln.open_channel(&ldk_node_id, 1_000_000).await?;
+
+        // 7. Mine 6 blocks for confirmation
+        info!("Mining blocks for CLN channel confirmation...");
+        generate_blocks(&self.config.bitcoind, &self.config.bitcoind_data_dir(), 6).await?;
+
+        // 8. Wait for CLN channel to be active
+        let block_height = self.get_block_count().await?;
+        self.wait_ldk_synced(block_height).await?;
+        info!("Waiting for CLN channel to reach CHANNELD_NORMAL...");
+        cln.wait_channel_active(DEFAULT_READY_TIMEOUT).await?;
+
+        info!("CLN channel established successfully!");
+        Ok(())
+    }
+
+    /// Get the LDK node_id from the LDK web server's status API.
+    async fn get_ldk_node_id(&self) -> anyhow::Result<String> {
+        let url = format!(
+            "http://127.0.0.1:{}/api/status",
+            self.config.ehash_mint.ldk_web_port
+        );
+
+        let client = reqwest::Client::new();
+        let timeout = std::time::Duration::from_secs(30);
+        let start = std::time::Instant::now();
+
+        while start.elapsed() < timeout {
+            if let Ok(response) = client.get(&url).send().await {
+                if let Ok(json) = response.json::<serde_json::Value>().await {
+                    if let Some(node_id) = json.get("node_id").and_then(|v| v.as_str()) {
+                        return Ok(node_id.to_string());
+                    }
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+
+        anyhow::bail!("Could not get LDK node_id from API within timeout")
+    }
+
+    /// Returns the CLN service reference (for BOLT12 operations in tests).
+    pub fn cln_service(&self) -> Option<&ClnService> {
+        self.cln_service.as_ref()
     }
 
     /// Get current block count from bitcoind.

@@ -56,6 +56,10 @@ pub struct DevConfig {
     /// LND configuration (Lightning channel partner)
     #[serde(default)]
     pub lnd: LndConfig,
+
+    /// CLN configuration (BOLT12 paying node for keyset rotation testing)
+    #[serde(default)]
+    pub cln: ClnConfig,
 }
 
 impl Default for DevConfig {
@@ -72,6 +76,7 @@ impl Default for DevConfig {
             mujina: MujinaConfig::default(),
             ehash_mint: EhashMintConfig::default(),
             lnd: LndConfig::default(),
+            cln: ClnConfig::default(),
         }
     }
 }
@@ -145,7 +150,8 @@ impl DevConfig {
         // translator: 1
         // ehash_mint: sv2 + http + ldk_p2p + ldk_web = 4
         // lnd: listen + rpc + rest = 3
-        // Total: 16 ports
+        // cln: listen = 1
+        // Total: 17 ports
 
         let base_port = if self.data_dir_is_user_specified {
             // Derive deterministic port from data_dir path hash
@@ -157,7 +163,7 @@ impl DevConfig {
             );
             port
         } else {
-            let port = portalloc::port_alloc(16)?;
+            let port = portalloc::port_alloc(17)?;
             info!("Allocated dynamic port range starting at {}", port);
             port
         };
@@ -226,8 +232,13 @@ impl DevConfig {
             self.lnd.rest_port = base_port + 15;
         }
 
+        // CLN port
+        if self.cln.port == 0 || self.cln.port == default_cln_port() {
+            self.cln.port = base_port + 16;
+        }
+
         info!(
-            "Ports allocated: rpc={}, p2p={}, zmq_block={}, zmq_tx={}, pool={}, jds={}, jdc={}, translator={}, mint_sv2={}, mint_http={}, ldk_p2p={}, ldk_web={}, lnd_listen={}, lnd_rpc={}, lnd_rest={}",
+            "Ports allocated: rpc={}, p2p={}, zmq_block={}, zmq_tx={}, pool={}, jds={}, jdc={}, translator={}, mint_sv2={}, mint_http={}, ldk_p2p={}, ldk_web={}, lnd_listen={}, lnd_rpc={}, lnd_rest={}, cln={}",
             self.bitcoind.rpc_port,
             self.bitcoind.p2p_port,
             self.bitcoind.zmq_block_port,
@@ -242,7 +253,8 @@ impl DevConfig {
             self.ehash_mint.ldk_web_port,
             self.lnd.listen_port,
             self.lnd.rpc_port,
-            self.lnd.rest_port
+            self.lnd.rest_port,
+            self.cln.port
         );
 
         Ok(())
@@ -259,10 +271,10 @@ impl DevConfig {
         path_to_hash.hash(&mut hasher);
         let hash = hasher.finish();
 
-        // Map hash to port range 10000-59988 (50000 possible base ports)
-        // This leaves room for 12 consecutive ports (base_port + 11 = max 60000)
+        // Map hash to port range 10000-59983 (50000 possible base ports)
+        // This leaves room for 17 consecutive ports (base_port + 16 = max 60000)
         const MIN_PORT: u16 = 10000;
-        const MAX_BASE_PORT: u16 = 59988;
+        const MAX_BASE_PORT: u16 = 59983;
         const PORT_RANGE: u16 = MAX_BASE_PORT - MIN_PORT;
 
         MIN_PORT + ((hash % PORT_RANGE as u64) as u16)
@@ -643,6 +655,53 @@ fn default_lnd_rest_port() -> u16 {
 
 fn default_lnd_enabled() -> bool {
     true
+}
+
+/// CLN (Core Lightning) configuration for BOLT12 payment testing.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClnConfig {
+    /// Path to lightningd binary
+    #[serde(default = "default_cln_bin")]
+    pub bin: String,
+
+    /// Path to lightning-cli binary
+    #[serde(default = "default_cln_cli_bin")]
+    pub cli_bin: String,
+
+    /// P2P listening port
+    #[serde(default = "default_cln_port")]
+    pub port: u16,
+
+    /// Whether to enable CLN (only needed for BOLT12 tests)
+    #[serde(default = "default_cln_enabled")]
+    pub enabled: bool,
+}
+
+impl Default for ClnConfig {
+    fn default() -> Self {
+        Self {
+            bin: default_cln_bin(),
+            cli_bin: default_cln_cli_bin(),
+            port: default_cln_port(),
+            enabled: default_cln_enabled(),
+        }
+    }
+}
+
+fn default_cln_bin() -> String {
+    "lightningd".to_string()
+}
+
+fn default_cln_cli_bin() -> String {
+    "lightning-cli".to_string()
+}
+
+fn default_cln_port() -> u16 {
+    9737
+}
+
+fn default_cln_enabled() -> bool {
+    false
 }
 
 #[cfg(test)]
