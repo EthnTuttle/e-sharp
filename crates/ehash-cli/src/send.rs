@@ -174,7 +174,6 @@ fn stored_proofs_to_cashu(proofs: &[StoredProof]) -> Result<Vec<Proof>> {
                 c: p.c.parse().context("Invalid C value")?,
                 witness: None,
                 dleq: None,
-                p2pk_e: None,
             })
         })
         .collect()

@@ -1,17 +1,19 @@
-//! E2E test: Mine shares -> Query quotes -> Verify
+//! E2E test: Mine shares -> Query quotes -> Mint tokens -> Verify balance
 //!
 //! This test:
 //! 1. Starts the full ehash-dev environment (bitcoind, pool, JDS, JDC, translator, ehash-mint)
 //! 2. Starts mujina miner with a test hpub
 //! 3. Waits for shares to be mined and quotes to be created
 //! 4. Queries quotes via NUT-28 API and verifies them
+//! 5. Mints tokens from all paid quotes
+//! 6. Verifies the wallet balance matches the minted amount
 
 use std::time::Duration;
 
 use ehash_cli::{MintClient, QuoteState};
 use ehash_dev::config::DevConfig;
 use ehash_dev::env::DevEnvironment;
-use ehash_tests::helpers::{init_tracing, start_mujina, test_wallet_with_hpub, wait_for_mint_api, wait_for_quotes};
+use ehash_tests::helpers::{init_tracing, mint_all_quotes, start_mujina, test_wallet_with_hpub, wait_for_mint_api, wait_for_quotes};
 
 use tokio::time::timeout;
 use tracing::{info, warn};
@@ -120,6 +122,20 @@ async fn test_mine_shares_and_query_quotes() -> anyhow::Result<()> {
             ehash_quotes.len(),
             "All quotes should be ehash unit"
         );
+
+        // Mint tokens from all paid quotes
+        info!("Minting tokens from {} paid quotes...", quotes.len());
+        let (_store, minted_balance) = mint_all_quotes(&mint_url, &wallet).await?;
+        info!("Minted {} ehash total", minted_balance);
+        assert!(minted_balance > 0, "Minted balance should be > 0");
+
+        // Verify the minted amount matches the sum of quote amounts
+        let expected: u64 = quotes.iter().map(|q| q.amount).sum();
+        assert_eq!(
+            minted_balance, expected,
+            "Minted balance should match sum of quote amounts"
+        );
+        info!("Balance verified: {} ehash", minted_balance);
 
         // Clean up
         info!("Test passed! Cleaning up...");
