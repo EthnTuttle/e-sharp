@@ -8,13 +8,14 @@
 //! - `BlockFoundReport` (0x01): Share that found a valid Bitcoin block
 //! - `RegisterChannelPubkey` (0x02): Register hpub for a channel
 //! - `ChainTipUpdate` (0x03): New chain tip notification for keyset lifecycle
+//! - `MintConnectionSetup` (0x04): Mint→JDC setup message sent after handshake
 //!
 //! # Design
 //! - Fire-and-forget: JDC sends, mint processes, no ack/error responses
 //! - `difficulty_ratio` is pre-computed as `share_difficulty / network_difficulty`
 //! - Block found status is encoded in the message type (not a field)
 
-use binary_sv2::{self, CompressedPubKey, Deserialize, Serialize, U256};
+use binary_sv2::{self, B0255, CompressedPubKey, Deserialize, Serialize, U256};
 use core::fmt;
 
 /// Custom extension type for ehash messages.
@@ -35,6 +36,9 @@ pub const MSG_TYPE_REGISTER_CHANNEL_PUBKEY: u8 = 0x02;
 /// Message type for ChainTipUpdate (new chain tip notification).
 pub const MSG_TYPE_CHAIN_TIP_UPDATE: u8 = 0x03;
 
+/// Message type for MintConnectionSetup (sent from mint to JDC after handshake).
+pub const MSG_TYPE_MINT_CONNECTION_SETUP: u8 = 0x04;
+
 /// Channel bit for share report (connection-level, not channel-specific).
 pub const CHANNEL_BIT_SHARE_REPORT: bool = false;
 
@@ -46,6 +50,9 @@ pub const CHANNEL_BIT_REGISTER_CHANNEL_PUBKEY: bool = false;
 
 /// Channel bit for chain tip update (connection-level).
 pub const CHANNEL_BIT_CHAIN_TIP_UPDATE: bool = false;
+
+/// Channel bit for mint connection setup (connection-level).
+pub const CHANNEL_BIT_MINT_CONNECTION_SETUP: bool = false;
 
 /// Size of ShareReport/BlockFoundReport on the wire (73 bytes).
 /// 33 (pubkey) + 32 (share_hash) + 8 (difficulty_ratio as f64)
@@ -414,6 +421,53 @@ impl fmt::Display for ChainTipUpdate<'_> {
     }
 }
 
+/// Setup message sent from mint to JDC immediately after the Noise handshake.
+///
+/// Contains the scriptPubKey the JDC should use for coinbase outputs in
+/// solo-mining mode. The mint's LDK wallet is the sole authority for this
+/// address — no separate config in the JDC.
+///
+/// # Wire Format
+/// ```text
+/// +-------------------+--------+------------------------------------------+
+/// | Field             | Bytes  | Description                              |
+/// +-------------------+--------+------------------------------------------+
+/// | coinbase_script   | 1+N    | B0255: length-prefixed scriptPubKey bytes|
+/// +-------------------+--------+------------------------------------------+
+/// ```
+///
+/// - P2WPKH = 22 bytes, P2TR = 34 bytes — both fit B0255 comfortably.
+/// - Sent Mint → JDC; the only mint-to-JDC message in the protocol.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct MintConnectionSetup<'decoder> {
+    /// The scriptPubKey bytes the JDC should use for coinbase outputs.
+    pub coinbase_script: B0255<'decoder>,
+}
+
+impl<'a> MintConnectionSetup<'a> {
+    /// Create a new MintConnectionSetup from raw script bytes.
+    pub fn new(script_bytes: B0255<'a>) -> Self {
+        Self {
+            coinbase_script: script_bytes,
+        }
+    }
+
+    /// Get the coinbase scriptPubKey bytes as a slice.
+    pub fn coinbase_script_bytes(&self) -> &[u8] {
+        self.coinbase_script.inner_as_ref()
+    }
+}
+
+impl fmt::Display for MintConnectionSetup<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "MintConnectionSetup(script_len={})",
+            self.coinbase_script.inner_as_ref().len()
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -495,5 +549,36 @@ mod tests {
 
         assert!(display.contains("BlockFoundReport"));
         assert!(display.contains("💰"));
+    }
+
+    #[test]
+    fn test_mint_connection_setup_p2wpkh() {
+        // 22-byte P2WPKH scriptPubKey: OP_0 OP_PUSH20 <20 bytes>
+        let script_bytes: Vec<u8> = {
+            let mut v = vec![0x00, 0x14];
+            v.extend_from_slice(&[0xabu8; 20]);
+            v
+        };
+        let b0255: B0255 = script_bytes.clone().try_into().unwrap();
+        let msg = MintConnectionSetup::new(b0255);
+
+        assert_eq!(msg.coinbase_script_bytes(), script_bytes.as_slice());
+        let display = format!("{}", msg);
+        assert!(display.contains("22"));
+    }
+
+    #[test]
+    fn test_mint_connection_setup_p2tr() {
+        // 34-byte P2TR scriptPubKey: OP_1 OP_PUSH32 <32 bytes>
+        let script_bytes: Vec<u8> = {
+            let mut v = vec![0x51, 0x20];
+            v.extend_from_slice(&[0xcdu8; 32]);
+            v
+        };
+        let b0255: B0255 = script_bytes.clone().try_into().unwrap();
+        let msg = MintConnectionSetup::new(b0255);
+
+        assert_eq!(msg.coinbase_script_bytes().len(), 34);
+        assert_eq!(msg.coinbase_script_bytes(), script_bytes.as_slice());
     }
 }

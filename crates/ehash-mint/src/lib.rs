@@ -320,8 +320,9 @@ impl EhashMintDaemon {
 
         // Start the Noise Sv2 listener with event channels
         let listener = self.noise_listener.clone();
+        let ldk_for_listener = ldk_node.clone();
         let listener_handle = tokio::spawn(async move {
-            if let Err(e) = listener.run(share_tx, Some(block_found_tx), Some(chain_tip_tx)).await {
+            if let Err(e) = listener.run(share_tx, Some(block_found_tx), Some(chain_tip_tx), ldk_for_listener).await {
                 error!("Noise Sv2 listener error: {}", e);
             }
         });

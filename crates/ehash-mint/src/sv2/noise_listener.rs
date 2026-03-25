@@ -23,12 +23,18 @@
 
 use crate::config::Sv2Config;
 use crate::error::{Error, Result};
+use crate::ldk;
 use crate::sv2::listener::{BlockFoundEvent, ChainTipUpdateEvent, ShareReportData, ShareReportEvent};
 use crate::sv2::EhashMessage;
 
 use async_channel::Sender;
-use codec_sv2::{HandshakeRole, StandardEitherFrame, StandardNoiseDecoder, StandardSv2Frame, State};
-use framing_sv2::framing::HandShakeFrame;
+use cdk_ldk_node::CdkLdkNode;
+use codec_sv2::{
+    HandshakeRole, NoiseEncoder, StandardEitherFrame, StandardNoiseDecoder, StandardSv2Frame, State,
+};
+use binary_sv2::B0255;
+use ehash_sv2::{MintConnectionSetup, MSG_TYPE_MINT_CONNECTION_SETUP, EHASH_EXTENSION_TYPE};
+use framing_sv2::framing::{HandShakeFrame, Sv2Frame};
 use noise_sv2::{Responder, ELLSWIFT_ENCODING_SIZE};
 use std::convert::TryInto;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -131,11 +137,14 @@ impl NoiseSv2Listener {
     /// Share reports are sent to `share_report_tx` for processing by the mint.
     /// If `block_found_tx` is provided, block found events are also sent to that channel.
     /// If `chain_tip_tx` is provided, chain tip update events are sent to that channel.
+    /// If `ldk_node` is provided, a `MintConnectionSetup` message is sent to each JDC after
+    /// the Noise handshake, carrying a fresh coinbase scriptPubKey from the LDK wallet.
     pub async fn run(
         self: Arc<Self>,
         share_report_tx: Sender<ShareReportEvent>,
         block_found_tx: Option<Sender<BlockFoundEvent>>,
         chain_tip_tx: Option<Sender<ChainTipUpdateEvent>>,
+        ldk_node: Option<Arc<CdkLdkNode>>,
     ) -> Result<()> {
         let listen_addr = self.config.listen_address();
         info!("Starting Noise Sv2 listener at {}", listen_addr);
@@ -188,6 +197,7 @@ impl NoiseSv2Listener {
                             let share_tx = share_report_tx.clone();
                             let bf_tx = block_found_tx.clone();
                             let ct_tx = chain_tip_tx.clone();
+                            let ldk = ldk_node.clone();
                             let mut shutdown = self.shutdown_tx.subscribe();
 
                             // Spawn connection handler task
@@ -199,6 +209,7 @@ impl NoiseSv2Listener {
                                     share_tx,
                                     bf_tx,
                                     ct_tx,
+                                    ldk,
                                     &mut shutdown,
                                 ).await {
                                     Ok(()) => {
@@ -228,9 +239,10 @@ impl NoiseSv2Listener {
 ///
 /// This function:
 /// 1. Performs the Noise NX handshake as responder
-/// 2. Enters transport mode and reads encrypted Sv2 frames
-/// 3. Decodes ShareReport/BlockFoundReport/ChainTipUpdate messages
-/// 4. Sends them to the appropriate processing channels
+/// 2. Sends `MintConnectionSetup` with a fresh LDK coinbase address (if LDK is available)
+/// 3. Enters transport mode and reads encrypted Sv2 frames
+/// 4. Decodes ShareReport/BlockFoundReport/ChainTipUpdate messages
+/// 5. Sends them to the appropriate processing channels
 async fn handle_noise_connection(
     connection_id: u64,
     stream: TcpStream,
@@ -238,6 +250,7 @@ async fn handle_noise_connection(
     share_tx: Sender<ShareReportEvent>,
     block_found_tx: Option<Sender<BlockFoundEvent>>,
     chain_tip_tx: Option<Sender<ChainTipUpdateEvent>>,
+    ldk_node: Option<Arc<CdkLdkNode>>,
     shutdown_rx: &mut broadcast::Receiver<()>,
 ) -> Result<()> {
     info!(connection_id, "Starting Noise handshake");
@@ -366,6 +379,68 @@ async fn handle_noise_connection(
     ehash_log!("ehash.handshake.complete",
         "connection_id": connection_id
     );
+
+    // Send MintConnectionSetup with a fresh LDK coinbase address if available.
+    // This gives the JDC the scriptPubKey to use for solo-mining coinbase outputs.
+    if let Some(ref ldk) = ldk_node {
+        match ldk::get_coinbase_script(ldk) {
+            Ok(script) => {
+                let script_bytes = script.as_bytes().to_vec();
+                let script_len = script_bytes.len();
+                match B0255::try_from(script_bytes) {
+                    Ok(b0255) => {
+                        let setup_msg = MintConnectionSetup::new(b0255);
+                        let message: EhashMessage<'static> = setup_msg.into_static().into();
+                        let mut encoder = NoiseEncoder::<EhashMessage<'static>>::new();
+                        let frame: Sv2Frame<EhashMessage<'static>, _> =
+                            Sv2Frame::from_message(
+                                message,
+                                MSG_TYPE_MINT_CONNECTION_SETUP,
+                                EHASH_EXTENSION_TYPE,
+                                false,
+                            )
+                            .ok_or_else(|| {
+                                Error::Sv2Protocol(
+                                    "MintConnectionSetup frame too large".to_string(),
+                                )
+                            })?;
+                        let buf = encoder
+                            .encode(frame.into(), &mut state)
+                            .map_err(|e| {
+                                Error::Sv2Protocol(format!(
+                                    "Failed to encode MintConnectionSetup: {:?}",
+                                    e
+                                ))
+                            })?;
+                        writer.write_all(buf.as_ref()).await.map_err(Error::Io)?;
+                        writer.flush().await.map_err(Error::Io)?;
+                        info!(
+                            connection_id,
+                            script_len,
+                            "Sent MintConnectionSetup to JDC"
+                        );
+                        ehash_log!("ehash.setup.sent",
+                            "connection_id": connection_id,
+                            "script_len": script_len
+                        );
+                    }
+                    Err(_) => {
+                        warn!(
+                            connection_id,
+                            "Coinbase script too large for B0255 — skipping MintConnectionSetup"
+                        );
+                    }
+                }
+            }
+            Err(e) => {
+                warn!(
+                    connection_id,
+                    error = %e,
+                    "LDK address unavailable — skipping MintConnectionSetup"
+                );
+            }
+        }
+    }
 
     // Reset decoder and buffer for transport mode
     let mut decoder = StandardNoiseDecoder::<EhashMessage<'static>>::new();
@@ -584,6 +659,15 @@ async fn process_frame(
                 }
             }
 
+            return Ok(());
+        }
+        EhashMessage::MintConnectionSetup(_) => {
+            // MintConnectionSetup is sent by the mint, not received in the read loop.
+            // If we receive it here, something is wrong — ignore gracefully.
+            warn!(
+                connection_id,
+                "Ignoring unexpected MintConnectionSetup in transport read loop"
+            );
             return Ok(());
         }
     };

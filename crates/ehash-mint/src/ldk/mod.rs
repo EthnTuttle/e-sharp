@@ -253,6 +253,19 @@ pub fn create_bolt12_offer(
     })
 }
 
+/// Generate a fresh on-chain address from the LDK wallet and return its scriptPubKey.
+///
+/// Each call produces a new address, ensuring each JDC connection gets a unique
+/// coinbase destination for privacy and tracking purposes.
+pub fn get_coinbase_script(node: &CdkLdkNode) -> crate::error::Result<ldk_node::bitcoin::ScriptBuf> {
+    let address = node
+        .node()
+        .onchain_payment()
+        .new_address()
+        .map_err(|e| Error::InvalidConfig(format!("LDK new_address failed: {:?}", e)))?;
+    Ok(address.script_pubkey())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

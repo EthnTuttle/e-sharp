@@ -11,7 +11,7 @@ use crate::config::JdcConfig;
 use crate::polling::poll_tcp_port;
 use crate::process::ProcessManager;
 use crate::test_keys::{
-    TEST_AUTHORITY_PUBLIC_KEY, TEST_AUTHORITY_SECRET_KEY, TEST_COINBASE_ADDRESS,
+    TEST_AUTHORITY_PUBLIC_KEY, TEST_AUTHORITY_SECRET_KEY,
 };
 
 /// ehash-jdc service.
@@ -96,9 +96,6 @@ mode = "FULLTEMPLATE"
 # Coinbase signature
 jdc_signature = "ehash-dev"
 
-# Solo mining fallback coinbase (regtest address)
-coinbase_reward_script = "addr({coinbase})"
-
 # Protocol extensions
 supported_extensions = [
     0x0002,  # Worker-Specific Hashrate Tracking
@@ -127,7 +124,6 @@ min_interval = 5
             port = self.config.port,
             pub_key = TEST_AUTHORITY_PUBLIC_KEY,
             sec_key = TEST_AUTHORITY_SECRET_KEY,
-            coinbase = TEST_COINBASE_ADDRESS,
             pool_port = self.pool_port,
             jds_port = self.jds_port,
             bitcoin_data_dir = self.bitcoin_data_dir.display(),

@@ -18,11 +18,12 @@ use framing_sv2::{framing::Sv2Frame, header::Header};
 use parsers_sv2::IsSv2Message;
 
 use crate::messages::{
-    BlockFoundReport, ChainTipUpdate, RegisterChannelPubkey, ShareReport,
+    BlockFoundReport, ChainTipUpdate, MintConnectionSetup, RegisterChannelPubkey, ShareReport,
     CHANNEL_BIT_BLOCK_FOUND_REPORT, CHANNEL_BIT_CHAIN_TIP_UPDATE,
-    CHANNEL_BIT_REGISTER_CHANNEL_PUBKEY, CHANNEL_BIT_SHARE_REPORT, EHASH_EXTENSION_TYPE,
-    MSG_TYPE_BLOCK_FOUND_REPORT, MSG_TYPE_CHAIN_TIP_UPDATE, MSG_TYPE_REGISTER_CHANNEL_PUBKEY,
-    MSG_TYPE_SHARE_REPORT,
+    CHANNEL_BIT_MINT_CONNECTION_SETUP, CHANNEL_BIT_REGISTER_CHANNEL_PUBKEY,
+    CHANNEL_BIT_SHARE_REPORT, EHASH_EXTENSION_TYPE, MSG_TYPE_BLOCK_FOUND_REPORT,
+    MSG_TYPE_CHAIN_TIP_UPDATE, MSG_TYPE_MINT_CONNECTION_SETUP,
+    MSG_TYPE_REGISTER_CHANNEL_PUBKEY, MSG_TYPE_SHARE_REPORT,
 };
 
 /// Error type for ehash message parsing.
@@ -67,6 +68,7 @@ pub enum EhashMessageTypes {
     BlockFoundReport = MSG_TYPE_BLOCK_FOUND_REPORT,
     RegisterChannelPubkey = MSG_TYPE_REGISTER_CHANNEL_PUBKEY,
     ChainTipUpdate = MSG_TYPE_CHAIN_TIP_UPDATE,
+    MintConnectionSetup = MSG_TYPE_MINT_CONNECTION_SETUP,
 }
 
 impl TryFrom<u8> for EhashMessageTypes {
@@ -78,6 +80,7 @@ impl TryFrom<u8> for EhashMessageTypes {
             MSG_TYPE_BLOCK_FOUND_REPORT => Ok(Self::BlockFoundReport),
             MSG_TYPE_REGISTER_CHANNEL_PUBKEY => Ok(Self::RegisterChannelPubkey),
             MSG_TYPE_CHAIN_TIP_UPDATE => Ok(Self::ChainTipUpdate),
+            MSG_TYPE_MINT_CONNECTION_SETUP => Ok(Self::MintConnectionSetup),
             _ => Err(EhashParserError::UnexpectedMessage(v)),
         }
     }
@@ -93,6 +96,7 @@ impl TryFrom<u8> for EhashMessageTypes {
 /// - `BlockFoundReport` (0x01): Share that found a valid Bitcoin block
 /// - `RegisterChannelPubkey` (0x02): Register hpub for a channel (translator→JDC)
 /// - `ChainTipUpdate` (0x03): New chain tip notification for keyset lifecycle
+/// - `MintConnectionSetup` (0x04): Mint→JDC setup message sent after handshake
 ///
 /// # Design
 /// - Fire-and-forget: JDC sends, mint processes, no acknowledgments
@@ -107,6 +111,8 @@ pub enum EhashMessage<'a> {
     RegisterChannelPubkey(RegisterChannelPubkey<'a>),
     /// Chain tip update from JDC to mint (new block on the chain).
     ChainTipUpdate(ChainTipUpdate<'a>),
+    /// Setup message from mint to JDC containing coinbase scriptPubKey.
+    MintConnectionSetup(MintConnectionSetup<'a>),
 }
 
 impl fmt::Display for EhashMessage<'_> {
@@ -116,6 +122,7 @@ impl fmt::Display for EhashMessage<'_> {
             Self::BlockFoundReport(m) => write!(f, "{}", m),
             Self::RegisterChannelPubkey(m) => write!(f, "{}", m),
             Self::ChainTipUpdate(m) => write!(f, "{}", m),
+            Self::MintConnectionSetup(m) => write!(f, "{}", m),
         }
     }
 }
@@ -128,6 +135,7 @@ impl EhashMessage<'_> {
             Self::BlockFoundReport(m) => EhashMessage::BlockFoundReport(m.into_static()),
             Self::RegisterChannelPubkey(m) => EhashMessage::RegisterChannelPubkey(m.into_static()),
             Self::ChainTipUpdate(m) => EhashMessage::ChainTipUpdate(m.into_static()),
+            Self::MintConnectionSetup(m) => EhashMessage::MintConnectionSetup(m.into_static()),
         }
     }
 
@@ -141,6 +149,11 @@ impl EhashMessage<'_> {
         matches!(self, Self::ChainTipUpdate(_))
     }
 
+    /// Returns true if this message is a mint connection setup.
+    pub fn is_mint_connection_setup(&self) -> bool {
+        matches!(self, Self::MintConnectionSetup(_))
+    }
+
     /// Get the difficulty ratio from share report types.
     /// Returns None for non-share messages.
     pub fn difficulty_ratio(&self) -> Option<f64> {
@@ -149,17 +162,19 @@ impl EhashMessage<'_> {
             Self::BlockFoundReport(m) => Some(m.difficulty_ratio()),
             Self::RegisterChannelPubkey(_) => None,
             Self::ChainTipUpdate(_) => None,
+            Self::MintConnectionSetup(_) => None,
         }
     }
 
     /// Get the pubkey bytes from share/register messages.
-    /// Panics for ChainTipUpdate (use prev_hash_bytes instead).
+    /// Panics for ChainTipUpdate/MintConnectionSetup.
     pub fn pubkey_bytes(&self) -> &[u8] {
         match self {
             Self::ShareReport(m) => m.pubkey_bytes(),
             Self::BlockFoundReport(m) => m.pubkey_bytes(),
             Self::RegisterChannelPubkey(m) => m.pubkey_bytes(),
             Self::ChainTipUpdate(_) => panic!("ChainTipUpdate has no pubkey"),
+            Self::MintConnectionSetup(_) => panic!("MintConnectionSetup has no pubkey"),
         }
     }
 
@@ -171,6 +186,7 @@ impl EhashMessage<'_> {
             Self::BlockFoundReport(m) => Some(m.share_hash_bytes()),
             Self::RegisterChannelPubkey(_) => None,
             Self::ChainTipUpdate(_) => None,
+            Self::MintConnectionSetup(_) => None,
         }
     }
 }
@@ -186,6 +202,7 @@ impl IsSv2Message for EhashMessage<'_> {
             Self::BlockFoundReport(_) => MSG_TYPE_BLOCK_FOUND_REPORT,
             Self::RegisterChannelPubkey(_) => MSG_TYPE_REGISTER_CHANNEL_PUBKEY,
             Self::ChainTipUpdate(_) => MSG_TYPE_CHAIN_TIP_UPDATE,
+            Self::MintConnectionSetup(_) => MSG_TYPE_MINT_CONNECTION_SETUP,
         }
     }
 
@@ -195,6 +212,7 @@ impl IsSv2Message for EhashMessage<'_> {
             Self::BlockFoundReport(_) => CHANNEL_BIT_BLOCK_FOUND_REPORT,
             Self::RegisterChannelPubkey(_) => CHANNEL_BIT_REGISTER_CHANNEL_PUBKEY,
             Self::ChainTipUpdate(_) => CHANNEL_BIT_CHAIN_TIP_UPDATE,
+            Self::MintConnectionSetup(_) => CHANNEL_BIT_MINT_CONNECTION_SETUP,
         }
     }
 
@@ -214,6 +232,7 @@ impl GetSize for EhashMessage<'_> {
             Self::BlockFoundReport(m) => m.get_size(),
             Self::RegisterChannelPubkey(m) => m.get_size(),
             Self::ChainTipUpdate(m) => m.get_size(),
+            Self::MintConnectionSetup(m) => m.get_size(),
         }
     }
 }
@@ -229,6 +248,7 @@ impl<'decoder> From<EhashMessage<'decoder>> for EncodableField<'decoder> {
             EhashMessage::BlockFoundReport(a) => a.into(),
             EhashMessage::RegisterChannelPubkey(a) => a.into(),
             EhashMessage::ChainTipUpdate(a) => a.into(),
+            EhashMessage::MintConnectionSetup(a) => a.into(),
         }
     }
 }
@@ -275,6 +295,10 @@ impl<'a> TryFrom<(u8, &'a mut [u8])> for EhashMessage<'a> {
             EhashMessageTypes::ChainTipUpdate => {
                 let message: ChainTipUpdate<'a> = from_bytes(v.1)?;
                 Ok(EhashMessage::ChainTipUpdate(message))
+            }
+            EhashMessageTypes::MintConnectionSetup => {
+                let message: MintConnectionSetup<'a> = from_bytes(v.1)?;
+                Ok(EhashMessage::MintConnectionSetup(message))
             }
         }
     }
@@ -347,6 +371,12 @@ impl<'a> From<ChainTipUpdate<'a>> for EhashMessage<'a> {
     }
 }
 
+impl<'a> From<MintConnectionSetup<'a>> for EhashMessage<'a> {
+    fn from(v: MintConnectionSetup<'a>) -> Self {
+        EhashMessage::MintConnectionSetup(v)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,8 +400,12 @@ mod tests {
             EhashMessageTypes::try_from(0x03).unwrap(),
             EhashMessageTypes::ChainTipUpdate
         );
-        // 0x04 and beyond are invalid
-        assert!(EhashMessageTypes::try_from(0x04).is_err());
+        assert_eq!(
+            EhashMessageTypes::try_from(0x04).unwrap(),
+            EhashMessageTypes::MintConnectionSetup
+        );
+        // 0x05 and beyond are invalid
+        assert!(EhashMessageTypes::try_from(0x05).is_err());
         assert!(EhashMessageTypes::try_from(0xff).is_err());
     }
 
@@ -502,5 +536,45 @@ mod tests {
         let static_msg: EhashMessage<'static> = ehash_msg.into_static();
         assert_eq!(static_msg.message_type(), MSG_TYPE_CHAIN_TIP_UPDATE);
         assert!(static_msg.is_chain_tip_update());
+    }
+
+    #[test]
+    fn test_mint_connection_setup_message_type() {
+        use binary_sv2::B0255;
+        // 22-byte P2WPKH script
+        let script: Vec<u8> = {
+            let mut v = vec![0x00u8, 0x14];
+            v.extend_from_slice(&[0xabu8; 20]);
+            v
+        };
+        let b0255: B0255 = script.try_into().unwrap();
+        let msg = MintConnectionSetup::new(b0255);
+        let ehash_msg = EhashMessage::MintConnectionSetup(msg);
+
+        assert_eq!(ehash_msg.message_type(), MSG_TYPE_MINT_CONNECTION_SETUP);
+        assert!(!ehash_msg.channel_bit());
+        assert_eq!(ehash_msg.extension_type(), EHASH_EXTENSION_TYPE);
+        assert!(ehash_msg.is_mint_connection_setup());
+        assert!(!ehash_msg.is_block_found());
+        assert!(!ehash_msg.is_chain_tip_update());
+        assert!(ehash_msg.share_hash_bytes().is_none());
+        assert!(ehash_msg.difficulty_ratio().is_none());
+    }
+
+    #[test]
+    fn test_mint_connection_setup_into_static() {
+        use binary_sv2::B0255;
+        let script: Vec<u8> = {
+            let mut v = vec![0x51u8, 0x20];
+            v.extend_from_slice(&[0xcdu8; 32]);
+            v
+        };
+        let b0255: B0255 = script.try_into().unwrap();
+        let msg = MintConnectionSetup::new(b0255);
+        let ehash_msg = EhashMessage::MintConnectionSetup(msg);
+
+        let static_msg: EhashMessage<'static> = ehash_msg.into_static();
+        assert_eq!(static_msg.message_type(), MSG_TYPE_MINT_CONNECTION_SETUP);
+        assert!(static_msg.is_mint_connection_setup());
     }
 }
