@@ -262,12 +262,15 @@ impl MintPayment for EhashMeltPayment {
             0u64
         };
 
-        // Return quote in ehash unit (the amount of ehash being melted)
-        // The sat_amount is what will be paid out
+        // Return quote in ehash unit (the amount of ehash being melted).
+        // fee must be 0 ehash: CDK checks inputs == amount + fee_reserve + change,
+        // all in ehash units. LN routing fees are absorbed by the ehash:sat ratio,
+        // not charged as additional token fee.
+        let _ = fee_sats; // computed above for informational purposes only
         Ok(PaymentQuoteResponse {
             request_lookup_id: Some(PaymentIdentifier::CustomId(keyset_id)),
             amount: Amount::new(ehash_amount, ehash_unit()),
-            fee: Amount::new(fee_sats, CurrencyUnit::Sat),
+            fee: Amount::new(0, ehash_unit()),
             state: MeltQuoteState::Unpaid,
         })
     }
