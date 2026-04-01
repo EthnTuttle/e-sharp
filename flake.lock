@@ -21,9 +21,9 @@
     "mujina": {
       "flake": false,
       "locked": {
-        "lastModified": 1769655871,
-        "narHash": "sha256-50r7gl3x5lNLD6mfDgdBHIctrlxQAMeOK3Lls5QWKdE=",
-        "path": "/home/ethan/code/e#/forks/mujina",
+        "lastModified": 1774541450,
+        "narHash": "sha256-nDs6BSgymziZfrQMNpp3vlpqTd2qhxt4RJ62DZPyzjw=",
+        "path": "/home/radio/code/e-sharp/forks/mujina",
         "type": "path"
       },
       "original": {
