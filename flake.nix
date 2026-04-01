@@ -105,9 +105,33 @@
 
           src = mujina;
 
-          # Copy our generated Cargo.lock into the source since upstream doesn't ship one
+          # Copy our generated Cargo.lock into the source since upstream doesn't ship one.
+          # Stage the swagger-ui zip inside the source tree for the build script.
           postPatch = ''
             cp ${./nix/mujina-Cargo.lock} Cargo.lock
+            cp ${swaggerUiZip} swagger-ui.zip
+          '';
+
+          # Patch the utoipa-swagger-ui vendor build.rs to avoid fs::copy, which uses
+          # copy_file_range and fails with EPERM on overlayfs mounts in the nix sandbox.
+          # Replace with read+write which works regardless of filesystem.
+          # The cargo vendor dir is set up by cargoSetupHook during unpackPhase, so it
+          # exists by the time preBuild runs. Files are copied from the store (444), so
+          # chmod before patching.
+          preBuild = ''
+            export SWAGGER_UI_DOWNLOAD_URL="file://$(pwd)/swagger-ui.zip"
+
+            swagger_build_rs=$(find /build -name build.rs -path "*/utoipa-swagger-ui-9*" 2>/dev/null | head -1)
+            if [ -n "$swagger_build_rs" ]; then
+              chmod u+w "$swagger_build_rs"
+              substituteInPlace "$swagger_build_rs" \
+                --replace \
+                  'fs::copy(file_path, zip_path.clone()).unwrap();' \
+                  'fs::write(&zip_path, fs::read(&file_path).unwrap()).unwrap();'
+              echo "Patched utoipa-swagger-ui build.rs: $swagger_build_rs"
+            else
+              echo "WARNING: utoipa-swagger-ui build.rs not found" >&2
+            fi
           '';
 
           cargoLock = {
@@ -119,10 +143,6 @@
 
           nativeBuildInputs = with pkgs; [ pkg-config ];
           buildInputs = with pkgs; [ udev openssl ];
-
-          # Point utoipa-swagger-ui's build script at the pre-fetched zip so it
-          # doesn't try to reach the network (which is blocked in the nix sandbox).
-          SWAGGER_UI_DOWNLOAD_URL = "file://${swaggerUiZip}";
 
           # Only build the miner binary
           cargoBuildFlags = [ "-p" "mujina-miner" ];
