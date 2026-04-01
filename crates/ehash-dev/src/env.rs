@@ -198,6 +198,26 @@ impl DevEnvironment {
             info!("CLN channel ready for BOLT12 payments!");
         }
 
+        // 11. Re-verify LDK→LND channel after CLN setup.
+        // CLN funding mines 107+ blocks, which can drop the LDK↔LND peer connection
+        // and leave the channel non-usable. Reconnect and re-wait before proceeding.
+        if self.config.ehash_mint.enabled && self.config.lnd.enabled && self.config.cln.enabled {
+            let lnd = self
+                .lnd_service
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("LND not initialized"))?;
+            let lnd_pubkey = lnd.get_pubkey().await?;
+            let peer_addr = format!(
+                "{}@127.0.0.1:{}",
+                lnd_pubkey, self.config.lnd.listen_port
+            );
+            info!("Reconnecting LDK to LND after CLN setup: {}", peer_addr);
+            // Ignore "already connected" errors
+            let _ = self.connect_ldk_peer(&peer_addr).await;
+            info!("Waiting for LDK→LND channel to be usable...");
+            self.wait_channel_active().await?;
+        }
+
         Ok(())
     }
 
