@@ -245,6 +245,7 @@
 
             # Lightning (for melt payouts)
             lnd
+            clightning
 
             # Mining software (for testing)
             mujinaMiner
@@ -276,6 +277,7 @@
             echo "Rust:     $(rustc --version)"
             echo "Bitcoin:  $(bitcoind --version 2>&1 | head -1)"
             echo "LND:      $(lnd --version 2>&1 | head -1)"
+            echo "CLN:      $(lightningd --version 2>&1 | head -1)"
             echo "mprocs:   $(mprocs --version)"
             echo "mujina:   $(which mujina-minerd >/dev/null 2>&1 && echo 'available' || echo 'not found')"
             echo "ehash:    $(which ehash >/dev/null 2>&1 && echo 'available' || echo 'run: just build')"
