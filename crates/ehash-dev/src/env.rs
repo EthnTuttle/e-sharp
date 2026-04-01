@@ -214,8 +214,8 @@ impl DevEnvironment {
             info!("Reconnecting LDK to LND after CLN setup: {}", peer_addr);
             // Ignore "already connected" errors
             let _ = self.connect_ldk_peer(&peer_addr).await;
-            info!("Waiting for LDK→LND channel to be usable...");
-            self.wait_channel_active().await?;
+            info!("Waiting for LDK→LND channel to be usable (peer={})...", lnd_pubkey);
+            self.wait_channel_active_with_peer(Some(&lnd_pubkey)).await?;
         }
 
         Ok(())
@@ -604,7 +604,20 @@ impl DevEnvironment {
     }
 
     /// Wait for LDK to have an active channel.
+    /// Wait for any LDK channel to be usable.
     async fn wait_channel_active(&self) -> anyhow::Result<()> {
+        self.wait_channel_active_with_peer(None).await
+    }
+
+    /// Wait for an LDK channel to be usable, optionally filtering by peer pubkey.
+    ///
+    /// When `peer_pubkey` is Some, only a channel with that specific counterparty
+    /// counts — this avoids false positives from other channels (e.g. CLN→LDK)
+    /// that become usable before the target LDK→LND channel does.
+    async fn wait_channel_active_with_peer(
+        &self,
+        peer_pubkey: Option<&str>,
+    ) -> anyhow::Result<()> {
         let url = format!(
             "http://127.0.0.1:{}/api/channels",
             self.config.ehash_mint.ldk_web_port
@@ -617,10 +630,23 @@ impl DevEnvironment {
         while start.elapsed() < timeout {
             if let Ok(response) = client.get(&url).send().await {
                 if let Ok(json) = response.json::<serde_json::Value>().await {
-                    // Check if we have any usable channels
                     if let Some(channels) = json.get("channels").and_then(|c| c.as_array()) {
                         let has_usable = channels.iter().any(|ch| {
-                            ch.get("is_usable").and_then(|v| v.as_bool()).unwrap_or(false)
+                            let usable = ch
+                                .get("is_usable")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            if !usable {
+                                return false;
+                            }
+                            match peer_pubkey {
+                                None => true,
+                                Some(pk) => ch
+                                    .get("counterparty_node_id")
+                                    .and_then(|v| v.as_str())
+                                    .map(|id| id == pk)
+                                    .unwrap_or(false),
+                            }
                         });
                         if has_usable {
                             return Ok(());
