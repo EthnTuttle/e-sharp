@@ -92,6 +92,13 @@
         #   nix flake lock --update-input mujina
         # 
         # Note: mujina doesn't have Cargo.lock in repo, so we provide one
+        # utoipa-swagger-ui (pulled in by the mujina workspace) downloads swagger-ui
+        # at build time. Pre-fetch it so the nix sandbox build succeeds.
+        swaggerUiZip = pkgs.fetchurl {
+          url = "https://github.com/swagger-api/swagger-ui/archive/refs/tags/v5.17.14.zip";
+          hash = "sha256-SBJE0IEgl7Efuu73n3HZQrFxYX+cn5UU5jrL4T5xzNw=";
+        };
+
         mujinaMiner = pkgs.rustPlatform.buildRustPackage rec {
           pname = "mujina-miner";
           version = "unstable-2026-01-28";
@@ -112,6 +119,10 @@
 
           nativeBuildInputs = with pkgs; [ pkg-config ];
           buildInputs = with pkgs; [ udev openssl ];
+
+          # Point utoipa-swagger-ui's build script at the pre-fetched zip so it
+          # doesn't try to reach the network (which is blocked in the nix sandbox).
+          SWAGGER_UI_DOWNLOAD_URL = "file://${swaggerUiZip}";
 
           # Only build the miner binary
           cargoBuildFlags = [ "-p" "mujina-miner" ];
