@@ -31,20 +31,37 @@ use super::ehash_unit;
 /// Handles melting ehash tokens for sats by validating keyset state,
 /// calculating conversion ratios, and delegating LN payments.
 pub struct EhashMeltPayment {
-    /// Keyset lifecycle manager for validation and tracking
-    keyset_manager: Arc<KeysetLifecycleManager>,
+    /// Keyset lifecycle manager for validation and tracking.
+    /// Uses RwLock<Option<...>> to allow late initialization: the processor
+    /// is registered with the CDK builder before the KeysetManager exists,
+    /// then wired up via set_keyset_manager() once it's available.
+    keyset_manager: RwLock<Option<Arc<KeysetLifecycleManager>>>,
     /// Optional LN backend for actual sat payments
     /// If None, melt operations are not supported (dry-run only)
     ln_backend: RwLock<Option<Arc<dyn MintPayment<Err = PaymentError> + Send + Sync>>>,
 }
 
 impl EhashMeltPayment {
+    /// Create a new ehash melt payment processor with no keyset manager yet.
+    /// Call `set_keyset_manager()` before any melt operations.
+    pub fn new_uninit() -> Self {
+        Self {
+            keyset_manager: RwLock::new(None),
+            ln_backend: RwLock::new(None),
+        }
+    }
+
     /// Create a new ehash melt payment processor.
     pub fn new(keyset_manager: Arc<KeysetLifecycleManager>) -> Self {
         Self {
-            keyset_manager,
+            keyset_manager: RwLock::new(Some(keyset_manager)),
             ln_backend: RwLock::new(None),
         }
+    }
+
+    /// Wire up the keyset manager after CDK mint construction.
+    pub async fn set_keyset_manager(&self, manager: Arc<KeysetLifecycleManager>) {
+        *self.keyset_manager.write().await = Some(manager);
     }
 
     /// Set the LN backend for actual sat payments.
@@ -161,6 +178,10 @@ impl MintPayment for EhashMeltPayment {
         // Get keyset melt info
         let melt_info = self
             .keyset_manager
+            .read()
+            .await
+            .as_ref()
+            .ok_or_else(|| PaymentError::Custom("keyset manager not initialized".to_string()))?
             .get_melt_info(&keyset_id)
             .await
             .map_err(|e| PaymentError::Custom(format!("Failed to get melt info: {}", e)))?
@@ -296,6 +317,10 @@ impl MintPayment for EhashMeltPayment {
         // Get keyset melt info (re-validate state)
         let melt_info = self
             .keyset_manager
+            .read()
+            .await
+            .as_ref()
+            .ok_or_else(|| PaymentError::Custom("keyset manager not initialized".to_string()))?
             .get_melt_info(&keyset_id)
             .await
             .map_err(|e| PaymentError::Custom(format!("Failed to get melt info: {}", e)))?
@@ -379,6 +404,10 @@ impl MintPayment for EhashMeltPayment {
                 // Only record redemption after successful payment
                 // This prevents inconsistent state where sats are decremented but payment failed
                 self.keyset_manager
+                    .read()
+                    .await
+                    .as_ref()
+                    .ok_or_else(|| PaymentError::Custom("keyset manager not initialized".to_string()))?
                     .record_redemption(&keyset_id, ehash_amount, sat_amount)
                     .await
                     .map_err(|e| PaymentError::Custom(format!("Failed to record redemption: {}", e)))?;
@@ -414,6 +443,10 @@ impl MintPayment for EhashMeltPayment {
         // No bolt11 provided - this is a swap to ecash (internal melt)
         // Record redemption immediately since no external payment is needed
         self.keyset_manager
+            .read()
+            .await
+            .as_ref()
+            .ok_or_else(|| PaymentError::Custom("keyset manager not initialized".to_string()))?
             .record_redemption(&keyset_id, ehash_amount, sat_amount)
             .await
             .map_err(|e| PaymentError::Custom(format!("Failed to record redemption: {}", e)))?;

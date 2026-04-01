@@ -6,10 +6,12 @@
 use crate::config::MintConfig;
 use crate::error::{Error, Result};
 use crate::mint::amount::calculate_ehash_amount;
+use crate::mint::melt::EhashMeltPayment;
 use crate::sv2::listener::ShareReportData;
 
 use bitcoin::bip32::{ChildNumber, DerivationPath};
-use cdk::mint::{Mint, MintBuilder, UnitConfig};
+use cdk::mint::{MintBuilder, MintMeltLimits, UnitConfig};
+use cdk::mint::Mint;
 use cdk::nuts::nut04::{MintMethodOptions, MintMethodSettings};
 use cdk::nuts::nut05::MeltMethodSettings;
 use cdk::nuts::{CurrencyUnit, PaymentMethod, PublicKey};
@@ -64,6 +66,9 @@ pub struct EhashCdkMint {
     mint: Arc<Mint>,
     /// Mint configuration
     config: MintConfig,
+    /// The ehash melt payment processor (registered with CDK builder).
+    /// Exposed so callers can wire up the KeysetLifecycleManager after construction.
+    melt_payment: Arc<EhashMeltPayment>,
 }
 
 impl EhashCdkMint {
@@ -112,6 +117,20 @@ impl EhashCdkMint {
         builder
             .configure_unit(unit.clone(), UnitConfig { amounts: denominations_for_builder, input_fee_ppk: 0 })
             .map_err(|e| Error::Database(format!("Failed to configure unit: {}", e)))?;
+
+        // Create the melt payment processor (uninit — KeysetManager wired up after CDK build).
+        // Must be registered with the builder so CDK's payment_processors map is populated,
+        // otherwise get_melt_custom_quote_impl returns UnsupportedUnit (code 11013).
+        let melt_processor = Arc::new(EhashMeltPayment::new_uninit());
+        builder
+            .add_payment_processor(
+                unit.clone(),
+                PaymentMethod::Custom(EHASH_PAYMENT_METHOD.to_string()),
+                MintMeltLimits::new(1, u64::MAX / 2),
+                Arc::clone(&melt_processor) as Arc<dyn cdk_common::payment::MintPayment<Err = cdk_common::payment::Error> + Send + Sync>,
+            )
+            .await
+            .map_err(|e| Error::Database(format!("Failed to register melt processor: {}", e)))?;
 
         let mint = builder
             .build_with_signatory(signatory)
@@ -171,7 +190,7 @@ impl EhashCdkMint {
             "Ehash CDK mint initialized with ehash keyset"
         );
 
-        Ok(Self { mint, config })
+        Ok(Self { mint, config, melt_payment: melt_processor })
     }
 
     /// Process a share report and create a pre-paid quote.
@@ -269,6 +288,13 @@ impl EhashCdkMint {
     /// Get mint info for display.
     pub fn info(&self) -> (&str, &str) {
         (&self.config.name, &self.config.description)
+    }
+
+    /// Get the ehash melt payment processor.
+    ///
+    /// Use this to call `set_keyset_manager()` after the `KeysetLifecycleManager` is available.
+    pub fn melt_payment(&self) -> &Arc<EhashMeltPayment> {
+        &self.melt_payment
     }
 
     /// Rotate the ehash keyset.

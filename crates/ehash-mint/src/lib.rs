@@ -200,7 +200,12 @@ impl EhashMintDaemon {
             self.settings.database.path.clone(),
             seed,
         ).await?);
-        
+
+        // Wire up the keyset manager into the melt processor now that both exist.
+        // The processor was registered with CDK builder in EhashCdkMint::new() (new_uninit),
+        // so CDK's payment_processors map already has the entry — we just need to populate it.
+        cdk_mint.melt_payment().set_keyset_manager(Arc::clone(&self.keyset_manager)).await;
+
         info!("CDK mint initialized: {}", cdk_mint.info().0);
 
         // Connect the CDK mint to the QuoteManager for share processing
@@ -290,13 +295,9 @@ impl EhashMintDaemon {
                 None
             };
 
-        // Create EhashMeltPayment processor and set LN backend if available
-        let melt_payment = std::sync::Arc::new(mint::melt::EhashMeltPayment::new(
-            std::sync::Arc::clone(&self.keyset_manager),
-        ));
-        
+        // Set LN backend on the melt processor that was registered with CDK builder.
         if let Some(ref ldk) = ldk_node {
-            melt_payment.set_ln_backend(std::sync::Arc::clone(ldk) as std::sync::Arc<dyn cdk_common::payment::MintPayment<Err = cdk_common::payment::Error> + Send + Sync>).await;
+            cdk_mint.melt_payment().set_ln_backend(std::sync::Arc::clone(ldk) as std::sync::Arc<dyn cdk_common::payment::MintPayment<Err = cdk_common::payment::Error> + Send + Sync>).await;
             info!("LDK backend connected to EhashMeltPayment processor");
         }
 
