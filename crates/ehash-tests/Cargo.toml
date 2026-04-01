@@ -55,3 +55,7 @@ path = "tests/e2e_multi_miner.rs"
 [[test]]
 name = "e2e_bolt12_rotation"
 path = "tests/e2e_bolt12_rotation.rs"
+
+[[test]]
+name = "e2e_melt_flow"
+path = "tests/e2e_melt_flow.rs"

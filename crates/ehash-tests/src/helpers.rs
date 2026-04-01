@@ -262,6 +262,47 @@ pub async fn get_bolt12_offer(mint_url: &str) -> Result<String> {
     Ok(offer)
 }
 
+/// Create a BOLT12 invoice via CLN's `lightning-cli invoice` command.
+///
+/// Returns the `bolt11` field from the JSON response.
+/// `label` must be unique per CLN instance.
+pub async fn create_cln_invoice(
+    config: &DevConfig,
+    amount_msats: u64,
+    label: &str,
+) -> Result<String> {
+    use ehash_dev::services::cln::ClnService;
+
+    let cln = ClnService::new(
+        config.cln.clone(),
+        config.bitcoind.clone(),
+        config.data_dir.clone(),
+    );
+
+    let amount_str = amount_msats.to_string();
+    let description = format!("ehash melt test: {}", label);
+    let output = cln
+        .run_cli(&["invoice", &amount_str, label, &description])
+        .await
+        .context("Failed to run lightning-cli invoice")?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        anyhow::bail!("lightning-cli invoice failed: {} {}", stderr, stdout);
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let result: serde_json::Value =
+        serde_json::from_str(&stdout).context("Failed to parse invoice response")?;
+    let bolt11 = result["bolt11"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("bolt11 not found in invoice response: {}", stdout))?
+        .to_string();
+
+    Ok(bolt11)
+}
+
 /// Pay a BOLT12 offer via CLN using `fetchinvoice` + `pay`.
 ///
 /// Requires `config.cln.enabled = true` and a CLN channel to LDK.
