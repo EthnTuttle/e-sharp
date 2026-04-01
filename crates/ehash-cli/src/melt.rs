@@ -206,16 +206,21 @@ impl MintClient {
     ) -> Result<MeltQuoteResponse> {
         let url = format!("{}/v1/melt/quote/ehash", self.base_url());
 
-        let extra = serde_json::json!({
+        // Encode keyset_id + ehash_amount + bolt11 into the `request` field as JSON.
+        // CDK only persists `request` in the quote (extra_json is dropped after get_payment_quote),
+        // so all data needed by make_payment must live in `request`.
+        let request_json = serde_json::json!({
+            "keyset_id": keyset_id,
             "ehash_amount": ehash_amount,
             "bolt11": bolt11
-        });
+        })
+        .to_string();
 
         let request = MeltQuoteRequest {
             method: "ehash".to_string(),
-            request: keyset_id.to_string(),
+            request: request_json,
             unit: "ehash".to_string(),
-            extra,
+            extra: serde_json::Value::Null,
         };
 
         let response = self

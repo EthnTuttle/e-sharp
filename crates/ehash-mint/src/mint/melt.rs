@@ -73,16 +73,36 @@ impl EhashMeltPayment {
         *ln = Some(backend);
     }
 
-    /// Extract keyset ID from the melt request.
+    /// Parse all fields from the melt request string.
     ///
-    /// For ehash melts, the request string contains the keyset_id.
-    fn parse_keyset_id(request: &str) -> Option<String> {
-        // Request format: "keyset:<keyset_id>" or just the keyset_id
-        if let Some(id) = request.strip_prefix("keyset:") {
-            Some(id.to_string())
-        } else {
-            Some(request.to_string())
+    /// CDK stores only `request` in the quote (extra_json is discarded after get_payment_quote).
+    /// We encode all needed data as a JSON object in the request field:
+    ///   `{"keyset_id":"...","ehash_amount":N,"bolt11":"..."}`
+    ///
+    /// Returns (keyset_id, ehash_amount, bolt11_option).
+    fn parse_request_fields(
+        request: &str,
+        extra_json: Option<&str>,
+    ) -> Option<(String, u64, Option<String>)> {
+        // Try JSON request (used when CDK calls make_payment — extra_json is None)
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(request) {
+            let keyset_id = v.get("keyset_id")?.as_str()?.to_string();
+            let ehash_amount = v.get("ehash_amount")?.as_u64()?;
+            let bolt11 = v.get("bolt11").and_then(|b| b.as_str()).map(String::from);
+            return Some((keyset_id, ehash_amount, bolt11));
         }
+        // Fallback: plain keyset_id — ehash_amount and bolt11 come from extra_json
+        // (used by legacy or direct calls that haven't switched to JSON request)
+        let keyset_id = if let Some(id) = request.strip_prefix("keyset:") {
+            id.to_string()
+        } else {
+            request.to_string()
+        };
+        let extra = extra_json
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+        let ehash_amount = extra.as_ref().and_then(|v| v.get("ehash_amount")?.as_u64())?;
+        let bolt11 = extra.as_ref().and_then(|v| v.get("bolt11")?.as_str().map(String::from));
+        Some((keyset_id, ehash_amount, bolt11))
     }
 
 }
@@ -146,27 +166,10 @@ impl MintPayment for EhashMeltPayment {
 
         let (keyset_id, ehash_amount, bolt11_request) = match options {
             OutgoingPaymentOptions::Custom(ref custom) => {
-                let keyset_id = Self::parse_keyset_id(&custom.request)
-                    .ok_or_else(|| PaymentError::Custom("Invalid keyset ID in request".to_string()))?;
-
-                // For custom, amount might be in extra_json
-                let ehash_amount = custom
-                    .extra_json
-                    .as_ref()
-                    .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
-                    .and_then(|v| v.get("ehash_amount").and_then(|a| a.as_u64()))
-                    .ok_or_else(|| {
-                        PaymentError::Custom("Missing ehash_amount in extra_json".to_string())
-                    })?;
-
-                // Bolt11 invoice to pay
-                let bolt11_request = custom
-                    .extra_json
-                    .as_ref()
-                    .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
-                    .and_then(|v| v.get("bolt11").and_then(|a| a.as_str()).map(String::from));
-
-                (keyset_id, ehash_amount, bolt11_request)
+                Self::parse_request_fields(&custom.request, custom.extra_json.as_deref())
+                    .ok_or_else(|| PaymentError::Custom(
+                        "Missing keyset_id or ehash_amount in melt request".to_string()
+                    ))?
             }
             _ => {
                 return Err(PaymentError::Custom(
@@ -290,25 +293,10 @@ impl MintPayment for EhashMeltPayment {
 
         let (keyset_id, ehash_amount, bolt11_request) = match options {
             OutgoingPaymentOptions::Custom(ref custom) => {
-                let keyset_id = Self::parse_keyset_id(&custom.request)
-                    .ok_or_else(|| PaymentError::Custom("Invalid keyset ID in request".to_string()))?;
-
-                let ehash_amount = custom
-                    .extra_json
-                    .as_ref()
-                    .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
-                    .and_then(|v| v.get("ehash_amount").and_then(|a| a.as_u64()))
-                    .ok_or_else(|| {
-                        PaymentError::Custom("Missing ehash_amount in extra_json".to_string())
-                    })?;
-
-                let bolt11_request = custom
-                    .extra_json
-                    .as_ref()
-                    .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
-                    .and_then(|v| v.get("bolt11").and_then(|a| a.as_str()).map(String::from));
-
-                (keyset_id, ehash_amount, bolt11_request)
+                Self::parse_request_fields(&custom.request, custom.extra_json.as_deref())
+                    .ok_or_else(|| PaymentError::Custom(
+                        "Missing keyset_id or ehash_amount in melt request".to_string()
+                    ))?
             }
             _ => {
                 return Err(PaymentError::Custom(
@@ -538,15 +526,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_parse_keyset_id() {
-        assert_eq!(
-            EhashMeltPayment::parse_keyset_id("keyset:abc123"),
-            Some("abc123".to_string())
-        );
-        assert_eq!(
-            EhashMeltPayment::parse_keyset_id("abc123"),
-            Some("abc123".to_string())
-        );
+    async fn test_parse_request_fields() {
+        // JSON format (used at make_payment time — no extra_json)
+        let json_req = r#"{"keyset_id":"abc123","ehash_amount":42,"bolt11":"lnbcrt..."}"#;
+        let (kid, amt, bolt) = EhashMeltPayment::parse_request_fields(json_req, None).unwrap();
+        assert_eq!(kid, "abc123");
+        assert_eq!(amt, 42);
+        assert_eq!(bolt, Some("lnbcrt...".to_string()));
+
+        // Plain keyset_id with extra_json (legacy / get_payment_quote path)
+        let (kid2, amt2, _) = EhashMeltPayment::parse_request_fields(
+            "abc123",
+            Some(r#"{"ehash_amount":10,"bolt11":"lnbc..."}"#),
+        ).unwrap();
+        assert_eq!(kid2, "abc123");
+        assert_eq!(amt2, 10);
     }
 
     #[tokio::test]
