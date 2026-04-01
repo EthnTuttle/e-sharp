@@ -46,17 +46,20 @@ pub async fn start_mujina(
         config.mujina.threads, config.mujina.forced_rate, username
     );
 
+    // mujina-minerd uses environment variables (not CLI args) for configuration:
+    // - MUJINA_POOL_URL: stratum pool URL
+    // - MUJINA_POOL_USER: username (hpub.worker_name)
+    // - MUJINA_POOL_PASS: password
+    // - MUJINA_POOL_FORCED_RATE: shares per minute
+    // - MUJINA_CPUMINER_THREADS: CPU thread count
+    // - MUJINA_API_LISTEN: API server listen addr (use 127.0.0.1:0 to avoid port conflicts)
     let child = Command::new(&config.mujina.bin)
-        .arg("-o")
-        .arg(&translator_url)
-        .arg("-u")
-        .arg(&username)
-        .arg("-p")
-        .arg("x")
-        .arg("-t")
-        .arg(config.mujina.threads.to_string())
-        .arg("--force-rate")
-        .arg(config.mujina.forced_rate.to_string())
+        .env("MUJINA_POOL_URL", &translator_url)
+        .env("MUJINA_POOL_USER", &username)
+        .env("MUJINA_POOL_PASS", "x")
+        .env("MUJINA_POOL_FORCED_RATE", config.mujina.forced_rate.to_string())
+        .env("MUJINA_CPUMINER_THREADS", config.mujina.threads.to_string())
+        .env("MUJINA_API_LISTEN", "127.0.0.1:0")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -270,7 +273,8 @@ pub async fn pay_bolt12_offer_via_cln(config: &DevConfig, offer: &str) -> Result
         config.bitcoind.clone(),
         config.data_dir.clone(),
     );
-    cln.pay_bolt12_offer(offer)
+    // Use 1000 msat (1 sat) as the payment amount — enough to trigger keyset rotation
+    cln.pay_bolt12_offer(offer, 1000)
         .await
         .context("CLN failed to pay BOLT12 offer")
 }

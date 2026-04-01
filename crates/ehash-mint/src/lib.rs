@@ -209,7 +209,7 @@ impl EhashMintDaemon {
         // Initialize keyset lifecycle with current CDK keyset
         // Get the active keyset IDs from CDK mint
         let active_keysets = cdk_mint.mint().get_active_keysets();
-        if let Some(keyset_id) = active_keysets.keys().next() {
+        if let Some(keyset_id) = active_keysets.values().next() {
             let keyset_id_str = keyset_id.to_string();
             if let Err(e) = self.keyset_manager.initialize_active_keyset(keyset_id_str.clone()).await {
                 warn!(keyset_id = %keyset_id_str, error = %e, "Failed to initialize keyset lifecycle");
@@ -250,7 +250,8 @@ impl EhashMintDaemon {
                             Ok(started_node) => {
                                 info!("LDK Lightning node started - melt payouts enabled");
                                 
-                                // Create BOLT12 offer for funding miner payouts
+                                // Try to create BOLT12 offer now; if it fails (no channel yet),
+                                // a background task will retry until it succeeds.
                                 match ldk::create_bolt12_offer(
                                     &started_node,
                                     "ehash mint - fund miner payouts",
@@ -263,10 +264,10 @@ impl EhashMintDaemon {
                                         bolt12_state.set_offer(offer_info).await;
                                     }
                                     Err(e) => {
-                                        warn!(error = %e, "Failed to create BOLT12 offer - inbound payments disabled");
+                                        warn!(error = %e, "Failed to create BOLT12 offer at startup - will retry when a channel is available");
                                     }
                                 }
-                                
+
                                 Some(started_node)
                             }
                             Err(e) => {
@@ -305,6 +306,7 @@ impl EhashMintDaemon {
         let (chain_tip_tx, chain_tip_rx) = async_channel::bounded::<ChainTipUpdateEvent>(100);
 
         // Start the HTTP server with keyset lifecycle endpoints and BOLT12 offer
+        let bolt12_state_for_retry = bolt12_state.clone();
         let http_server = HttpServer::new(
             &self.settings.mint,
             Arc::clone(cdk_mint.mint()),
@@ -356,6 +358,32 @@ impl EhashMintDaemon {
         } else {
             None
         };
+
+        // Retry BOLT12 offer creation if it failed at startup (no channel yet)
+        if let Some(ref ldk) = ldk_node {
+            let ldk_for_offer = Arc::clone(ldk);
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+                    if bolt12_state_for_retry.get_offer().await.is_some() {
+                        break; // Already have an offer
+                    }
+                    match ldk::create_bolt12_offer(&ldk_for_offer, "ehash mint - fund miner payouts") {
+                        Ok(offer_info) => {
+                            info!(
+                                offer = %offer_info.offer,
+                                "BOLT12 offer created (retry) - any payment triggers keyset rotation"
+                            );
+                            bolt12_state_for_retry.set_offer(offer_info).await;
+                            break;
+                        }
+                        Err(e) => {
+                            tracing::debug!(error = %e, "BOLT12 offer retry failed - no channel yet");
+                        }
+                    }
+                }
+            });
+        }
 
         // Start periodic cleanup and maintenance task
         let cleanup_manager = self.quote_manager.clone();

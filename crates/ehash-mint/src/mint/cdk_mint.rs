@@ -9,7 +9,7 @@ use crate::mint::amount::calculate_ehash_amount;
 use crate::sv2::listener::ShareReportData;
 
 use bitcoin::bip32::{ChildNumber, DerivationPath};
-use cdk::mint::{Mint, MintBuilder};
+use cdk::mint::{Mint, MintBuilder, UnitConfig};
 use cdk::nuts::nut04::{MintMethodOptions, MintMethodSettings};
 use cdk::nuts::{CurrencyUnit, PaymentMethod, PublicKey};
 use cdk_common::mint::MintQuote;
@@ -101,10 +101,16 @@ impl EhashCdkMint {
         let signatory = Arc::new(cdk_signatory::embedded::Service::new(Arc::new(signatory)));
 
         // Build the mint with the pre-configured signatory
-        let builder = MintBuilder::new(db.clone())
+        let mut builder = MintBuilder::new(db.clone())
             .with_name(config.name.clone())
             .with_description(config.description.clone())
             .with_custom_derivation_paths(custom_paths);
+
+        // Register the ehash unit so build_with_signatory creates/rotates the keyset
+        let denominations_for_builder: Vec<u64> = (0..32).map(|i| 1u64 << i).collect();
+        builder
+            .configure_unit(unit.clone(), UnitConfig { amounts: denominations_for_builder, input_fee_ppk: 0 })
+            .map_err(|e| Error::Database(format!("Failed to configure unit: {}", e)))?;
 
         let mint = builder
             .build_with_signatory(signatory)

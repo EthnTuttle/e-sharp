@@ -309,7 +309,11 @@ impl DevEnvironment {
         // 4. Get LDK P2P address
         let ldk_addr = format!("127.0.0.1:{}", self.config.ehash_mint.ldk_p2p_port);
 
-        // 5. Connect CLN to LDK peer
+        // 5. Wait for CLN to have confirmed on-chain funds (bcli plugin may lag)
+        info!("Waiting for CLN to see confirmed funds...");
+        cln.wait_for_funds(DEFAULT_READY_TIMEOUT).await?;
+
+        // 6. Connect CLN to LDK peer
         info!("Connecting CLN to LDK: {}@{}", ldk_node_id, ldk_addr);
         cln.connect_peer(&ldk_node_id, &ldk_addr).await?;
 

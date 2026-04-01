@@ -51,7 +51,7 @@ path = "{}"
 
     // Find the ehash-mint binary
     let mint_bin = std::env::var("EHASH_MINT_BIN")
-        .unwrap_or_else(|_| "target/release/ehash-mint".to_string());
+        .unwrap_or_else(|_| "ehash-mint".to_string());
 
     info!("Starting ehash-mint from: {}", mint_bin);
     info!("Config: {}", config_path.display());

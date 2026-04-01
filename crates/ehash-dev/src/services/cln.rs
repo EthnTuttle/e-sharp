@@ -87,9 +87,11 @@ impl ClnService {
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         let result: serde_json::Value = serde_json::from_str(&stdout)?;
-        let address = result["bech32"]
+        // CLN 25+ returns p2tr (taproot) by default; older versions used bech32 (p2wpkh)
+        let address = result["p2tr"]
             .as_str()
-            .ok_or_else(|| anyhow::anyhow!("bech32 not found in newaddr response"))?
+            .or_else(|| result["bech32"].as_str())
+            .ok_or_else(|| anyhow::anyhow!("no address (p2tr/bech32) in newaddr response: {}", stdout))?
             .to_string();
 
         info!("CLN funding address: {}", address);
@@ -155,13 +157,46 @@ impl ClnService {
         Ok(())
     }
 
+    /// Wait for CLN to have spendable on-chain funds (polls listfunds).
+    pub async fn wait_for_funds(&self, timeout: Duration) -> anyhow::Result<()> {
+        let start = std::time::Instant::now();
+        let poll_interval = Duration::from_secs(1);
+
+        while start.elapsed() < timeout {
+            if let Ok(output) = self.run_cli(&["listfunds"]).await {
+                if output.status.success() {
+                    let stdout = String::from_utf8_lossy(&output.stdout);
+                    if let Ok(json) = serde_json::from_str::<serde_json::Value>(&stdout) {
+                        let has_funds = json["outputs"]
+                            .as_array()
+                            .map(|outputs| {
+                                outputs.iter().any(|o| {
+                                    o["status"].as_str() == Some("confirmed")
+                                        && o["amount_msat"].as_u64().unwrap_or(0) > 0
+                                })
+                            })
+                            .unwrap_or(false);
+                        if has_funds {
+                            info!("CLN has confirmed on-chain funds");
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            tokio::time::sleep(poll_interval).await;
+        }
+
+        anyhow::bail!("CLN did not get confirmed funds within {:?}", timeout)
+    }
+
     /// Open a channel to a peer.
     pub async fn open_channel(&self, pubkey: &str, sats: u64) -> anyhow::Result<()> {
         let sats_str = sats.to_string();
         let output = self.run_cli(&["fundchannel", pubkey, &sats_str]).await?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            anyhow::bail!("lightning-cli fundchannel failed: {}", stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            anyhow::bail!("lightning-cli fundchannel failed: {} {}", stderr, stdout);
         }
         info!("CLN opened channel to {} ({} sats)", pubkey, sats);
         Ok(())
@@ -173,23 +208,19 @@ impl ClnService {
         let poll_interval = Duration::from_secs(2);
 
         while start.elapsed() < timeout {
-            if let Ok(output) = self.run_cli(&["listpeers"]).await {
+            // CLN 25+ uses listpeerchannels; older versions embed channels in listpeers
+            if let Ok(output) = self.run_cli(&["listpeerchannels"]).await {
                 if output.status.success() {
                     let stdout = String::from_utf8_lossy(&output.stdout);
                     if let Ok(json) = serde_json::from_str::<serde_json::Value>(&stdout) {
-                        if let Some(peers) = json["peers"].as_array() {
-                            for peer in peers {
-                                if let Some(channels) = peer["channels"].as_array() {
-                                    for channel in channels {
-                                        let state =
-                                            channel["state"].as_str().unwrap_or("");
-                                        if state == "CHANNELD_NORMAL" {
-                                            info!("CLN channel is active (CHANNELD_NORMAL)");
-                                            return Ok(());
-                                        }
-                                        debug!("CLN channel state: {}", state);
-                                    }
+                        if let Some(channels) = json["channels"].as_array() {
+                            for channel in channels {
+                                let state = channel["state"].as_str().unwrap_or("");
+                                if state == "CHANNELD_NORMAL" {
+                                    info!("CLN channel is active (CHANNELD_NORMAL)");
+                                    return Ok(());
                                 }
+                                debug!("CLN channel state: {}", state);
                             }
                         }
                     }
@@ -202,19 +233,24 @@ impl ClnService {
     }
 
     /// Pay a BOLT12 offer using `fetchinvoice` then `pay`.
-    pub async fn pay_bolt12_offer(&self, offer: &str) -> anyhow::Result<()> {
+    ///
+    /// `amount_msat` is required for variable-amount offers; pass e.g. 1000 for 1 sat.
+    pub async fn pay_bolt12_offer(&self, offer: &str, amount_msat: u64) -> anyhow::Result<()> {
         // Fetch a BOLT12 invoice from the offer
-        let output = self.run_cli(&["fetchinvoice", offer]).await?;
+        // Variable-amount offers require an explicit amount_msat argument.
+        let amount_str = amount_msat.to_string();
+        let output = self.run_cli(&["fetchinvoice", offer, &amount_str]).await?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            anyhow::bail!("lightning-cli fetchinvoice failed: {}", stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            anyhow::bail!("lightning-cli fetchinvoice failed: {} {}", stderr, stdout);
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         let result: serde_json::Value = serde_json::from_str(&stdout)?;
         let invoice = result["invoice"]
             .as_str()
-            .ok_or_else(|| anyhow::anyhow!("invoice not found in fetchinvoice response"))?
+            .ok_or_else(|| anyhow::anyhow!("invoice not found in fetchinvoice response: {}", stdout))?
             .to_string();
 
         info!(
@@ -226,7 +262,8 @@ impl ClnService {
         let output = self.run_cli(&["pay", &invoice]).await?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            anyhow::bail!("lightning-cli pay failed: {}", stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            anyhow::bail!("lightning-cli pay failed: {} {}", stderr, stdout);
         }
 
         info!("CLN paid BOLT12 offer successfully");
@@ -264,6 +301,7 @@ impl Service for ClnService {
             &btc_rpc_user_arg,
             &btc_rpc_password_arg,
             "--log-level=info",
+            "--developer",
             "--dev-fast-gossip",
         ];
 
