@@ -27,8 +27,8 @@ use tracing::{info, warn};
 /// Timeout for the entire test (longer due to CLN channel setup ~120s).
 const TEST_TIMEOUT: Duration = Duration::from_secs(420);
 
-/// Pay 100 sats via BOLT12 so there is enough liquidity for a meaningful melt.
-const BOLT12_PAYMENT_MSAT: u64 = 100_000;
+/// Pay 1200 sats via BOLT12 — enough to exceed min_melt_sats (1000) after routing fees.
+const BOLT12_PAYMENT_MSAT: u64 = 1_200_000;
 
 /// E2E test: mine shares → mint tokens → melt tokens for sats via Lightning.
 #[tokio::test]
