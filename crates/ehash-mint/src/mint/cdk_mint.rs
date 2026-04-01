@@ -11,6 +11,7 @@ use crate::sv2::listener::ShareReportData;
 use bitcoin::bip32::{ChildNumber, DerivationPath};
 use cdk::mint::{Mint, MintBuilder, UnitConfig};
 use cdk::nuts::nut04::{MintMethodOptions, MintMethodSettings};
+use cdk::nuts::nut05::MeltMethodSettings;
 use cdk::nuts::{CurrencyUnit, PaymentMethod, PublicKey};
 use cdk_common::mint::MintQuote;
 use cdk_common::payment::PaymentIdentifier;
@@ -135,6 +136,17 @@ impl EhashCdkMint {
 
         mint_info.nuts.nut04.methods.push(ehash_mint_settings);
         mint_info.nuts.nut04.disabled = false;
+
+        // Configure NUT-05 settings to allow melt with the ehash payment method
+        let ehash_melt_settings = MeltMethodSettings {
+            method: PaymentMethod::Custom(EHASH_PAYMENT_METHOD.to_string()),
+            unit: unit.clone(),
+            min_amount: None,
+            max_amount: None,
+            options: None,
+        };
+        mint_info.nuts.nut05.methods.push(ehash_melt_settings);
+        mint_info.nuts.nut05.disabled = false;
 
         mint.set_mint_info(mint_info)
             .await
