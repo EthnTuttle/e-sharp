@@ -253,7 +253,7 @@ async fn test_mine_shares_mint_melt() -> anyhow::Result<()> {
         );
 
         // Phase 6: Assertions
-        assert_eq!(melt_result.state, "Paid", "Melt should complete with Paid state");
+        assert_eq!(melt_result.state, "PAID", "Melt should complete with Paid state");
         assert_eq!(
             melt_result.amount, ehash_amount,
             "Melted amount should match requested ehash_amount"
