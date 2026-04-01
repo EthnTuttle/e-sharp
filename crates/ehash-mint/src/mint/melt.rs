@@ -494,10 +494,17 @@ impl MintPayment for EhashMeltPayment {
             _ => return Err(PaymentError::Custom("Invalid payment identifier".to_string())),
         };
 
-        // Parse keyset_id and amount from the payment ID
+        // Parse keyset_id and amount from the payment ID (format: "keyset_id:amount").
+        // If the ID has no amount (just a keyset_id), the payment status is unknown —
+        // return Unknown so CDK treats it as Failed and compensates the proofs.
         let parts: Vec<&str> = id.split(':').collect();
         if parts.len() != 2 {
-            return Err(PaymentError::Custom("Invalid payment ID format".to_string()));
+            return Ok(MakePaymentResponse {
+                payment_lookup_id: payment_identifier.clone(),
+                payment_proof: None,
+                status: MeltQuoteState::Unknown,
+                total_spent: Amount::new(0, ehash_unit()),
+            });
         }
 
         let ehash_amount: u64 = parts[1]

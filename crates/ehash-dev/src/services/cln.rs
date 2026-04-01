@@ -189,10 +189,14 @@ impl ClnService {
         anyhow::bail!("CLN did not get confirmed funds within {:?}", timeout)
     }
 
-    /// Open a channel to a peer.
+    /// Open a private (unannounced) channel to a peer.
+    ///
+    /// Uses `announce=false` so CLN automatically includes this channel as route_hints
+    /// in bolt11 invoices, enabling LDK to route payments without gossip propagation.
     pub async fn open_channel(&self, pubkey: &str, sats: u64) -> anyhow::Result<()> {
         let sats_str = sats.to_string();
-        let output = self.run_cli(&["fundchannel", pubkey, &sats_str]).await?;
+        // "normal" = default feerate, "false" = announce=false (private channel)
+        let output = self.run_cli(&["fundchannel", pubkey, &sats_str, "normal", "false"]).await?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let stdout = String::from_utf8_lossy(&output.stdout);
