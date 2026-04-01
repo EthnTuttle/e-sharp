@@ -18,7 +18,7 @@ use ehash_dev::config::DevConfig;
 use ehash_dev::env::DevEnvironment;
 use ehash_dev::services::cln::ClnService;
 use ehash_tests::helpers::{
-    create_cln_invoice, get_bolt12_offer, init_tracing, mint_all_quotes, start_mujina,
+    create_lnd_invoice, get_bolt12_offer, init_tracing, mint_all_quotes, start_mujina,
     test_wallet_with_hpub, wait_for_keyset_state, wait_for_mint_api, wait_for_quotes,
 };
 use tokio::time::timeout;
@@ -192,15 +192,19 @@ async fn test_mine_shares_mint_melt() -> anyhow::Result<()> {
             melt_info.remaining_sats
         );
 
+        // Use LND invoice — LDK has a direct bidirectional channel with LND (opened via
+        // setup_lightning_channel with 500k sats pushed), so LDK can route to LND without
+        // needing gossip. CLN invoices fail because LDK can't find a route to CLN (alias
+        // SCID mismatch for private channels in regtest).
         let invoice_msats = sat_amount * 1000;
         info!(
-            "Creating CLN bolt11 invoice for {} msats ({} sats)...",
+            "Creating LND bolt11 invoice for {} msats ({} sats)...",
             invoice_msats, sat_amount
         );
         let bolt11 =
-            match create_cln_invoice(env.config(), invoice_msats, "ehash-melt-test").await {
+            match create_lnd_invoice(env.config(), invoice_msats, "ehash-melt-test").await {
                 Ok(b) => {
-                    info!("CLN invoice: {}...", &b[..b.len().min(40)]);
+                    info!("LND invoice: {}...", &b[..b.len().min(40)]);
                     b
                 }
                 Err(e) => {

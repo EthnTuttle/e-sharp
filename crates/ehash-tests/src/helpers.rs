@@ -303,6 +303,29 @@ pub async fn create_cln_invoice(
     Ok(bolt11)
 }
 
+/// Create a bolt11 invoice on LND.
+///
+/// LDK has a direct bidirectional channel to LND, so LDK can reliably pay
+/// LND invoices without gossip routing or private channel route hints.
+pub async fn create_lnd_invoice(
+    config: &DevConfig,
+    amount_msats: u64,
+    label: &str,
+) -> Result<String> {
+    use ehash_dev::services::lnd::LndService;
+
+    let lnd = LndService::new(
+        config.lnd.clone(),
+        config.bitcoind.clone(),
+        config.data_dir.clone(),
+    );
+
+    let memo = format!("ehash melt test: {}", label);
+    lnd.add_invoice(amount_msats, &memo)
+        .await
+        .context("Failed to create LND invoice")
+}
+
 /// Pay a BOLT12 offer via CLN using `fetchinvoice` + `pay`.
 ///
 /// Requires `config.cln.enabled = true` and a CLN channel to LDK.

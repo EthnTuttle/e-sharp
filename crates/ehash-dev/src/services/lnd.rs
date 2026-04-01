@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use anyhow::Context;
 use async_trait::async_trait;
 use tokio::process::Command;
 use tracing::{debug, info};
@@ -225,6 +226,33 @@ impl LndService {
         let synced = info["synced_to_chain"].as_bool().unwrap_or(false);
 
         Ok(synced)
+    }
+
+    /// Create a bolt11 invoice on LND.
+    ///
+    /// Returns the `payment_request` (bolt11 string) from the response.
+    pub async fn add_invoice(&self, amount_msats: u64, memo: &str) -> anyhow::Result<String> {
+        // lncli addinvoice --amt_msat <msats> --memo <memo>
+        let amount_str = amount_msats.to_string();
+        let output = self
+            .run_lncli(&["addinvoice", "--amt_msat", &amount_str, "--memo", memo])
+            .await?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            anyhow::bail!("lncli addinvoice failed: {} {}", stderr, stdout);
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let result: serde_json::Value =
+            serde_json::from_str(&stdout).context("Failed to parse addinvoice response")?;
+        let bolt11 = result["payment_request"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("payment_request not found in response: {}", stdout))?
+            .to_string();
+
+        Ok(bolt11)
     }
 
     /// Wait for LND to sync to chain.
