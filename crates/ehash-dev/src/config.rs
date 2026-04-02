@@ -562,6 +562,16 @@ pub struct EhashMintConfig {
     /// Whether to enable the mint (can be disabled for testing)
     #[serde(default = "default_ehash_mint_enabled")]
     pub enabled: bool,
+
+    /// Override keyset melting duration in seconds (None = mint default of 2 weeks).
+    /// Set to a small value (e.g. 5) in tests to trigger expiry quickly.
+    #[serde(default)]
+    pub melting_duration_secs: Option<u64>,
+
+    /// Override keyset maintenance check interval in seconds (None = mint default of 60s).
+    /// Set to a small value (e.g. 2) in tests so expiry is detected promptly.
+    #[serde(default)]
+    pub state_check_interval_secs: Option<u64>,
 }
 
 impl Default for EhashMintConfig {
@@ -573,6 +583,8 @@ impl Default for EhashMintConfig {
             ldk_p2p_port: default_ldk_p2p_port(),
             ldk_web_port: default_ldk_web_port(),
             enabled: default_ehash_mint_enabled(),
+            melting_duration_secs: None,
+            state_check_interval_secs: None,
         }
     }
 }

@@ -82,6 +82,32 @@ Runs two concurrent mujina miners with distinct `hpub` values. Asserts that quot
 
 ---
 
+### `e2e_melt_flow.rs`
+
+| | |
+|---|---|
+| **Test** | `test_mine_shares_mint_melt` |
+| **Type** | E2E |
+| **Timeout** | 420 s (includes ~120 s CLN channel setup + deferred LND channel setup) |
+| **Stack** | Full + CLN + LND |
+
+Full NUT-05 redemption path: mines shares, mints Cashu tokens, pays the BOLT12 offer via CLN to trigger keyset rotation, defers LND channel setup until after BOLT12 (to avoid blinded-path routing conflict), then creates an LND bolt11 invoice and executes the melt. Asserts the keyset's `redeemed_ehash` counter increases and `remaining_sats` decreases.
+
+---
+
+### `e2e_keyset_expiry.rs`
+
+| | |
+|---|---|
+| **Test** | `test_melting_keyset_expires` |
+| **Type** | E2E |
+| **Timeout** | 300 s |
+| **Stack** | Full + CLN + LND |
+
+Mines shares, mints tokens, then pays the BOLT12 offer to enter melting state — but intentionally does not redeem the tokens. Uses a very short `melting_duration_secs = 5` and `state_check_interval_secs = 2` (set via `EhashMintConfig` overrides in `DevConfig`) to trigger expiry within seconds. Asserts the keyset reaches `expired` state with `redeemed_ehash == 0` and `total_issued_ehash > 0`.
+
+---
+
 ## Coverage Summary
 
 | Area | Covered by |
@@ -92,25 +118,14 @@ Runs two concurrent mujina miners with distinct `hpub` values. Asserts that quot
 | Sv2 `MintConnectionSetup` message | `e2e_mint_connection_setup` |
 | BOLT12 payment → keyset rotation | `e2e_bolt12_rotation` |
 | Multi-miner quote isolation | `e2e_multi_miner` |
+| Cashu token → sat redemption (melt) | `e2e_melt_flow` |
+| Melting window expiry (tokens forfeited) | `e2e_keyset_expiry` |
 
 ---
 
 ## Missing / Future Tests
 
 The following scenarios have no test coverage yet. Implementation status has been verified against the codebase — most production code is already in place.
-
-### Tier 1 — Ready to test (production code complete)
-
-**Melt / Redemption Flow** (`e2e_melt_flow.rs`)
-- Full NUT-05 path is implemented: `ehash-mint/src/mint/melt.rs`, `ehash-cli/src/melt.rs`
-- Miner redeems Cashu proofs via a bolt11 invoice; LDK backend pays it; redemption counters updated
-- Can reuse the BOLT12 rotation test setup to reach "melting" state, then call the melt API directly
-- `LDK melt path (see `specs/orphan-detection-ldk-melt.md`)`
-
-**Keyset Expiry** (`e2e_keyset_expiry.rs`)
-- `Melting → Expired` transition is implemented in `ehash-mint/src/keyset/manager.rs` (`check_expiry()`)
-- Needs a short `melting_duration_secs` exposed in DevConfig for tests
-- Assert unredeemed tokens forfeited after timeout
 
 ### Tier 2 — Moderate complexity (needs solo mode dev environment setup)
 
