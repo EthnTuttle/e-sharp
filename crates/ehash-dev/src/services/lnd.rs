@@ -271,6 +271,53 @@ impl LndService {
         anyhow::bail!("LND did not sync within {:?}", timeout)
     }
 
+    /// Connect LND to a Lightning peer.
+    pub async fn connect_peer(&self, pubkey: &str, host_port: &str) -> anyhow::Result<()> {
+        let peer_addr = format!("{}@{}", pubkey, host_port);
+        let output = self.run_lncli(&["connect", &peer_addr]).await?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            // "already connected" is not an error
+            if !stderr.contains("already connected") {
+                anyhow::bail!("lncli connect failed: {}", stderr);
+            }
+        }
+        info!("LND connected to peer: {}", peer_addr);
+        Ok(())
+    }
+
+    /// Open a channel from LND to a peer.
+    ///
+    /// `push_sats` is the amount (in sats) to push to the remote side immediately,
+    /// giving the remote outbound liquidity without needing them to fund.
+    pub async fn open_channel(
+        &self,
+        pubkey: &str,
+        capacity_sats: u64,
+        push_sats: Option<u64>,
+    ) -> anyhow::Result<()> {
+        let cap_str = capacity_sats.to_string();
+        let push_str = push_sats.map(|p| p.to_string());
+
+        let mut args = vec!["openchannel", "--node_key", pubkey, "--local_amt", &cap_str];
+        if let Some(ref push) = push_str {
+            args.extend_from_slice(&["--push_amt", push]);
+        }
+
+        let output = self.run_lncli(&args).await?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            anyhow::bail!("lncli openchannel failed: {} {}", stderr, stdout);
+        }
+
+        info!(
+            "LND opened channel to {} ({} sats, push={:?} sats)",
+            pubkey, capacity_sats, push_sats
+        );
+        Ok(())
+    }
+
     /// Wait for LND's Funding Manager (FNDG) to be ready to accept channel operations.
     ///
     /// `getinfo` succeeds early in LND startup but FNDG initializes later.

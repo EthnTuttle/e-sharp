@@ -242,75 +242,90 @@ impl DevEnvironment {
 
     /// Setup Lightning channel between LND and ehash-mint's LDK node.
     ///
-    /// This funds the LDK node and opens a channel to LND for testing melt payouts.
+    /// LND opens the channel to LDK (LND is the funder/initiator). This gives LDK
+    /// 500k sats of outbound capacity via the pushed amount, enabling LDK to pay
+    /// LND invoices for melt payouts. Having LND as initiator avoids the LND FNDG
+    /// acceptor bug where LND rejects inbound channel opens with "funding failed due
+    /// to internal error" even after `getinfo` reports ready.
     async fn setup_lightning_channel(&mut self) -> anyhow::Result<()> {
-        let lnd = self
-            .lnd_service
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("LND service not initialized"))?;
-
-        info!("Setting up Lightning channel...");
+        info!("Setting up Lightning channel (LND → LDK)...");
 
         // 1. Get current block height and sync LDK
         let block_height = self.get_block_count().await?;
         info!("Current block height: {}, waiting for LDK to sync...", block_height);
         self.wait_ldk_synced(block_height).await?;
 
-        // 2. Get LND node pubkey
-        let lnd_pubkey = lnd.get_pubkey().await?;
+        // 2. Get LND pubkey and LDK node_id + P2P address
+        let lnd_pubkey = {
+            let lnd = self
+                .lnd_service
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("LND service not initialized"))?;
+            lnd.get_pubkey().await?
+        };
         info!("LND pubkey: {}", lnd_pubkey);
 
-        // 3. Get LDK on-chain address via web API
-        let ldk_address = self.get_ldk_address().await?;
-        info!("LDK on-chain address: {}", ldk_address);
+        let ldk_node_id = self.get_ldk_node_id().await?;
+        let ldk_p2p_addr = format!("127.0.0.1:{}", self.config.ehash_mint.ldk_p2p_port);
+        info!("LDK node_id: {}, P2P addr: {}", ldk_node_id, ldk_p2p_addr);
 
-        // 4. Fund LDK node by mining to its address
-        info!("Funding LDK node via mining...");
-        self.send_to_address(&ldk_address, 1_000_000).await?;
+        // 3. Fund LND wallet (mine coinbase to LND address + 100 maturity blocks)
+        let lnd_address = {
+            let lnd = self
+                .lnd_service
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("LND service not initialized"))?;
+            lnd.get_new_address().await?
+        };
+        info!("Funding LND at address: {}", lnd_address);
+        self.send_to_address(&lnd_address, 1_000_000).await?;
 
-        // 5. Wait for LDK to sync to new block height
+        // 4. Wait for LDK to sync to new block height
         let block_height = self.get_block_count().await?;
-        info!("Block height after funding: {}, waiting for LDK to sync...", block_height);
+        info!("Block height after LND funding: {}, waiting for LDK to sync...", block_height);
         self.wait_ldk_synced(block_height).await?;
 
-        // 6. Wait for spendable balance
-        info!("Waiting for LDK to have spendable balance...");
-        self.wait_ldk_balance(1_000_000).await?;
-
-        // 6b. Wait for LND's Funding Manager to be fully ready.
-        // LND's `getinfo` succeeds early but FNDG initializes seconds later.
-        // Without this, LND rejects channel opens with "funding failed due to internal error".
+        // 5. Wait for LND's wallet to be ready with spendable funds
         info!("Waiting for LND funding manager to be ready...");
-        let lnd = self
-            .lnd_service
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("LND service not initialized"))?;
-        lnd.wait_funding_ready(Duration::from_secs(30)).await?;
+        {
+            let lnd = self
+                .lnd_service
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("LND service not initialized"))?;
+            lnd.wait_funding_ready(Duration::from_secs(30)).await?;
+        }
 
-        // 7. Connect LDK to LND peer
-        let lnd_addr = format!(
-            "{}@127.0.0.1:{}",
-            lnd_pubkey, self.config.lnd.listen_port
-        );
-        info!("Connecting LDK to LND: {}", lnd_addr);
-        self.connect_ldk_peer(&lnd_addr).await?;
+        // 6. Connect LND to LDK peer
+        info!("Connecting LND to LDK: {}@{}", ldk_node_id, ldk_p2p_addr);
+        {
+            let lnd = self
+                .lnd_service
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("LND service not initialized"))?;
+            lnd.connect_peer(&ldk_node_id, &ldk_p2p_addr).await?;
+        }
 
-        // 8. Open channel (1M sats capacity, push 500k for bidirectional)
-        info!("Opening 1M sat channel with 500k push...");
-        self.open_ldk_channel(&lnd_pubkey, 1_000_000, Some(500_000))
-            .await?;
+        // 7. Open channel from LND to LDK (1M sats, push 500k to LDK for outbound)
+        info!("LND opening 1M sat channel to LDK with 500k push...");
+        {
+            let lnd = self
+                .lnd_service
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("LND service not initialized"))?;
+            lnd.open_channel(&ldk_node_id, 1_000_000, Some(500_000)).await?;
+        }
 
-        // 9. Mine blocks for channel confirmation
+        // 8. Mine 6 blocks for channel confirmation
         info!("Mining blocks for channel confirmation...");
         generate_blocks(&self.config.bitcoind, &self.config.bitcoind_data_dir(), 6).await?;
 
-        // 10. Wait for LDK to sync and channel to be active
+        // 9. Wait for LDK to sync and LDK→LND channel to be usable
         let block_height = self.get_block_count().await?;
         self.wait_ldk_synced(block_height).await?;
-        info!("Waiting for channel to be active...");
-        self.wait_channel_active().await?;
+        info!("Waiting for LDK channel (counterparty=LND) to be usable...");
+        self.wait_channel_active_with_peer(Some(&lnd_pubkey)).await?;
 
-        info!("Lightning channel established successfully!");
+        info!("Lightning channel established successfully (LND→LDK)!");
         Ok(())
     }
 
@@ -454,70 +469,6 @@ impl DevEnvironment {
         anyhow::bail!("LDK did not sync to block {} within timeout", target_height)
     }
 
-    /// Wait for LDK to have at least the specified spendable balance.
-    async fn wait_ldk_balance(&self, min_sats: u64) -> anyhow::Result<()> {
-        let url = format!(
-            "http://127.0.0.1:{}/api/wallet/balance",
-            self.config.ehash_mint.ldk_web_port
-        );
-
-        let client = reqwest::Client::new();
-        let timeout = std::time::Duration::from_secs(60);
-        let start = std::time::Instant::now();
-
-        while start.elapsed() < timeout {
-            if let Ok(response) = client.get(&url).send().await {
-                if let Ok(json) = response.json::<serde_json::Value>().await {
-                    if let Some(balance) = json.get("spendable_onchain_balance_sats").and_then(|v| v.as_u64()) {
-                        if balance >= min_sats {
-                            info!("LDK has {} spendable sats", balance);
-                            return Ok(());
-                        }
-                        tracing::debug!("LDK has {} sats, waiting for {}", balance, min_sats);
-                    }
-                }
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        }
-
-        anyhow::bail!("LDK did not reach {} spendable sats within timeout", min_sats)
-    }
-
-    /// Get LDK on-chain address via the web API.
-    async fn get_ldk_address(&self) -> anyhow::Result<String> {
-        let url = format!(
-            "http://127.0.0.1:{}/api/wallet/address",
-            self.config.ehash_mint.ldk_web_port
-        );
-
-        let client = reqwest::Client::new();
-        let response = client.get(&url).send().await?;
-
-        if !response.status().is_success() {
-            anyhow::bail!(
-                "Failed to get LDK address: {}",
-                response.status()
-            );
-        }
-
-        // The response might be HTML or JSON depending on the endpoint
-        // Try to parse as JSON first
-        let text = response.text().await?;
-        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
-            if let Some(addr) = json["address"].as_str() {
-                return Ok(addr.to_string());
-            }
-        }
-
-        // If not JSON, the text might be the address directly
-        // Or we need to parse HTML - for now, fail gracefully
-        anyhow::bail!(
-            "Could not parse LDK address from response. \
-             Channel setup requires manual configuration. Response: {}",
-            text
-        )
-    }
-
     /// Fund an address by mining blocks to it (regtest only).
     /// 
     /// Since bitcoin-node doesn't have wallet RPC, we use generatetoaddress
@@ -578,45 +529,6 @@ impl DevEnvironment {
         }
 
         Ok(())
-    }
-
-    /// Open a channel from LDK to a peer via the JSON API.
-    async fn open_ldk_channel(
-        &self,
-        pubkey: &str,
-        capacity_sats: u64,
-        push_sats: Option<u64>,
-    ) -> anyhow::Result<()> {
-        let url = format!(
-            "http://127.0.0.1:{}/api/channels/open",
-            self.config.ehash_mint.ldk_web_port
-        );
-
-        let mut body = serde_json::json!({
-            "node_id": pubkey,
-            "amount_sats": capacity_sats,
-        });
-
-        if let Some(push) = push_sats {
-            // API expects push in msats
-            body["push_msat"] = serde_json::json!(push * 1000);
-        }
-
-        let client = reqwest::Client::new();
-        let response = client.post(&url).json(&body).send().await?;
-
-        if !response.status().is_success() {
-            let text = response.text().await.unwrap_or_default();
-            anyhow::bail!("Failed to open LDK channel: {}", text);
-        }
-
-        Ok(())
-    }
-
-    /// Wait for LDK to have an active channel.
-    /// Wait for any LDK channel to be usable.
-    async fn wait_channel_active(&self) -> anyhow::Result<()> {
-        self.wait_channel_active_with_peer(None).await
     }
 
     /// Wait for an LDK channel to be usable, optionally filtering by peer pubkey.
