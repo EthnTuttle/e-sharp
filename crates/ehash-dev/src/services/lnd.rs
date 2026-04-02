@@ -41,6 +41,12 @@ bitcoind.rpcpass={rpc_password}
 bitcoind.rpcpolling=true
 bitcoind.blockpollinginterval=1s
 bitcoind.txpollinginterval=1s
+
+[protocol]
+; Disable anchor channels — ldk-node rejects inbound anchor channels when its
+; own anchor channel support is not configured (cdk-ldk-node uses ldk-node defaults
+; which have anchors disabled). Use legacy commitment format instead.
+protocol.no-anchors=true
 "#;
 
 /// LND service.
@@ -299,7 +305,17 @@ impl LndService {
         let cap_str = capacity_sats.to_string();
         let push_str = push_sats.map(|p| p.to_string());
 
-        let mut args = vec!["openchannel", "--node_key", pubkey, "--local_amt", &cap_str];
+        // --private: open unannounced channel so LDK (which has no announcement addresses
+        // configured) does not reject it with "Channel request rejected" (ldk-node rejects
+        // inbound announced channels when may_announce_channel() fails).
+        let mut args = vec![
+            "openchannel",
+            "--node_key",
+            pubkey,
+            "--local_amt",
+            &cap_str,
+            "--private",
+        ];
         if let Some(ref push) = push_str {
             args.extend_from_slice(&["--push_amt", push]);
         }

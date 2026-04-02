@@ -182,10 +182,13 @@ impl DevEnvironment {
         info!("All services started successfully!");
         self.print_status();
 
-        // 9. Setup LND Lightning channel if enabled
-        // This is slow (~60s) but only needed for melt (payout) functionality
-        // Mining and quote creation work without it
-        if self.config.ehash_mint.enabled && self.config.lnd.enabled {
+        // 9. Setup LND Lightning channel if enabled WITHOUT CLN.
+        //    When CLN is also enabled, defer LND channel setup (see setup_lnd_channel()).
+        //    Reason: LDK's BOLT12 blinded path generation picks the LND peer as the intro
+        //    node when both channels exist, but CLN (the BOLT12 payer) can't route to LND
+        //    in regtest → "MissingPaths" error. By setting up LND only after the BOLT12
+        //    rotation, CLN can pay LDK's BOLT12 offer while LDK still has only one channel.
+        if self.config.ehash_mint.enabled && self.config.lnd.enabled && !self.config.cln.enabled {
             info!("Setting up LND Lightning channel...");
             self.setup_lightning_channel().await?;
             info!("LND Lightning channel ready for payouts!");
@@ -193,31 +196,34 @@ impl DevEnvironment {
 
         // 10. Setup CLN channel if enabled (for BOLT12 tests)
         if self.config.ehash_mint.enabled && self.config.cln.enabled {
+            // Fund LDK on-chain before CLN opens its channel.
+            // CLN 25+ opens anchor channels by default; ldk-node rejects inbound anchor
+            // channels when the node's spendable on-chain balance < 25k sats (per-channel
+            // anchor reserve). LDK funding is deferred here (not in setup_lightning_channel)
+            // because LND channel setup is also deferred when CLN is enabled.
+            info!("Funding LDK on-chain for CLN anchor channel reserve...");
+            self.fund_ldk_on_chain().await?;
+
             info!("Setting up CLN channel to LDK...");
             self.setup_cln_channel().await?;
             info!("CLN channel ready for BOLT12 payments!");
         }
 
-        // 11. Re-verify LDK→LND channel after CLN setup.
-        // CLN funding mines 107+ blocks, which can drop the LDK↔LND peer connection
-        // and leave the channel non-usable. Reconnect and re-wait before proceeding.
-        if self.config.ehash_mint.enabled && self.config.lnd.enabled && self.config.cln.enabled {
-            let lnd = self
-                .lnd_service
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("LND not initialized"))?;
-            let lnd_pubkey = lnd.get_pubkey().await?;
-            let peer_addr = format!(
-                "{}@127.0.0.1:{}",
-                lnd_pubkey, self.config.lnd.listen_port
-            );
-            info!("Reconnecting LDK to LND after CLN setup: {}", peer_addr);
-            // Ignore "already connected" errors
-            let _ = self.connect_ldk_peer(&peer_addr).await;
-            info!("Waiting for LDK→LND channel to be usable (peer={})...", lnd_pubkey);
-            self.wait_channel_active_with_peer(Some(&lnd_pubkey)).await?;
-        }
+        Ok(())
+    }
 
+    /// Set up the LND→LDK Lightning channel for melt payouts.
+    ///
+    /// When CLN is also enabled, this MUST be called by the caller AFTER any BOLT12
+    /// payments are complete (see `start()` for the reason). When CLN is not enabled,
+    /// this is called automatically by `start()`.
+    pub async fn setup_lnd_channel(&mut self) -> anyhow::Result<()> {
+        if !self.config.ehash_mint.enabled || !self.config.lnd.enabled {
+            return Ok(());
+        }
+        info!("Setting up LND Lightning channel...");
+        self.setup_lightning_channel().await?;
+        info!("LND Lightning channel ready for payouts!");
         Ok(())
     }
 
@@ -244,9 +250,11 @@ impl DevEnvironment {
     ///
     /// LND opens the channel to LDK (LND is the funder/initiator). This gives LDK
     /// 500k sats of outbound capacity via the pushed amount, enabling LDK to pay
-    /// LND invoices for melt payouts. Having LND as initiator avoids the LND FNDG
-    /// acceptor bug where LND rejects inbound channel opens with "funding failed due
-    /// to internal error" even after `getinfo` reports ready.
+    /// LND invoices for melt payouts.
+    ///
+    /// Both LND and LDK are funded on-chain (1 coinbase block each + shared maturity).
+    /// LDK needs on-chain funds to satisfy ldk-node's anchor channel reserve requirement
+    /// (25k sats per channel) when later accepting the CLN→LDK channel.
     async fn setup_lightning_channel(&mut self) -> anyhow::Result<()> {
         info!("Setting up Lightning channel (LND → LDK)...");
 
@@ -255,7 +263,7 @@ impl DevEnvironment {
         info!("Current block height: {}, waiting for LDK to sync...", block_height);
         self.wait_ldk_synced(block_height).await?;
 
-        // 2. Get LND pubkey and LDK node_id + P2P address
+        // 2. Get LND pubkey, LDK node_id, P2P address, and on-chain address
         let lnd_pubkey = {
             let lnd = self
                 .lnd_service
@@ -267,9 +275,9 @@ impl DevEnvironment {
 
         let ldk_node_id = self.get_ldk_node_id().await?;
         let ldk_p2p_addr = format!("127.0.0.1:{}", self.config.ehash_mint.ldk_p2p_port);
-        info!("LDK node_id: {}, P2P addr: {}", ldk_node_id, ldk_p2p_addr);
+        let ldk_address = self.get_ldk_address().await?;
+        info!("LDK node_id: {}, P2P addr: {}, address: {}", ldk_node_id, ldk_p2p_addr, ldk_address);
 
-        // 3. Fund LND wallet (mine coinbase to LND address + 100 maturity blocks)
         let lnd_address = {
             let lnd = self
                 .lnd_service
@@ -277,12 +285,20 @@ impl DevEnvironment {
                 .ok_or_else(|| anyhow::anyhow!("LND service not initialized"))?;
             lnd.get_new_address().await?
         };
-        info!("Funding LND at address: {}", lnd_address);
-        self.send_to_address(&lnd_address, 1_000_000).await?;
+        info!("LND on-chain address: {}", lnd_address);
+
+        // 3. Fund both LND and LDK: mine 1 coinbase block to each, then 100 maturity blocks.
+        //    LDK needs on-chain funds (≥25k sats) for the anchor channel reserve requirement
+        //    when the CLN→LDK channel opens later.
+        info!("Mining coinbase to LND ({}) and LDK ({})...", lnd_address, ldk_address);
+        self.mine_coinbase_to(&lnd_address).await?;
+        self.mine_coinbase_to(&ldk_address).await?;
+        info!("Mining 100 maturity blocks...");
+        generate_blocks(&self.config.bitcoind, &self.config.bitcoind_data_dir(), 100).await?;
 
         // 4. Wait for LDK to sync to new block height
         let block_height = self.get_block_count().await?;
-        info!("Block height after LND funding: {}, waiting for LDK to sync...", block_height);
+        info!("Block height after funding: {}, waiting for LDK to sync...", block_height);
         self.wait_ldk_synced(block_height).await?;
 
         // 5. Wait for LND's wallet to be ready with spendable funds
@@ -306,6 +322,8 @@ impl DevEnvironment {
         }
 
         // 7. Open channel from LND to LDK (1M sats, push 500k to LDK for outbound)
+        //    --private: unannounced channel (ldk-node rejects announced channels without
+        //    announcement addresses configured).
         info!("LND opening 1M sat channel to LDK with 500k push...");
         {
             let lnd = self
@@ -469,11 +487,11 @@ impl DevEnvironment {
         anyhow::bail!("LDK did not sync to block {} within timeout", target_height)
     }
 
-    /// Fund an address by mining blocks to it (regtest only).
-    /// 
-    /// Since bitcoin-node doesn't have wallet RPC, we use generatetoaddress
-    /// to mine coinbase rewards directly to the target address.
-    async fn send_to_address(&self, address: &str, _sats: u64) -> anyhow::Result<String> {
+    /// Mine exactly one coinbase block to the given address.
+    ///
+    /// Does NOT mine additional maturity blocks. The coinbase reward (50 BTC in regtest)
+    /// matures after 100 confirmations; call `generate_blocks(100)` separately.
+    async fn mine_coinbase_to(&self, address: &str) -> anyhow::Result<()> {
         use tokio::process::Command;
 
         let data_dir_arg = format!("-datadir={}", self.config.bitcoind_data_dir().display());
@@ -481,8 +499,6 @@ impl DevEnvironment {
         let rpc_user_arg = format!("-rpcuser={}", self.config.bitcoind.rpc_user);
         let rpc_password_arg = format!("-rpcpassword={}", self.config.bitcoind.rpc_password);
 
-        // Mine 1 block to the address (gives 50 BTC coinbase reward in regtest)
-        // This is more than enough for channel funding
         let output = Command::new("bitcoin-cli")
             .args([
                 "-regtest",
@@ -502,32 +518,49 @@ impl DevEnvironment {
             anyhow::bail!("generatetoaddress failed: {}", stderr);
         }
 
-        // Need 100 more blocks for coinbase maturity
-        generate_blocks(&self.config.bitcoind, &self.config.bitcoind_data_dir(), 100).await?;
-
-        info!("Funded {} via mining (100 block maturity)", address);
-        Ok("coinbase".to_string())
+        info!("Mined 1 coinbase block to {}", address);
+        Ok(())
     }
 
-    /// Connect LDK to a peer via the JSON API.
-    async fn connect_ldk_peer(&self, peer_addr: &str) -> anyhow::Result<()> {
+    /// Get LDK on-chain address via the web API.
+    async fn get_ldk_address(&self) -> anyhow::Result<String> {
         let url = format!(
-            "http://127.0.0.1:{}/api/peers/connect",
+            "http://127.0.0.1:{}/api/wallet/address",
             self.config.ehash_mint.ldk_web_port
         );
 
         let client = reqwest::Client::new();
-        let response = client
-            .post(&url)
-            .json(&serde_json::json!({ "peer": peer_addr }))
-            .send()
-            .await?;
+        let response = client.get(&url).send().await?;
 
         if !response.status().is_success() {
-            let text = response.text().await.unwrap_or_default();
-            anyhow::bail!("Failed to connect LDK peer: {}", text);
+            anyhow::bail!("Failed to get LDK address: {}", response.status());
         }
 
+        let text = response.text().await?;
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(addr) = json["address"].as_str() {
+                return Ok(addr.to_string());
+            }
+        }
+
+        anyhow::bail!("Could not parse LDK address from response: {}", text)
+    }
+
+
+    /// Fund LDK on-chain to satisfy the anchor channel reserve requirement.
+    ///
+    /// ldk-node requires the node to have ≥25k sats spendable on-chain to accept
+    /// inbound anchor channels. Mine 1 coinbase block to LDK's address + 100 maturity
+    /// blocks, then wait for LDK to sync.
+    async fn fund_ldk_on_chain(&self) -> anyhow::Result<()> {
+        let ldk_address = self.get_ldk_address().await?;
+        info!("Mining coinbase to LDK address: {}", ldk_address);
+        self.mine_coinbase_to(&ldk_address).await?;
+        info!("Mining 100 maturity blocks for LDK funding...");
+        generate_blocks(&self.config.bitcoind, &self.config.bitcoind_data_dir(), 100).await?;
+        let block_height = self.get_block_count().await?;
+        self.wait_ldk_synced(block_height).await?;
+        info!("LDK funded on-chain (coinbase matured)");
         Ok(())
     }
 

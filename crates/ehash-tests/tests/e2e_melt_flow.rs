@@ -134,6 +134,20 @@ async fn test_mine_shares_mint_melt() -> anyhow::Result<()> {
             }
         }
 
+        // Phase 2b: Set up LND→LDK channel now that BOLT12 payment is complete.
+        // start() defers LND channel setup when CLN is enabled to avoid a blinded path
+        // conflict: with two channels (LND and CLN as peers), LDK picks LND as the blinded
+        // path intro node, which CLN cannot reach in regtest → fetchinvoice "MissingPaths".
+        info!("Setting up LND channel after BOLT12 rotation...");
+        match env.setup_lnd_channel().await {
+            Ok(()) => info!("LND channel ready for melt payouts"),
+            Err(e) => {
+                warn!("Failed to set up LND channel: {}", e);
+                env.stop().await.ok();
+                return Err(e);
+            }
+        }
+
         // Phase 3: Find our melting keyset by matching proof keyset_id
         let proof_keyset_id = store
             .proofs
