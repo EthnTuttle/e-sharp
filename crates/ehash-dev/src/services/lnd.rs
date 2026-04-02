@@ -270,4 +270,27 @@ impl LndService {
 
         anyhow::bail!("LND did not sync within {:?}", timeout)
     }
+
+    /// Wait for LND's Funding Manager (FNDG) to be ready to accept channel operations.
+    ///
+    /// `getinfo` succeeds early in LND startup but FNDG initializes later.
+    /// Polling `walletbalance` confirms the wallet subsystem is fully ready,
+    /// avoiding "funding failed due to internal error" when opening channels.
+    pub async fn wait_funding_ready(&self, timeout: Duration) -> anyhow::Result<()> {
+        let start = std::time::Instant::now();
+        let poll_interval = Duration::from_millis(500);
+
+        while start.elapsed() < timeout {
+            let output = self.run_lncli(&["walletbalance"]).await;
+            if let Ok(output) = output {
+                if output.status.success() {
+                    info!("LND wallet/funding manager is ready");
+                    return Ok(());
+                }
+            }
+            tokio::time::sleep(poll_interval).await;
+        }
+
+        anyhow::bail!("LND funding manager did not become ready within {:?}", timeout)
+    }
 }

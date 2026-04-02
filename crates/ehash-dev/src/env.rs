@@ -277,6 +277,16 @@ impl DevEnvironment {
         info!("Waiting for LDK to have spendable balance...");
         self.wait_ldk_balance(1_000_000).await?;
 
+        // 6b. Wait for LND's Funding Manager to be fully ready.
+        // LND's `getinfo` succeeds early but FNDG initializes seconds later.
+        // Without this, LND rejects channel opens with "funding failed due to internal error".
+        info!("Waiting for LND funding manager to be ready...");
+        let lnd = self
+            .lnd_service
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("LND service not initialized"))?;
+        lnd.wait_funding_ready(Duration::from_secs(30)).await?;
+
         // 7. Connect LDK to LND peer
         let lnd_addr = format!(
             "{}@127.0.0.1:{}",
