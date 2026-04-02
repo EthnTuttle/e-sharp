@@ -125,38 +125,13 @@ Mines shares, mints tokens, then pays the BOLT12 offer to enter melting state �
 
 ## Missing / Future Tests
 
-The following scenarios have no test coverage yet. Implementation status has been verified against the codebase — most production code is already in place.
+Tracked as issues on the repo. Click the issue link for full description and context.
 
-### Tier 2 — Moderate complexity (needs solo mode dev environment setup)
-
-**Solo Mining E2E** (`e2e_solo_mining.rs`)
-- All production code is complete:
-  - `BlockFoundReport` (type `0x01`): defined in `ehash-sv2/src/messages.rs`, sent by JDC in solo mode (`jd-client/.../downstream_message_handler.rs:1329`), handled by mint (`ehash-mint/src/lib.rs:509-553`) → keyset `Active → Calculating`
-  - `ChainTipUpdate` (type `0x03`): defined in `ehash-sv2/src/messages.rs`, sent on every new prev_hash in solo mode (`jd-client/.../template_message_handler.rs:455-465`), drives 100-block confirmation counting and orphan detection
-  - Coinbase-based lifecycle: `handle_block_found()` + `check_confirmations()` in `ehash-mint/src/keyset/manager.rs:118-398`; ratio calculated from Bitcoin RPC `get_coinbase_value()`
-- Requires: DevConfig flag for solo mode (no upstream pool), regtest block mining to trigger 100-block maturity
-
-**Pool → Solo Fallback** (`e2e_pool_solo_fallback.rs`)
-- Fully implemented: `jd-client/src/lib/mod.rs:372-442`, `jd-client/src/lib/jd_mode.rs`
-- Auto-detect upstream failure, switch `JD_MODE` enum, reconnect loop
-- Test: start with pool, kill pool mid-test, verify JDC switches mode and continues issuing shares
-
-### Tier 3 — Needs orchestration or minor production work first
-
-**Orphan / Reorg Detection** (`e2e_orphan_detection.rs`)
-- ~75% implemented: RPC querying works, `Orphaned` state + bucket chaining in `ehash-mint/src/keyset/manager.rs:251-305`
-- Test helpers already exist: `get_best_block_hash()` and `invalidate_block()` in `ehash-tests/src/helpers.rs:283-343`
-- Requires solo mode setup first; test: mine block → Calculating, `invalidateblock` → Orphaned, mine new block to 100 confirmations → bucketed into next Melting keyset
-- See `specs/orphan-detection-ldk-melt.md`
-
-**Duplicate Share Rejection**
-- Already implemented in `ehash-mint/src/mint/quote.rs:161-171` (in-memory HashMap + expiry cleanup)
-- Unit or integration test sufficient
-
-**Malformed `hpub` Rejection**
-- Currently warns but does not reject (`ehash-mint/src/mint/cdk_mint.rs:293-312`)
-- Validation should be tightened before writing a meaningful test
-
-**JDC Disconnect / Reconnect**
-- Retry with exponential backoff + 10k share buffer + file fallback after 30s present in `forks/sv2-apps/.../ehash_mint/mod.rs`
-- Full reconnect path needs further investigation before testing
+| Area | File | Complexity | Issue |
+|------|------|-----------|-------|
+| Solo Mining E2E | `e2e_solo_mining.rs` | Tier 2 | [3ceb2ec](https://gitworkshop.dev/nevent1qqsre6ewekaxmmm5lxc6hkmydj2ype3eaqxsa8e2692wftgz40gjg4qpz3mhxue69uhhyetvv9ujumn8d96zuer9wclrnulp) |
+| Pool → Solo Fallback | `e2e_pool_solo_fallback.rs` | Tier 2 | [1020e2e](https://gitworkshop.dev/nevent1qqspqg8zuaxu2hp8r2fdh5c67swx72cvg0htalrf30slqzd3v5m7ragpz3mhxue69uhhyetvv9ujumn8d96zuer9wcrhwek2) |
+| Orphan / Reorg Detection | `e2e_orphan_detection.rs` | Tier 3 | [694d4d6](https://gitworkshop.dev/nevent1qqsxjn2ddd6t3dhg0yrdsd0nzzy6t2hkxquqewg6nywndd55jwv5aegpz3mhxue69uhhyetvv9ujumn8d96zuer9wchct9wf) |
+| Duplicate Share Rejection | — | Tier 3 | [a72e73d](https://gitworkshop.dev/nevent1qqs2wtnn6977vxyktlkc7ay0k6msntqtajjup9qhlfqrd7u8zwdr0xspz3mhxue69uhhyetvv9ujumn8d96zuer9wctmggq4) |
+| Malformed hpub Rejection | — | Tier 3 | [a293dea](https://gitworkshop.dev/nevent1qqs29y774u0af9gv5rteh0zlvnha8vdudenrmyl30kjkj2j44e06f4gpz3mhxue69uhhyetvv9ujumn8d96zuer9wc22hcaj) |
+| JDC Disconnect / Reconnect | — | Tier 3 | [df06a90](https://gitworkshop.dev/nevent1qqsd7p4fptgedn3vw4gsrhjlf4xa8aqhsccvdk3mejrnkp6up6a49zcpz3mhxue69uhhyetvv9ujumn8d96zuer9wc6nydrj) |
