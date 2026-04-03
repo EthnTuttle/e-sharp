@@ -69,6 +69,39 @@ pub async fn start_mujina(
     Ok(child)
 }
 
+/// Start the mujina miner doing actual CPU PoW (no MUJINA_POOL_FORCED_RATE).
+///
+/// Use this in solo-mining tests where the miner must find a block that meets
+/// network difficulty (regtest difficulty is 1, so blocks are found in < 1 s).
+pub async fn start_mujina_cpu(
+    config: &DevConfig,
+    hpub: &str,
+    worker_name: &str,
+) -> Result<Child> {
+    let translator_url = format!("stratum+tcp://127.0.0.1:{}", config.translator.port);
+    let username = format!("{}.{}", hpub, worker_name);
+
+    info!(
+        "Starting mujina CPU miner: {} threads, real PoW, user={}",
+        config.mujina.threads, username
+    );
+
+    let child = Command::new(&config.mujina.bin)
+        .env("MUJINA_POOL_URL", &translator_url)
+        .env("MUJINA_POOL_USER", &username)
+        .env("MUJINA_POOL_PASS", "x")
+        // No MUJINA_POOL_FORCED_RATE — mujina does actual PoW
+        .env("MUJINA_CPUMINER_THREADS", config.mujina.threads.to_string())
+        .env("MUJINA_API_LISTEN", "127.0.0.1:0")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("Failed to start mujina CPU miner")?;
+
+    info!("Mujina CPU miner started with PID {:?}", child.id());
+    Ok(child)
+}
+
 /// Query quotes for a wallet and wait for at least `min_quotes` to appear.
 pub async fn wait_for_quotes(
     mint_url: &str,

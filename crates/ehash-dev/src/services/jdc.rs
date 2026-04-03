@@ -24,6 +24,8 @@ pub struct JdcService {
     bitcoin_data_dir: PathBuf,
     /// ehash-mint Sv2 port (for share reporting)
     mint_sv2_port: Option<u16>,
+    /// Solo mining mode: omit [[upstreams]] so JDC stays in SoloMining mode.
+    solo_mode: bool,
 }
 
 impl JdcService {
@@ -42,12 +44,19 @@ impl JdcService {
             jds_port,
             bitcoin_data_dir,
             mint_sv2_port: None,
+            solo_mode: false,
         }
     }
 
     /// Creates a new JDC service with ehash-mint integration.
     pub fn with_mint(mut self, mint_sv2_port: u16) -> Self {
         self.mint_sv2_port = Some(mint_sv2_port);
+        self
+    }
+
+    /// Enable solo mining mode: omit [[upstreams]] so JDC stays in SoloMining mode.
+    pub fn with_solo_mode(mut self) -> Self {
+        self.solo_mode = true;
         self
     }
 
@@ -69,6 +78,28 @@ authority_pubkey = "{pub_key}"
             ),
             None => String::new(),
         };
+
+        // In solo mode, omit [[upstreams]] entirely so JDC stays in SoloMining mode.
+        // Also reduce min_interval to 1s for faster template updates in tests.
+        let upstreams_section = if self.solo_mode {
+            String::new()
+        } else {
+            format!(
+                r#"# Upstreams (Pool and JDS)
+[[upstreams]]
+authority_pubkey = "{pub_key}"
+pool_address = "127.0.0.1"
+pool_port = {pool_port}
+jds_address = "127.0.0.1"
+jds_port = {jds_port}
+
+"#,
+                pub_key = TEST_AUTHORITY_PUBLIC_KEY,
+                pool_port = self.pool_port,
+                jds_port = self.jds_port,
+            )
+        };
+        let min_interval = if self.solo_mode { 1 } else { 5 };
 
         let config_content = format!(
             r#"# ehash-jdc configuration for ehash-dev
@@ -106,27 +137,19 @@ required_extensions = []
 developer_mode = true
 developer_mode_warning_interval_mins = 5
 
-# Upstreams (Pool and JDS)
-[[upstreams]]
-authority_pubkey = "{pub_key}"
-pool_address = "127.0.0.1"
-pool_port = {pool_port}
-jds_address = "127.0.0.1"
-jds_port = {jds_port}
-
-# Bitcoin Core IPC config (connects directly to bitcoin-node)
+{upstreams_section}# Bitcoin Core IPC config (connects directly to bitcoin-node)
 [template_provider_type.BitcoinCoreIpc]
 network = "regtest"
 data_dir = "{bitcoin_data_dir}"
 fee_threshold = 100
-min_interval = 5
+min_interval = {min_interval}
 {ehash_mint_section}"#,
             port = self.config.port,
             pub_key = TEST_AUTHORITY_PUBLIC_KEY,
             sec_key = TEST_AUTHORITY_SECRET_KEY,
-            pool_port = self.pool_port,
-            jds_port = self.jds_port,
             bitcoin_data_dir = self.bitcoin_data_dir.display(),
+            upstreams_section = upstreams_section,
+            min_interval = min_interval,
             ehash_mint_section = ehash_mint_section,
         );
 

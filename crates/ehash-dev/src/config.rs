@@ -60,6 +60,11 @@ pub struct DevConfig {
     /// CLN configuration (BOLT12 paying node for keyset rotation testing)
     #[serde(default)]
     pub cln: ClnConfig,
+
+    /// Run in solo mining mode: skip pool and JDS; JDC connects directly to Bitcoin Core IPC
+    /// and sends BlockFoundReport to the mint when a block is found at network difficulty.
+    #[serde(default)]
+    pub solo_mode: bool,
 }
 
 impl Default for DevConfig {
@@ -77,6 +82,7 @@ impl Default for DevConfig {
             ehash_mint: EhashMintConfig::default(),
             lnd: LndConfig::default(),
             cln: ClnConfig::default(),
+            solo_mode: false,
         }
     }
 }

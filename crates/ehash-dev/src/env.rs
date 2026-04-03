@@ -128,21 +128,23 @@ impl DevEnvironment {
             self.cln_service = Some(cln);
         }
 
-        // 4. Start pool (connects to bitcoin-node via IPC)
-        let pool = PoolService::new(
-            self.config.pool.clone(),
-            self.config.data_dir.clone(),
-            self.config.bitcoind_data_dir(),
-        );
-        self.start_service(&pool).await?;
+        // 4. Start pool and JDS (skipped in solo mode — JDC connects directly to Bitcoin Core IPC)
+        if !self.config.solo_mode {
+            let pool = PoolService::new(
+                self.config.pool.clone(),
+                self.config.data_dir.clone(),
+                self.config.bitcoind_data_dir(),
+            );
+            self.start_service(&pool).await?;
 
-        // 5. Start JDS
-        let jds = JdsService::new(
-            self.config.jds.clone(),
-            self.config.bitcoind.clone(),
-            self.config.data_dir.clone(),
-        );
-        self.start_service(&jds).await?;
+            // 5. Start JDS
+            let jds = JdsService::new(
+                self.config.jds.clone(),
+                self.config.bitcoind.clone(),
+                self.config.data_dir.clone(),
+            );
+            self.start_service(&jds).await?;
+        }
 
         // 6. Start ehash-jdc (connects to bitcoin-node via IPC)
         let mut jdc = JdcService::new(
@@ -152,6 +154,9 @@ impl DevEnvironment {
             self.config.jds.port,
             self.config.bitcoind_data_dir(),
         );
+        if self.config.solo_mode {
+            jdc = jdc.with_solo_mode();
+        }
 
         // 7. Start ehash-mint (receives share reports from JDC)
         if self.config.ehash_mint.enabled {
