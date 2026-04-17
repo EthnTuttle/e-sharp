@@ -433,9 +433,60 @@ mod tests {
     async fn test_get_quotes_without_cdk() {
         let config = test_config();
         let manager = QuoteManager::new(config);
-        
+
         // Without CDK mint, should return empty
         let quotes = manager.get_quotes_for_pubkey("deadbeef").await;
         assert!(quotes.is_empty());
+    }
+
+    /// Verify that submitting the same share twice is rejected with DuplicateShare.
+    ///
+    /// The first submission creates a PAID quote; the second must return
+    /// Err(Error::DuplicateShare) carrying the hex-encoded share hash.
+    #[tokio::test]
+    async fn test_duplicate_share_rejection() {
+        use crate::mint::cdk_mint::EhashCdkMint;
+
+        let config = test_config();
+        let dir = std::env::temp_dir().join(format!(
+            "ehash-mint-dup-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("test.db");
+        let seed = [42u8; 32];
+
+        let cdk_mint = match EhashCdkMint::new(config.clone(), db_path, seed).await {
+            Ok(m) => std::sync::Arc::new(m),
+            Err(e) => {
+                eprintln!("Skipping test (CDK init failed in this environment): {}", e);
+                return;
+            }
+        };
+
+        let manager = QuoteManager::new(config);
+        manager.set_cdk_mint(cdk_mint).await;
+
+        let report = test_share_report();
+
+        // First submission — should succeed and create a PAID quote
+        let first = manager.process_share(&report).await;
+        assert!(first.is_ok(), "First submission should create a quote, got: {:?}", first);
+
+        // Second submission of the identical share — must be rejected
+        let second = manager.process_share(&report).await;
+        match second {
+            Err(Error::DuplicateShare(hash)) => {
+                assert_eq!(
+                    hash,
+                    hex::encode(&report.share_hash),
+                    "DuplicateShare error should carry the correct share hash"
+                );
+            }
+            other => panic!("Expected DuplicateShare error, got: {:?}", other),
+        }
     }
 }
