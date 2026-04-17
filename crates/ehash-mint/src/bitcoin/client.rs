@@ -59,6 +59,42 @@ impl BitcoinRpcClient {
         Ok(bytes)
     }
 
+    /// Check whether a block hash exists in the canonical (main) chain.
+    ///
+    /// Uses `getblockheader` to look up the block by hash. Returns `true` if the block
+    /// is confirmed in the main chain (confirmations ≥ 1), `false` if orphaned
+    /// (confirmations = -1 in Bitcoin Core's encoding), and an error only for unexpected
+    /// RPC failures.
+    ///
+    /// This is used for orphan detection instead of `get_block_hash(height)` because
+    /// the height reported by JDC is a relative counter starting at 0, not the absolute
+    /// Bitcoin block height.
+    pub fn is_block_in_chain(&self, block_hash: &[u8; 32]) -> Result<bool, BitcoinRpcError> {
+        let hash = bitcoin::BlockHash::from_raw_hash(
+            bitcoin::hashes::sha256d::Hash::from_byte_array(*block_hash),
+        );
+
+        match self.client.get_block_header_info(&hash) {
+            Ok(info) => {
+                // confirmations == -1 means the block is not in the main chain (orphan).
+                // confirmations >= 1 means the block is confirmed in the main chain.
+                Ok(info.confirmations >= 1)
+            }
+            Err(bitcoincore_rpc::Error::JsonRpc(bitcoincore_rpc::jsonrpc::Error::Rpc(ref e)))
+                if e.code == -5 =>
+            {
+                // Error -5 = "Block not found" — block is neither in chain nor in orphan pool.
+                // Treat as orphaned.
+                debug!(
+                    block_hash = %hash,
+                    "Block not found in Bitcoin node — treating as orphaned"
+                );
+                Ok(false)
+            }
+            Err(e) => Err(BitcoinRpcError::Rpc(e)),
+        }
+    }
+
     /// Get the coinbase value from a block.
     ///
     /// Returns the total value of all outputs in the coinbase transaction

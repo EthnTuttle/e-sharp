@@ -79,10 +79,12 @@ authority_pubkey = "{pub_key}"
             None => String::new(),
         };
 
-        // In solo mode, omit [[upstreams]] entirely so JDC stays in SoloMining mode.
+        // In solo mode, use an empty upstreams array so JDC stays in SoloMining mode.
+        // `upstreams` is a required field (Vec<Upstream>), so we can't omit it — an empty
+        // inline array satisfies the deserializer while leaving no pool/JDS to connect to.
         // Also reduce min_interval to 1s for faster template updates in tests.
         let upstreams_section = if self.solo_mode {
-            String::new()
+            "upstreams = []\n".to_string()
         } else {
             format!(
                 r#"# Upstreams (Pool and JDS)
@@ -100,6 +102,13 @@ jds_port = {jds_port}
             )
         };
         let min_interval = if self.solo_mode { 1 } else { 5 };
+
+        // In solo mode, disable developer_mode so real PoW validation runs.
+        // This is required for BlockFound to be detected: the CPU miner (mujina without
+        // forced rate) does actual PoW which at regtest difficulty finds blocks instantly.
+        // With developer_mode=true, validate_share() always returns Valid (never BlockFound),
+        // so BlockFoundReport would never be sent to the mint.
+        let developer_mode = if self.solo_mode { false } else { true };
 
         let config_content = format!(
             r#"# ehash-jdc configuration for ehash-dev
@@ -133,8 +142,9 @@ supported_extensions = [
 ]
 required_extensions = []
 
-# Developer mode - skips share PoW validation (for testing with simulated miners)
-developer_mode = true
+# Developer mode - skips share PoW validation (for testing with simulated miners).
+# Disabled in solo mode so CPU miners can trigger BlockFoundReport via real PoW.
+developer_mode = {developer_mode}
 developer_mode_warning_interval_mins = 5
 
 {upstreams_section}# Bitcoin Core IPC config (connects directly to bitcoin-node)
@@ -150,6 +160,7 @@ min_interval = {min_interval}
             bitcoin_data_dir = self.bitcoin_data_dir.display(),
             upstreams_section = upstreams_section,
             min_interval = min_interval,
+            developer_mode = developer_mode,
             ehash_mint_section = ehash_mint_section,
         );
 

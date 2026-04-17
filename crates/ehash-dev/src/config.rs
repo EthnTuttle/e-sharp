@@ -578,6 +578,12 @@ pub struct EhashMintConfig {
     /// Set to a small value (e.g. 2) in tests so expiry is detected promptly.
     #[serde(default)]
     pub state_check_interval_secs: Option<u64>,
+
+    /// Override coinbase maturity blocks (None = mint default of 100).
+    /// Set to a small value (e.g. 20) in tests so the keyset reaches Melting quickly
+    /// without needing 100 actual ChainTipUpdates (which requires many real blocks).
+    #[serde(default)]
+    pub coinbase_maturity_blocks: Option<u64>,
 }
 
 impl Default for EhashMintConfig {
@@ -591,6 +597,7 @@ impl Default for EhashMintConfig {
             enabled: default_ehash_mint_enabled(),
             melting_duration_secs: None,
             state_check_interval_secs: None,
+            coinbase_maturity_blocks: None,
         }
     }
 }

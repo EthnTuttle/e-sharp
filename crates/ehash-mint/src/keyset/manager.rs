@@ -152,6 +152,18 @@ impl KeysetLifecycleManager {
         // Rotate CDK keyset to create new active
         let new_keyset_id = self.rotate_cdk_keyset().await?;
 
+        // Guard: if CDK returns the same keyset ID (can happen when two blocks are found in
+        // rapid succession and CDK hasn't advanced its derivation index yet), skip the upsert.
+        // Without this guard, upsert would overwrite the just-set Calculating state back to Active.
+        if new_keyset_id == old_keyset_id {
+            warn!(
+                keyset_id = %old_keyset_id,
+                "CDK returned same keyset ID for rotation — skipping new Active lifecycle \
+                 to preserve Calculating state"
+            );
+            return Ok(new_keyset_id);
+        }
+
         // Create lifecycle for new keyset
         let new_lifecycle = KeysetLifecycle::new_active(new_keyset_id.clone());
         self.store.upsert(new_lifecycle).await?;
@@ -266,28 +278,27 @@ impl KeysetLifecycleManager {
                 ..
             } = &lifecycle.state
             {
-                // Query Bitcoin RPC for the canonical block hash at that height
-                match rpc.get_block_hash(*found_at_height) {
-                    Ok(canonical_hash) => {
-                        if canonical_hash != *block_hash {
-                            // Block was orphaned!
-                            warn!(
-                                keyset_id = %lifecycle.keyset_id,
-                                found_at_height = found_at_height,
-                                expected_hash = %hex::encode(block_hash),
-                                canonical_hash = %hex::encode(canonical_hash),
-                                "Block orphaned - transitioning keyset to Orphaned state"
-                            );
-                            self.mark_orphaned(&lifecycle.keyset_id, *block_hash).await?;
-                        }
-                    }
-                    Err(ref e) if e.to_string().contains("-8") || e.to_string().contains("out of range") => {
-                        // Block height doesn't exist yet - this is fine, chain hasn't reached this height
+                // Verify the block is still in the canonical chain by its hash.
+                // Note: `found_at_height` is JDC's internal relative counter (starting at 0),
+                // NOT the absolute Bitcoin block height, so we cannot use get_block_hash(height).
+                match rpc.is_block_in_chain(block_hash) {
+                    Ok(true) => {
+                        // Block is confirmed in main chain — no action needed.
                         debug!(
                             keyset_id = %lifecycle.keyset_id,
                             found_at_height = found_at_height,
-                            "Block height not yet available in chain"
+                            "Block confirmed in main chain"
                         );
+                    }
+                    Ok(false) => {
+                        // Block is not in the main chain — orphaned!
+                        warn!(
+                            keyset_id = %lifecycle.keyset_id,
+                            found_at_height = found_at_height,
+                            expected_hash = %hex::encode(block_hash),
+                            "Block orphaned - transitioning keyset to Orphaned state"
+                        );
+                        self.mark_orphaned(&lifecycle.keyset_id, *block_hash).await?;
                     }
                     Err(e) => {
                         // Log but don't fail - orphan detection is best-effort

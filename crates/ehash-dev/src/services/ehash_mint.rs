@@ -88,14 +88,20 @@ format = "text"
             btc_rpc_pass = self.bitcoind_config.rpc_password,
         );
 
-        // Add keyset lifecycle overrides if configured (used in tests to shorten expiry)
-        if self.config.melting_duration_secs.is_some() || self.config.state_check_interval_secs.is_some() {
+        // Add keyset lifecycle overrides if configured (used in tests to shorten expiry/maturity)
+        if self.config.melting_duration_secs.is_some()
+            || self.config.state_check_interval_secs.is_some()
+            || self.config.coinbase_maturity_blocks.is_some()
+        {
             let mut keyset_section = "\n[keyset]\n".to_string();
             if let Some(d) = self.config.melting_duration_secs {
                 keyset_section.push_str(&format!("melting_duration_secs = {}\n", d));
             }
             if let Some(i) = self.config.state_check_interval_secs {
                 keyset_section.push_str(&format!("state_check_interval_secs = {}\n", i));
+            }
+            if let Some(m) = self.config.coinbase_maturity_blocks {
+                keyset_section.push_str(&format!("coinbase_maturity_blocks = {}\n", m));
             }
             config_content.push_str(&keyset_section);
         }

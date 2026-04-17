@@ -270,6 +270,43 @@ pub async fn wait_for_keyset_state(
     )
 }
 
+/// Poll until the keyset with `keyset_id` reaches `target_state`.
+pub async fn wait_for_keyset_id_state(
+    mint_url: &str,
+    keyset_id: &str,
+    target_state: &str,
+    timeout: Duration,
+) -> Result<KeysetLifecycleInfo> {
+    let start = std::time::Instant::now();
+    let client = MintClient::new(mint_url);
+
+    while start.elapsed() < timeout {
+        match client.get_keysets_lifecycle().await {
+            Ok(keysets) => {
+                if let Some(k) = keysets
+                    .into_iter()
+                    .find(|k| k.keyset_id == keyset_id && k.state == target_state)
+                {
+                    info!(keyset_id, state = target_state, "Keyset reached target state");
+                    return Ok(k);
+                }
+                debug!(keyset_id, target_state, "Keyset not yet in target state");
+            }
+            Err(e) => {
+                debug!(error = %e, "get_keysets_lifecycle failed, retrying");
+            }
+        }
+        sleep(Duration::from_secs(2)).await;
+    }
+
+    anyhow::bail!(
+        "Timeout waiting for keyset '{}' in state '{}' at {}",
+        keyset_id,
+        target_state,
+        mint_url
+    )
+}
+
 /// Fetch the mint's BOLT12 offer string from GET /v1/info/bolt12-offer.
 pub async fn get_bolt12_offer(mint_url: &str) -> Result<String> {
     let url = format!("{}/v1/info/bolt12-offer", mint_url);
