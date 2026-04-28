@@ -138,6 +138,75 @@ pub async fn wait_for_quotes(
     );
 }
 
+/// Wait for BOTH wallets to reach minimum quote count, then return both quote lists.
+///
+/// This ensures both miners run for equal duration before being stopped,
+/// making the token proportionality comparison fair.
+pub async fn wait_for_both_wallets(
+    mint_url: &str,
+    wallet1: &Wallet,
+    wallet2: &Wallet,
+    min_quotes_each: usize,
+    timeout: Duration,
+) -> Result<(Vec<ehash_cli::Quote>, Vec<ehash_cli::Quote>)> {
+    let start = std::time::Instant::now();
+    let client = MintClient::new(mint_url);
+
+    while start.elapsed() < timeout {
+        let (result1, result2) = tokio::join!(
+            client.query_quotes_by_pubkey(wallet1, None, QuoteState::Paid),
+            client.query_quotes_by_pubkey(wallet2, None, QuoteState::Paid),
+        );
+
+        let quotes1 = match result1 {
+            Ok(q) => q,
+            Err(e) => {
+                debug!("Wallet1 quote query failed: {}", e);
+                sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+        };
+
+        let quotes2 = match result2 {
+            Ok(q) => q,
+            Err(e) => {
+                debug!("Wallet2 quote query failed: {}", e);
+                sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+        };
+
+        let ready1 = quotes1.len() >= min_quotes_each;
+        let ready2 = quotes2.len() >= min_quotes_each;
+
+        debug!(
+            "Wallet1: {}/{}, Wallet2: {}/{}",
+            quotes1.len(),
+            min_quotes_each,
+            quotes2.len(),
+            min_quotes_each
+        );
+
+        if ready1 && ready2 {
+            info!(
+                "Both wallets ready: wallet1={} quotes, wallet2={} quotes",
+                quotes1.len(),
+                quotes2.len()
+            );
+            return Ok((quotes1, quotes2));
+        }
+
+        sleep(Duration::from_secs(2)).await;
+    }
+
+    anyhow::bail!(
+        "Timeout waiting for {} quotes each (wallet1: need {}, wallet2: need {})",
+        min_quotes_each,
+        min_quotes_each,
+        min_quotes_each
+    );
+}
+
 /// Generate a test wallet with a known seed (for reproducible tests).
 pub fn test_wallet() -> Wallet {
     // Use a deterministic secret key for testing
