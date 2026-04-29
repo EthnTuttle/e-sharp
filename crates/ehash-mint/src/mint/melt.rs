@@ -141,7 +141,6 @@ impl MintPayment for EhashMeltPayment {
 
     async fn create_incoming_payment_request(
         &self,
-        _unit: &CurrencyUnit,
         _options: IncomingPaymentOptions,
     ) -> Result<CreateIncomingPaymentResponse, Self::Err> {
         // Ehash doesn't support incoming payments via this processor
@@ -379,7 +378,10 @@ impl MintPayment for EhashMeltPayment {
                 let bolt11_options = cdk_common::payment::Bolt11OutgoingPaymentOptions {
                     bolt11,
                     melt_options: None, // Use invoice amount
-                    max_fee_amount: Some(Amount::from(sat_amount / 100)), // 1% max fee
+                    max_fee_amount: Some(cdk::Amount::new(
+                        sat_amount / 100,
+                        CurrencyUnit::Sat,
+                    )), // 1% max fee
                     timeout_secs: Some(60), // 60 second timeout for LN payment
                 };
 
