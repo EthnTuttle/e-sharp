@@ -15,6 +15,7 @@ result-*
 
 # Dev environment
 .ehash-dev/
+.ehash-dev
 
 # OS
 .DS_Store
