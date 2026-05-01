@@ -15,7 +15,7 @@
 //! - `difficulty_ratio` is pre-computed as `share_difficulty / network_difficulty`
 //! - Block found status is encoded in the message type (not a field)
 
-use binary_sv2::{self, B0255, CompressedPubKey, Deserialize, Serialize, U256};
+use binary_sv2::{self, B0255, PubKey, Deserialize, Serialize, U256};
 use core::fmt;
 
 /// Custom extension type for ehash messages.
@@ -83,7 +83,7 @@ pub const SHARE_REPORT_SIZE: usize = 73;
 pub struct ShareReport<'decoder> {
     /// Miner's compressed secp256k1 public key (33 bytes).
     /// This is the hpub parsed from the miner's user_identity.
-    pub pubkey: CompressedPubKey<'decoder>,
+    pub pubkey: PubKey<'decoder>,
     /// SHA256d hash of the share (32 bytes).
     /// Used for deduplication.
     pub share_hash: U256<'decoder>,
@@ -99,7 +99,7 @@ impl<'a> ShareReport<'a> {
     /// * `pubkey` - Miner's compressed secp256k1 public key (33 bytes)
     /// * `share_hash` - SHA256d hash of the share (32 bytes)
     /// * `difficulty_ratio` - Pre-computed share_difficulty / network_difficulty
-    pub fn new(pubkey: CompressedPubKey<'a>, share_hash: U256<'a>, difficulty_ratio: f64) -> Self {
+    pub fn new(pubkey: PubKey<'a>, share_hash: U256<'a>, difficulty_ratio: f64) -> Self {
         Self {
             pubkey,
             share_hash,
@@ -180,7 +180,7 @@ impl fmt::Display for ShareReport<'_> {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct BlockFoundReport<'decoder> {
     /// Miner's compressed secp256k1 public key (33 bytes).
-    pub pubkey: CompressedPubKey<'decoder>,
+    pub pubkey: PubKey<'decoder>,
     /// SHA256d hash of the share (32 bytes).
     pub share_hash: U256<'decoder>,
     /// Pre-computed difficulty ratio: share_difficulty / network_difficulty.
@@ -189,7 +189,7 @@ pub struct BlockFoundReport<'decoder> {
 
 impl<'a> BlockFoundReport<'a> {
     /// Create a new BlockFoundReport.
-    pub fn new(pubkey: CompressedPubKey<'a>, share_hash: U256<'a>, difficulty_ratio: f64) -> Self {
+    pub fn new(pubkey: PubKey<'a>, share_hash: U256<'a>, difficulty_ratio: f64) -> Self {
         Self {
             pubkey,
             share_hash,
@@ -291,7 +291,7 @@ pub struct RegisterChannelPubkey<'decoder> {
     pub channel_id: u32,
     /// Miner's compressed secp256k1 public key (33 bytes).
     /// This is the hpub parsed from the miner's authorize request.
-    pub pubkey: CompressedPubKey<'decoder>,
+    pub pubkey: PubKey<'decoder>,
 }
 
 impl<'a> RegisterChannelPubkey<'a> {
@@ -300,7 +300,7 @@ impl<'a> RegisterChannelPubkey<'a> {
     /// # Arguments
     /// * `channel_id` - The channel ID to associate with this pubkey
     /// * `pubkey` - Miner's compressed secp256k1 public key (33 bytes)
-    pub fn new(channel_id: u32, pubkey: CompressedPubKey<'a>) -> Self {
+    pub fn new(channel_id: u32, pubkey: PubKey<'a>) -> Self {
         Self { channel_id, pubkey }
     }
 
@@ -474,7 +474,7 @@ mod tests {
 
     #[test]
     fn test_share_report_creation() {
-        let pubkey: CompressedPubKey = vec![0x02u8; 33].try_into().unwrap();
+        let pubkey: PubKey = vec![0x02u8; 32].try_into().unwrap();
         let share_hash: U256 = [0xab; 32].into();
 
         let ratio = 0.000001; // 1e-6 difficulty ratio
@@ -492,7 +492,7 @@ mod tests {
 
     #[test]
     fn test_block_found_report_creation() {
-        let pubkey: CompressedPubKey = vec![0x03u8; 33].try_into().unwrap();
+        let pubkey: PubKey = vec![0x03u8; 32].try_into().unwrap();
         let share_hash: U256 = [0xcd; 32].into();
 
         let ratio = 1.0; // Block found, ratio is 1.0 (share_diff == network_diff)
@@ -529,7 +529,7 @@ mod tests {
 
     #[test]
     fn test_display_formatting() {
-        let pubkey: CompressedPubKey = vec![0x02u8; 33].try_into().unwrap();
+        let pubkey: PubKey = vec![0x02u8; 32].try_into().unwrap();
         let share_hash: U256 = [0xab; 32].into();
 
         let report = ShareReport::new(pubkey, share_hash, 1e-6);
@@ -541,7 +541,7 @@ mod tests {
 
     #[test]
     fn test_block_found_display() {
-        let pubkey: CompressedPubKey = vec![0x03u8; 33].try_into().unwrap();
+        let pubkey: PubKey = vec![0x03u8; 32].try_into().unwrap();
         let share_hash: U256 = [0xef; 32].into();
 
         let report = BlockFoundReport::new(pubkey, share_hash, 1.0);

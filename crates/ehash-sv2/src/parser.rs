@@ -380,7 +380,7 @@ impl<'a> From<MintConnectionSetup<'a>> for EhashMessage<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use binary_sv2::{CompressedPubKey, U256};
+    use binary_sv2::{PubKey, U256};
 
     #[test]
     fn test_message_types() {
@@ -411,7 +411,7 @@ mod tests {
 
     #[test]
     fn test_is_sv2_message_share_report() {
-        let pubkey: CompressedPubKey = vec![0x02u8; 33].try_into().unwrap();
+        let pubkey: PubKey = vec![0x02u8; 32].try_into().unwrap();
         let share_hash: U256 = [0xab; 32].into();
         let report = ShareReport::new(pubkey, share_hash, 1e-6);
         let msg = EhashMessage::ShareReport(report);
@@ -424,7 +424,7 @@ mod tests {
 
     #[test]
     fn test_is_sv2_message_block_found() {
-        let pubkey: CompressedPubKey = vec![0x03u8; 33].try_into().unwrap();
+        let pubkey: PubKey = vec![0x03u8; 32].try_into().unwrap();
         let share_hash: U256 = [0xcd; 32].into();
         let report = BlockFoundReport::new(pubkey, share_hash, 1.0);
         let msg = EhashMessage::BlockFoundReport(report);
@@ -437,7 +437,7 @@ mod tests {
 
     #[test]
     fn test_into_static() {
-        let pubkey: CompressedPubKey = vec![0x02u8; 33].try_into().unwrap();
+        let pubkey: PubKey = vec![0x02u8; 32].try_into().unwrap();
         let share_hash: U256 = [0xab; 32].into();
         let report = ShareReport::new(pubkey, share_hash, 1e-6);
         let msg = EhashMessage::ShareReport(report);
@@ -448,35 +448,35 @@ mod tests {
 
     #[test]
     fn test_get_size() {
-        let pubkey: CompressedPubKey = vec![0x02u8; 33].try_into().unwrap();
+        let pubkey: PubKey = vec![0x02u8; 32].try_into().unwrap();
         let share_hash: U256 = [0xab; 32].into();
         let report = ShareReport::new(pubkey, share_hash, 1e-6);
         let msg = EhashMessage::ShareReport(report);
 
-        // ShareReport: pubkey(33) + share_hash(32) + difficulty_ratio(8) = 73
-        assert_eq!(msg.get_size(), 73);
+        // ShareReport: pubkey(32) + share_hash(32) + difficulty_ratio(8) = 72
+        assert_eq!(msg.get_size(), 72);
     }
 
     #[test]
     fn test_helper_methods() {
-        let pubkey: CompressedPubKey = vec![0x02u8; 33].try_into().unwrap();
+        let pubkey: PubKey = vec![0x02u8; 32].try_into().unwrap();
         let share_hash: U256 = [0xab; 32].into();
         let ratio = 1.5e-6;
         let report = ShareReport::new(pubkey, share_hash, ratio);
         let msg = EhashMessage::ShareReport(report);
 
-        assert_eq!(msg.pubkey_bytes().len(), 33);
+        assert_eq!(msg.pubkey_bytes().len(), 32);
         assert_eq!(msg.share_hash_bytes().unwrap().len(), 32);
         assert!((msg.difficulty_ratio().unwrap() - ratio).abs() < 1e-15);
     }
 
     #[test]
     fn test_register_channel_pubkey() {
-        let pubkey: CompressedPubKey = vec![0x02u8; 33].try_into().unwrap();
+        let pubkey: PubKey = vec![0x02u8; 32].try_into().unwrap();
         let msg = RegisterChannelPubkey::new(42, pubkey);
 
         assert_eq!(msg.channel_id, 42);
-        assert_eq!(msg.pubkey_bytes().len(), 33);
+        assert_eq!(msg.pubkey_bytes().len(), 32);
 
         let ehash_msg = EhashMessage::RegisterChannelPubkey(msg);
         assert_eq!(ehash_msg.message_type(), MSG_TYPE_REGISTER_CHANNEL_PUBKEY);
@@ -489,12 +489,12 @@ mod tests {
 
     #[test]
     fn test_register_channel_pubkey_size() {
-        let pubkey: CompressedPubKey = vec![0x02u8; 33].try_into().unwrap();
+        let pubkey: PubKey = vec![0x02u8; 32].try_into().unwrap();
         let msg = RegisterChannelPubkey::new(1, pubkey);
         let ehash_msg = EhashMessage::RegisterChannelPubkey(msg);
 
-        // RegisterChannelPubkey: channel_id(4) + pubkey(33) = 37
-        assert_eq!(ehash_msg.get_size(), 37);
+        // RegisterChannelPubkey: channel_id(4) + pubkey(32) = 36
+        assert_eq!(ehash_msg.get_size(), 36);
     }
 
     #[test]
