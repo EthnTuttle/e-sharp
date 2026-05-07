@@ -59,3 +59,7 @@ path = "tests/e2e_bolt12_rotation.rs"
 [[test]]
 name = "e2e_melt_flow"
 path = "tests/e2e_melt_flow.rs"
+
+[[test]]
+name = "e2e_jdc_reconnect"
+path = "tests/e2e_jdc_reconnect.rs"
