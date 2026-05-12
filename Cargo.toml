@@ -39,13 +39,13 @@ noise_sv2 = { path = "forks/stratum/sv2/noise-sv2" }
 stratum-apps = { path = "forks/sv2-apps/stratum-apps" }
 
 # CDK dependencies (from PioneerHash fork via git)
-cashu = { git = "https://github.com/PioneerHash/cdk.git", branch = "ehash-v0.16.x" }
-cdk = { git = "https://github.com/PioneerHash/cdk.git", branch = "ehash-v0.16.x", default-features = false, features = ["mint"] }
-cdk-common = { git = "https://github.com/PioneerHash/cdk.git", branch = "ehash-v0.16.x", default-features = false, features = ["mint"] }
-cdk-axum = { git = "https://github.com/PioneerHash/cdk.git", branch = "ehash-v0.16.x", default-features = false }
-cdk-signatory = { git = "https://github.com/PioneerHash/cdk.git", branch = "ehash-v0.16.x" }
-cdk-sqlite = { git = "https://github.com/PioneerHash/cdk.git", branch = "ehash-v0.16.x", default-features = false, features = ["mint"] }
-cdk-ldk-node = { git = "https://github.com/PioneerHash/cdk.git", branch = "ehash-v0.16.x" }
+cashu = { git = "https://github.com/PioneerHash/cdk.git", branch = "main" }
+cdk = { git = "https://github.com/PioneerHash/cdk.git", branch = "main", default-features = false, features = ["mint"] }
+cdk-common = { git = "https://github.com/PioneerHash/cdk.git", branch = "main", default-features = false, features = ["mint"] }
+cdk-axum = { git = "https://github.com/PioneerHash/cdk.git", branch = "main", default-features = false }
+cdk-signatory = { git = "https://github.com/PioneerHash/cdk.git", branch = "main" }
+cdk-sqlite = { git = "https://github.com/PioneerHash/cdk.git", branch = "main", default-features = false, features = ["mint"] }
+cdk-ldk-node = { git = "https://github.com/PioneerHash/cdk.git", branch = "main" }
 
 # Additional dependencies for ehash-mint
 async-trait = "0.1"
