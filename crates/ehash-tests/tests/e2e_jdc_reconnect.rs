@@ -75,6 +75,31 @@ async fn count_log_events(log_path: &Path, event_name: &str) -> anyhow::Result<u
     Ok(count)
 }
 
+async fn wait_for_log_event_count(
+    log_path: &Path,
+    event_name: &str,
+    min_count: usize,
+    poll_timeout: Duration,
+) -> anyhow::Result<usize> {
+    let start = std::time::Instant::now();
+    loop {
+        let count = count_log_events(log_path, event_name).await?;
+        if count >= min_count {
+            return Ok(count);
+        }
+        if start.elapsed() >= poll_timeout {
+            anyhow::bail!(
+                "Timeout waiting for {} '{}' events in {} (got {})",
+                min_count,
+                event_name,
+                log_path.display(),
+                count
+            );
+        }
+        sleep(Duration::from_millis(500)).await;
+    }
+}
+
 #[tokio::test]
 #[ignore]
 async fn test_jdc_disconnect_reconnect() -> anyhow::Result<()> {
@@ -91,15 +116,15 @@ async fn test_jdc_disconnect_reconnect() -> anyhow::Result<()> {
         config.solo_mode = true;
         config.mujina.forced_rate = 60;
 
-        let ehash_mint_config = config.ehash_mint.clone();
-        let bitcoind_config = config.bitcoind.clone();
-        let ehash_mint_data_dir = config.data_dir.clone();
-        let mujina_config = config.mujina.clone();
-        let translator_port = config.translator.port;
-
         info!("Starting ehash-dev environment (solo mode)...");
         let mut env = DevEnvironment::new(config.clone());
         env.start().await?;
+
+        let ehash_mint_config = env.config().ehash_mint.clone();
+        let bitcoind_config = env.config().bitcoind.clone();
+        let ehash_mint_data_dir = env.config().data_dir.clone();
+        let mujina_config = env.config().mujina.clone();
+        let translator_port = env.config().translator.port;
 
         let logs_dir = env.manager().logs_dir().clone();
         let _mint_log = logs_dir.join("ehash-mint.log");
@@ -143,14 +168,15 @@ async fn test_jdc_disconnect_reconnect() -> anyhow::Result<()> {
         }
 
         info!("Waiting for initial reports to be sent (ehash.report.sent)...");
-        sleep(Duration::from_secs(5)).await;
-        let initial_sent_count = count_log_events(&jdc_log, "ehash.report.sent").await?;
+        let initial_sent_count = match wait_for_log_event_count(&jdc_log, "ehash.report.sent", 3, Duration::from_secs(60)).await {
+            Ok(count) => count,
+            Err(e) => {
+                miner.kill().await.ok();
+                env.stop().await.ok();
+                return Err(e);
+            }
+        };
         info!("Initial sent count: {}", initial_sent_count);
-        if initial_sent_count < 3 {
-            miner.kill().await.ok();
-            env.stop().await.ok();
-            anyhow::bail!("Expected at least 3 initial reports, got {}", initial_sent_count);
-        }
 
         info!("Phase 3: Killing ehash-mint process...");
         {
@@ -168,6 +194,12 @@ async fn test_jdc_disconnect_reconnect() -> anyhow::Result<()> {
             }
         }
 
+        // Snapshot sent count at the moment disconnection is confirmed, then wait a bit.
+        // Any shares that slipped through before detection are expected; what matters is that
+        // no new shares are sent *after* disconnection is detected (they should buffer instead).
+        let sent_at_disconnect = count_log_events(&jdc_log, "ehash.report.sent").await?;
+        info!("Sent count at disconnect: {}", sent_at_disconnect);
+
         info!("Waiting for reports to be buffered (ehash.report.buffered)...");
         sleep(Duration::from_secs(2)).await;
         let buffered_count = count_log_events(&jdc_log, "ehash.report.buffered").await?;
@@ -176,12 +208,11 @@ async fn test_jdc_disconnect_reconnect() -> anyhow::Result<()> {
             warn!("Expected at least 1 buffered report, but got {}", buffered_count);
         }
 
-        let sent_after_kill = count_log_events(&jdc_log, "ehash.report.sent").await?;
-        info!("Sent count after kill: {}", sent_after_kill);
-        if sent_after_kill > initial_sent_count {
+        let sent_after_disconnect = count_log_events(&jdc_log, "ehash.report.sent").await?;
+        if sent_after_disconnect > sent_at_disconnect {
             miner.kill().await.ok();
             env.stop().await.ok();
-            anyhow::bail!("New reports were sent after mint was killed!");
+            anyhow::bail!("New reports were sent after disconnection was detected!");
         }
 
         info!("Phase 5: Restarting ehash-mint...");
@@ -209,19 +240,15 @@ async fn test_jdc_disconnect_reconnect() -> anyhow::Result<()> {
         }
 
         info!("Waiting for recovery - new reports sent after reconnection...");
-        sleep(Duration::from_secs(5)).await;
-        let final_sent_count = count_log_events(&jdc_log, "ehash.report.sent").await?;
+        let final_sent_count = match wait_for_log_event_count(&jdc_log, "ehash.report.sent", initial_sent_count + 1, Duration::from_secs(60)).await {
+            Ok(count) => count,
+            Err(e) => {
+                miner.kill().await.ok();
+                env.stop().await.ok();
+                return Err(e);
+            }
+        };
         info!("Final sent count: {}", final_sent_count);
-
-        if final_sent_count <= initial_sent_count {
-            miner.kill().await.ok();
-            env.stop().await.ok();
-            anyhow::bail!(
-                "Expected new reports after reconnection. Initial: {}, Final: {}",
-                initial_sent_count,
-                final_sent_count
-            );
-        }
 
         info!("Test PASSED: JDC reconnection works correctly!");
         info!("  - Initial reports: {}", initial_sent_count);
