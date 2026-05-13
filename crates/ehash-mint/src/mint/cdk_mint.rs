@@ -366,15 +366,6 @@ mod tests {
         }
     }
 
-    fn test_share_report() -> ShareReportData {
-        ShareReportData {
-            pubkey: vec![0x02; 33], // Dummy compressed pubkey
-            share_hash: vec![0xab; 32],
-            difficulty_ratio: 0.001, // 0.1% of network difficulty
-            block_found: false,
-        }
-    }
-
     #[tokio::test]
     async fn test_create_mint() {
         let config = test_config();

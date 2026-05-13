@@ -757,6 +757,23 @@ impl DevEnvironment {
         println!();
     }
 
+    /// Stop bitcoind (for RPC failure testing).
+    pub async fn stop_bitcoind(&mut self) -> anyhow::Result<()> {
+        self.manager.stop("bitcoind").await
+    }
+
+    /// Restart bitcoind after it has been stopped.
+    ///
+    /// Reconnects to the existing data directory so chain state is preserved.
+    pub async fn restart_bitcoind(&mut self) -> anyhow::Result<()> {
+        let bitcoind = BitcoindService::new(
+            self.config.bitcoind.clone(),
+            self.config.bitcoind_data_dir(),
+        );
+        bitcoind.start(&mut self.manager).await?;
+        bitcoind.wait_ready(DEFAULT_READY_TIMEOUT).await
+    }
+
     /// Generates additional blocks.
     pub async fn generate_blocks(&self, count: u32) -> anyhow::Result<()> {
         generate_blocks(
