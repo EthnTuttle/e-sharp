@@ -23,10 +23,12 @@ use tokio::time::timeout;
 use tracing::{info, warn};
 
 /// Timeout for the entire test.
-const TEST_TIMEOUT: Duration = Duration::from_secs(300);
+const TEST_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// How long to wait with bitcoind down before asserting the keyset hasn't moved.
-const RPC_DOWN_SOAK_SECS: u64 = 20;
+/// Must cover at least 4 maintenance cycles (4 × 30 s) so the invariant is exercised
+/// multiple times: confirmations >= maturity, RPC down, keyset must stay Calculating.
+const RPC_DOWN_SOAK_SECS: u64 = 120;
 
 /// E2E test: keyset stays in Calculating when Bitcoin RPC is unavailable.
 #[tokio::test]
@@ -44,10 +46,13 @@ async fn test_keyset_stays_calculating_when_rpc_fails() -> anyhow::Result<()> {
         config.ehash_mint.enabled = true;
         config.solo_mode = true;
         config.mujina.threads = 4;
-        // Use short maturity so we reach the confirmation threshold quickly.
-        config.ehash_mint.coinbase_maturity_blocks = Some(5);
-        // Fast background check so we hit the RPC failure path promptly.
-        config.ehash_mint.state_check_interval_secs = Some(2);
+        // Low maturity so that even the ~4 ChainTipUpdates that arrive during
+        // bitcoind's ~1 s graceful shutdown are enough to satisfy the threshold.
+        config.ehash_mint.coinbase_maturity_blocks = Some(3);
+        // 30 s interval gives a >25 s window between generate_blocks + stop_bitcoind
+        // (~1.1 s total) and the next maintenance fire, eliminating the race where
+        // maintenance sees both mature confirmations AND a live RPC.
+        config.ehash_mint.state_check_interval_secs = Some(30);
 
         info!("Starting ehash-dev environment (solo mode)...");
         let mut env = DevEnvironment::new(config);
@@ -91,17 +96,22 @@ async fn test_keyset_stays_calculating_when_rpc_fails() -> anyhow::Result<()> {
 
         // ── Phase 2: reach coinbase maturity then stop bitcoind ────────────────
         //
-        // Generate 6 blocks (> coinbase_maturity_blocks=5).  The mint's background
-        // check (every 2 s) will see confirmations >= 5 and attempt to query the
-        // coinbase value via Bitcoin RPC.  We stop bitcoind before that can succeed.
+        // Generate 12 blocks (> coinbase_maturity_blocks=3), then stop bitcoind
+        // IMMEDIATELY without sleeping.  bitcoind's ~1 s graceful shutdown drains
+        // its ZMQ buffer, so ~4–12 ChainTipUpdates reach the mint during that
+        // window — well above the maturity threshold of 3.
+        //
+        // No sleep is intentional: any sleep risks aligning a maintenance fire with
+        // the window where confirmations >= 3 AND RPC is still alive.  The 30 s
+        // maintenance interval gives ~29 s of safety after the ~1.1 s stop.
 
-        info!("Phase 2: generating 6 blocks to reach coinbase maturity...");
-        if let Err(e) = env.generate_blocks(6).await {
+        info!("Phase 2: generating 12 blocks to exceed coinbase maturity...");
+        if let Err(e) = env.generate_blocks(12).await {
             env.stop().await.ok();
             return Err(e);
         }
 
-        info!("Stopping bitcoind to simulate RPC failure...");
+        info!("Stopping bitcoind immediately (no propagation delay) to simulate RPC failure...");
         if let Err(e) = env.stop_bitcoind().await {
             warn!("Failed to stop bitcoind: {}", e);
             env.stop().await.ok();
@@ -153,12 +163,12 @@ async fn test_keyset_stays_calculating_when_rpc_fails() -> anyhow::Result<()> {
             return Err(e);
         }
 
-        info!("Waiting for keyset {} to reach 'melting' (up to 60s)...", keyset.keyset_id);
+        info!("Waiting for keyset {} to reach 'melting' (up to 90s)...", keyset.keyset_id);
         match wait_for_keyset_id_state(
             &mint_url,
             &keyset.keyset_id,
             "melting",
-            Duration::from_secs(60),
+            Duration::from_secs(90),
         )
         .await
         {

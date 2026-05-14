@@ -634,6 +634,16 @@ impl KeysetLifecycleManager {
         let expired = self.check_expiry().await?;
         report.expired_keysets = expired.len();
 
+        // Re-check confirmations and orphan status using the latest stored chain tip.
+        // This ensures lifecycle transitions advance even when no new ChainTipUpdate
+        // has arrived (e.g., JDC-to-bitcoind IPC connection temporarily broken).
+        if let Some((height, _)) = self.latest_chain_tip().await {
+            self.check_for_orphans().await?;
+            if let Err(e) = self.check_confirmations(height).await {
+                warn!(error = %e, "Maintenance: check_confirmations failed");
+            }
+        }
+
         // Prune old chain tips (keep last 200 blocks)
         let pruned = self.store.prune_chain_tips(200).await?;
         report.pruned_chain_tips = pruned;
