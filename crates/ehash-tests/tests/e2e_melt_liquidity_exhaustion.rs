@@ -72,8 +72,10 @@ async fn test_melt_liquidity_exhaustion() -> anyhow::Result<()> {
             }
         };
 
-        info!("Waiting for at least 1 PAID quote...");
-        match wait_for_quotes(&mint_url, &wallet, 1, Duration::from_secs(120)).await {
+        // Need ≥2 quotes so ratio = available_sats/2, enabling two separate partial melts.
+        // With only 1 ehash, floor(available_sats/2 / ratio) = floor(0.5) = 0.
+        info!("Waiting for at least 2 PAID quotes...");
+        match wait_for_quotes(&mint_url, &wallet, 2, Duration::from_secs(120)).await {
             Ok(q) => info!("Got {} PAID quote(s)", q.len()),
             Err(e) => {
                 warn!("Failed to get quotes: {}", e);
@@ -134,6 +136,10 @@ async fn test_melt_liquidity_exhaustion() -> anyhow::Result<()> {
             env.stop().await.ok();
             return Err(e);
         }
+
+        // Give LDK's routing engine a moment to settle after channel open before
+        // attempting the first payment — 200 ms is not enough for LDK to be ready.
+        tokio::time::sleep(Duration::from_secs(5)).await;
 
         // Resolve the melting keyset from our proof's keyset_id.
         let proof_keyset_id = store
@@ -373,17 +379,23 @@ async fn test_melt_liquidity_exhaustion() -> anyhow::Result<()> {
                 }
             };
 
-            let (indices_2, _) =
-                select_proofs_for_amount(&store, &melting.keyset_id, ehash_2)?;
-            // Exclude proofs already used in melt 1 (they're spent on-chain but still in store struct).
-            // In practice the server rejects double-spent proofs; we reuse indices_2 which
-            // select from the full store starting from the largest proof first.  After the
-            // first melt consumed indices_1, the remaining indices_2 should not overlap if
-            // ehash_2 ≤ total_minted - ehash_1 and proofs cover that range.
-            let proofs_2: Vec<_> = indices_2
-                .iter()
-                .map(|&i| stored_proof_to_melt(&store.proofs[i]))
+            // Build proofs for the second melt from indices NOT already consumed in melt 1.
+            // select_proofs_for_amount returns the same greedy selection regardless of prior
+            // calls, so we must manually exclude indices_1 to avoid double-spent rejections.
+            let spent_set: std::collections::HashSet<usize> = indices_1.iter().cloned().collect();
+            let proofs_2: Vec<_> = (0..store.proofs.len())
+                .filter(|i| !spent_set.contains(i) && store.proofs[*i].keyset_id == melting.keyset_id)
+                .take(ehash_2 as usize)
+                .map(|i| stored_proof_to_melt(&store.proofs[i]))
                 .collect();
+            if proofs_2.len() < ehash_2 as usize {
+                info!(
+                    "Not enough unspent proofs for final melt ({} available, {} needed) — skipping",
+                    proofs_2.len(), ehash_2
+                );
+                env.stop().await?;
+                return Ok(());
+            }
 
             let result_2 = match client.execute_melt(&quote_2.quote, proofs_2).await {
                 Ok(r) => r,

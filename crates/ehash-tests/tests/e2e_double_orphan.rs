@@ -29,8 +29,8 @@ use tokio::time::sleep;
 use tokio::time::timeout;
 use tracing::{info, warn};
 
-/// Timeout — 3 block-finds with CPU PoW needs more headroom than the single-block tests.
-const TEST_TIMEOUT: Duration = Duration::from_secs(900);
+/// Timeout — 3 block-finds with CPU PoW; each block can take up to 300s on a loaded machine.
+const TEST_TIMEOUT: Duration = Duration::from_secs(1200);
 
 /// E2E test: two successive orphans are both bucketed into the third confirmed block.
 #[tokio::test]
@@ -133,22 +133,43 @@ async fn test_double_orphan_bucket_chaining() -> anyhow::Result<()> {
 
         // ── Phase 3: mine block B → keyset B enters Calculating ───────────────
         //
-        // The miner's channel vardiff is already adjusted from Phase 1.
-        // Kickstart after the orphan so the miner gets a fresh mining.notify.
+        // Kill and restart the miner so vardiff resets to baseline.  If we keep
+        // the same miner, a fast block A (e.g. 18s) ratchets the share difficulty
+        // up, making block B and C progressively harder (observed: B=187s, C>300s).
+        // A fresh miner starts the vardiff negotiation from scratch each time.
 
-        info!("Phase 3: generating kickstart block after orphan A...");
-        sleep(Duration::from_secs(2)).await;
+        info!("Phase 3: restarting miner fresh (reset vardiff) for block B...");
+        miner.kill().await.ok();
+        miner = match start_mujina_cpu(env.config(), &hpub, "double-orphan-worker-b").await {
+            Ok(m) => m,
+            Err(e) => {
+                env.stop().await.ok();
+                return Err(e);
+            }
+        };
+        // 5s lets the new miner auth with the translator before the first notify.
+        // A second kickstart 5s later guarantees the miner gets work even if the
+        // first notify raced ahead of the auth handshake.
+        sleep(Duration::from_secs(5)).await;
+        info!("Generating kickstart block 1 after orphan A...");
+        if let Err(e) = env.generate_blocks(1).await {
+            miner.kill().await.ok();
+            env.stop().await.ok();
+            return Err(e);
+        }
+        sleep(Duration::from_secs(5)).await;
+        info!("Generating kickstart block 2 after orphan A (backup notify)...");
         if let Err(e) = env.generate_blocks(1).await {
             miner.kill().await.ok();
             env.stop().await.ok();
             return Err(e);
         }
 
-        info!("Waiting for keyset B to reach 'calculating' (up to 120s)...");
+        info!("Waiting for keyset B to reach 'calculating' (up to 300s)...");
         let keyset_b = match wait_for_keyset_state(
             &mint_url,
             "calculating",
-            Duration::from_secs(120),
+            Duration::from_secs(300),
         )
         .await
         {
@@ -205,19 +226,35 @@ async fn test_double_orphan_bucket_chaining() -> anyhow::Result<()> {
 
         // ── Phase 5: mine block C → confirm → keyset C enters Melting ─────────
 
-        info!("Phase 5: generating kickstart block after orphan B...");
-        sleep(Duration::from_secs(2)).await;
+        info!("Phase 5: restarting miner fresh (reset vardiff) for block C...");
+        miner.kill().await.ok();
+        miner = match start_mujina_cpu(env.config(), &hpub, "double-orphan-worker-c").await {
+            Ok(m) => m,
+            Err(e) => {
+                env.stop().await.ok();
+                return Err(e);
+            }
+        };
+        sleep(Duration::from_secs(5)).await;
+        info!("Generating kickstart block 1 after orphan B...");
+        if let Err(e) = env.generate_blocks(1).await {
+            miner.kill().await.ok();
+            env.stop().await.ok();
+            return Err(e);
+        }
+        sleep(Duration::from_secs(5)).await;
+        info!("Generating kickstart block 2 after orphan B (backup notify)...");
         if let Err(e) = env.generate_blocks(1).await {
             miner.kill().await.ok();
             env.stop().await.ok();
             return Err(e);
         }
 
-        info!("Waiting for keyset C to reach 'calculating' (up to 120s)...");
+        info!("Waiting for keyset C to reach 'calculating' (up to 300s)...");
         let keyset_c = match wait_for_keyset_state(
             &mint_url,
             "calculating",
-            Duration::from_secs(120),
+            Duration::from_secs(300),
         )
         .await
         {
@@ -241,11 +278,19 @@ async fn test_double_orphan_bucket_chaining() -> anyhow::Result<()> {
 
         miner.kill().await.ok();
 
-        // Generate blocks for coinbase maturity (maturity=5, generate 10 for margin).
-        info!("Phase 5: generating 10 blocks for coinbase maturity...");
-        if let Err(e) = env.generate_blocks(10).await {
-            env.stop().await.ok();
-            return Err(e);
+        // Generate blocks for coinbase maturity (maturity=5, generate 7 for margin).
+        // Generate one block at a time with 1.2s gaps: the JDC's min_interval=1s throttles
+        // rapid batch generation, so batching 10 at once only yields ~3 chain tip updates.
+        // Spacing them out ensures each block triggers its own JDC → mint ChainTipUpdate.
+        info!("Phase 5: generating 7 maturity blocks (one per 1.2s)...");
+        for i in 0..7u32 {
+            if let Err(e) = env.generate_blocks(1).await {
+                env.stop().await.ok();
+                return Err(e);
+            }
+            if i < 6 {
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+            }
         }
 
         info!("Waiting for keyset C ({}) to reach 'melting'...", keyset_c.keyset_id);
