@@ -102,6 +102,7 @@ jds_port = {jds_port}
             )
         };
         let min_interval = if self.solo_mode { 1 } else { 5 };
+        let mode = if self.solo_mode { "SOLOMINING" } else { "FULLTEMPLATE" };
 
         // In solo mode, disable developer_mode so real PoW validation runs.
         // This is required for BlockFound to be detected: the CPU miner (mujina without
@@ -131,7 +132,7 @@ shares_per_minute = 6.0
 share_batch_size = 10
 
 # JDC mode
-mode = "FULLTEMPLATE"
+mode = "{mode}"
 
 # Coinbase signature
 jdc_signature = "ehash-dev"
@@ -160,6 +161,7 @@ min_interval = {min_interval}
             bitcoin_data_dir = self.bitcoin_data_dir.display(),
             upstreams_section = upstreams_section,
             min_interval = min_interval,
+            mode = mode,
             developer_mode = developer_mode,
             ehash_mint_section = ehash_mint_section,
         );

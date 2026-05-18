@@ -9,7 +9,6 @@ use crate::mint::amount::calculate_ehash_amount;
 use crate::mint::melt::EhashMeltPayment;
 use crate::sv2::listener::ShareReportData;
 
-use bitcoin::bip32::{ChildNumber, DerivationPath};
 use cdk::mint::{MintBuilder, MintMeltLimits, UnitConfig};
 use cdk::mint::Mint;
 use cdk::nuts::nut04::{MintMethodOptions, MintMethodSettings};
@@ -33,20 +32,6 @@ pub const EHASH_PAYMENT_METHOD: &str = "ehash";
 /// Using Custom unit since ehash is not a standard currency.
 pub fn ehash_unit() -> CurrencyUnit {
     CurrencyUnit::Custom("ehash".to_string())
-}
-
-/// Derivation index for ehash unit (used in BIP32 path).
-/// Using 100 to avoid collision with standard units (sat=0, msat=1, usd=2, eur=3, auth=4).
-const EHASH_DERIVATION_INDEX: u32 = 100;
-
-/// Create a custom derivation path for ehash unit.
-/// Path: m/0'/100'/0' (purpose/unit/index)
-fn ehash_derivation_path(index: u32) -> DerivationPath {
-    DerivationPath::from(vec![
-        ChildNumber::from_hardened_idx(0).expect("0 is valid"),
-        ChildNumber::from_hardened_idx(EHASH_DERIVATION_INDEX).expect("100 is valid"),
-        ChildNumber::from_hardened_idx(index).expect("index is valid"),
-    ])
 }
 
 /// Get current unix timestamp.
@@ -95,11 +80,11 @@ impl EhashCdkMint {
         let mut supported_units: HashMap<CurrencyUnit, (u64, Vec<u64>)> = HashMap::new();
         supported_units.insert(unit.clone(), (0, denominations)); // No fees
 
-        // Custom derivation path for ehash (since CurrencyUnit::Custom doesn't have a derivation_index)
-        let mut custom_paths: HashMap<CurrencyUnit, DerivationPath> = HashMap::new();
-        custom_paths.insert(unit.clone(), ehash_derivation_path(0));
-
         // Create the signatory manually with ehash support
+        // No custom derivation paths: CDK's standard derivation_path_from_unit uses the path_index
+        // to vary the BIP32 path per rotation, producing distinct keyset IDs on each block found.
+        let custom_paths = HashMap::<CurrencyUnit, bitcoin::bip32::DerivationPath>::new();
+
         let signatory = DbSignatory::new(db.clone(), &seed, supported_units, custom_paths.clone())
             .await
             .map_err(|e| Error::Database(format!("Failed to create signatory: {}", e)))?;

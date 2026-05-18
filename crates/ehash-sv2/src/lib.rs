@@ -44,6 +44,8 @@
 
 // Re-export binary_sv2 at crate root so derive macros can find it
 pub use binary_sv2;
+// Re-export parsers_sv2 so downstream users can get the correct IsSv2Message version
+pub use parsers_sv2;
 
 pub mod messages;
 pub mod parser;

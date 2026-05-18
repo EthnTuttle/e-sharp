@@ -378,7 +378,7 @@ impl MintPayment for EhashMeltPayment {
                 let bolt11_options = cdk_common::payment::Bolt11OutgoingPaymentOptions {
                     bolt11,
                     melt_options: None, // Use invoice amount
-                    max_fee_amount: Some(Amount::new(sat_amount / 100, ehash_unit())), // 1% max fee
+                    max_fee_amount: Some(Amount::new(sat_amount / 100, CurrencyUnit::Sat)), // 1% max fee
                     timeout_secs: Some(60), // 60 second timeout for LN payment
                 };
 
