@@ -120,6 +120,7 @@ Mines shares, mints tokens, then pays the BOLT12 offer to enter melting state �
 | Multi-miner quote isolation | `e2e_multi_miner` |
 | Cashu token → sat redemption (melt) | `e2e_melt_flow` |
 | Melting window expiry (tokens forfeited) | `e2e_keyset_expiry` |
+| Solo mining block found → keyset melting (coinbase) | `e2e_solo_mining` |
 
 ---
 
@@ -129,7 +130,6 @@ Tracked as issues on the repo. Click the issue link for full description and con
 
 | Area | File | Complexity | Issue |
 |------|------|-----------|-------|
-| Solo Mining E2E | `e2e_solo_mining.rs` | Tier 2 | [3ceb2ec](https://gitworkshop.dev/nevent1qqsre6ewekaxmmm5lxc6hkmydj2ype3eaqxsa8e2692wftgz40gjg4qpz3mhxue69uhhyetvv9ujumn8d96zuer9wclrnulp) |
 | Pool → Solo Fallback | `e2e_pool_solo_fallback.rs` | Tier 2 | [1020e2e](https://gitworkshop.dev/nevent1qqspqg8zuaxu2hp8r2fdh5c67swx72cvg0htalrf30slqzd3v5m7ragpz3mhxue69uhhyetvv9ujumn8d96zuer9wcrhwek2) |
 | Orphan / Reorg Detection | `e2e_orphan_detection.rs` | Tier 3 | [694d4d6](https://gitworkshop.dev/nevent1qqsxjn2ddd6t3dhg0yrdsd0nzzy6t2hkxquqewg6nywndd55jwv5aegpz3mhxue69uhhyetvv9ujumn8d96zuer9wchct9wf) |
 | Duplicate Share Rejection | — | Tier 3 | [a72e73d](https://gitworkshop.dev/nevent1qqs2wtnn6977vxyktlkc7ay0k6msntqtajjup9qhlfqrd7u8zwdr0xspz3mhxue69uhhyetvv9ujumn8d96zuer9wctmggq4) |

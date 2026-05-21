@@ -17,6 +17,7 @@ pub struct TranslatorService {
     config: TranslatorConfig,
     data_dir: PathBuf,
     upstream_port: u16,
+    solo_mode: bool,
 }
 
 impl TranslatorService {
@@ -26,10 +27,25 @@ impl TranslatorService {
             config,
             data_dir,
             upstream_port,
+            solo_mode: false,
         }
     }
 
+    /// Configure for solo mining: lowers initial share difficulty to CPU-miner levels.
+    pub fn with_solo_mode(mut self) -> Self {
+        self.solo_mode = true;
+        self
+    }
+
     async fn write_translator_config(&self) -> anyhow::Result<PathBuf> {
+        // In solo mode, lower the nominal hashrate so the JDC sets a CPU-appropriate
+        // initial share difficulty (~10 MH/s yields ~5s per share at 20 MH/s actual).
+        let min_hashrate = if self.solo_mode {
+            "10_000_000.0"
+        } else {
+            "1_000_000_000.0"
+        };
+
         // Note: In the new user_identity-based approach, each miner's username
         // (containing hpub) flows through as user_identity. aggregate_channels=false
         // ensures each miner gets their own upstream channel.
@@ -61,7 +77,7 @@ required_extensions = []
 
 # Difficulty settings
 [downstream_difficulty_config]
-min_individual_miner_hashrate = 1_000_000_000.0
+min_individual_miner_hashrate = {min_hashrate}
 shares_per_minute = 60.0
 enable_vardiff = false
 job_keepalive_interval_secs = 60
@@ -95,6 +111,7 @@ impl Service for TranslatorService {
     async fn start(&self, manager: &mut ProcessManager) -> anyhow::Result<()> {
         let bin = find_binary("ehash-translator", &self.config.bin);
         let config_path = self.write_translator_config().await?;
+
         let config_path_str = config_path.to_string_lossy().to_string();
 
         let env = &[("RUST_LOG", "debug,h2=warn,hyper=warn,tower=warn")];

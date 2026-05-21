@@ -86,10 +86,10 @@ async fn test_solo_mining_block_found_to_melting() -> anyhow::Result<()> {
             return Err(e);
         }
 
-        // vardiff starts hard (tuned for 1 GH/s nominal, but mujina is ~20 MH/s).
-        // After 2 vardiff cycles (~120s), target drops to ≈2^30 → ~50s expected at 20 MH/s.
-        // Allow 300s so vardiff has time to adjust difficulty low enough for the CPU miner.
-        info!("Waiting for at least 1 PAID quote (up to 300s to allow vardiff adjustment)...");
+        // The translator is configured with min_individual_miner_hashrate=10 MH/s in solo
+        // mode, so the JDC sets an initial share difficulty matching ~5s per share at 20 MH/s.
+        // At regtest difficulty=1 every share meeting the JDC target is also a valid block.
+        info!("Waiting for at least 1 PAID quote (up to 300s)...");
         let quotes =
             match wait_for_quotes(&mint_url, &wallet, 1, Duration::from_secs(300)).await {
                 Ok(q) => q,

@@ -175,11 +175,14 @@ impl DevEnvironment {
         // 8. Start JDC and translator first (so mining can begin)
         self.start_service(&jdc).await?;
 
-        let translator = TranslatorService::new(
+        let mut translator = TranslatorService::new(
             self.config.translator.clone(),
             self.config.data_dir.clone(),
             self.config.jdc.port, // Connect translator to JDC
         );
+        if self.config.solo_mode {
+            translator = translator.with_solo_mode();
+        }
         self.start_service(&translator).await?;
 
         // Note: mujina is started separately via mprocs for interactive control
