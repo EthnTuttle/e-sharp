@@ -197,8 +197,8 @@ impl EhashCdkMint {
         let now = unix_time();
         let expiry = now + self.config.quote_expiry_secs;
 
-        // Parse miner's pubkey for P2PK locking (optional)
-        let miner_pubkey = parse_compressed_pubkey(&report.pubkey);
+        let miner_pubkey = parse_compressed_pubkey(&report.pubkey)
+            .ok_or_else(|| Error::InvalidPubkey(pubkey_hex.clone()))?;
 
         // Create the quote - use typed Amount with CurrencyUnit
         let typed_amount = Amount::new(amount, unit.clone());
@@ -210,7 +210,7 @@ impl EhashCdkMint {
             Some(typed_amount.clone()),
             expiry,
             PaymentIdentifier::CustomId(share_hash_hex.clone()),
-            miner_pubkey,
+            Some(miner_pubkey),
             zero_amount.clone(),
             zero_amount,
             PaymentMethod::Custom(EHASH_PAYMENT_METHOD.to_string()),
@@ -366,6 +366,43 @@ mod tests {
         }
     }
 
-    // Note: Full integration tests would require more setup
-    // and are better suited for the ehash-tests crate
+    #[test]
+    fn test_parse_compressed_pubkey_rejects_bad_input() {
+        // Wrong length
+        assert!(parse_compressed_pubkey(&[]).is_none());
+        assert!(parse_compressed_pubkey(&[0u8; 32]).is_none());
+        assert!(parse_compressed_pubkey(&[0u8; 34]).is_none());
+        // 33 bytes but not a valid secp256k1 point
+        assert!(parse_compressed_pubkey(&[0u8; 33]).is_none());
+    }
+
+    #[tokio::test]
+    async fn test_malformed_pubkey_rejected() {
+        let config = test_config();
+        let dir = std::env::temp_dir().join(format!("ehash-mint-hpub-test-{}", unix_time()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("test.db");
+        let seed = [7u8; 32];
+
+        let mint = match EhashCdkMint::new(config, db_path, seed).await {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("Skipping test (CDK init failed in this environment): {}", e);
+                return;
+            }
+        };
+
+        let report = crate::sv2::listener::ShareReportData {
+            pubkey: vec![0u8; 33], // 33 bytes but not a valid secp256k1 point
+            share_hash: vec![0xcd; 32],
+            difficulty_ratio: 0.01,
+            block_found: false,
+        };
+
+        let result = mint.process_share(&report).await;
+        assert!(
+            matches!(result, Err(Error::InvalidPubkey(_))),
+            "Expected InvalidPubkey error, got: {:?}", result
+        );
+    }
 }

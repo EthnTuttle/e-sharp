@@ -157,4 +157,38 @@ mod tests {
         assert_eq!(available, 980_000);
         assert!((ratio - 0.0).abs() < f64::EPSILON);
     }
+
+    #[test]
+    fn test_fee_truncation_small_amounts() {
+        let config = KeysetLifecycleConfig::default(); // 2% fee
+        // 1 sat: 2% = 0.02, truncated to 0 fee — miner gets full sat
+        assert_eq!(config.calculate_fee_sats(1), 0);
+        assert_eq!(config.calculate_available_sats(1), 1);
+        // 49 sats: 2% = 0.98, truncated to 0 fee
+        assert_eq!(config.calculate_fee_sats(49), 0);
+        assert_eq!(config.calculate_available_sats(49), 49);
+        // 50 sats: 2% = 1.0, fee = 1
+        assert_eq!(config.calculate_fee_sats(50), 1);
+        assert_eq!(config.calculate_available_sats(50), 49);
+    }
+
+    #[test]
+    fn test_zero_fee_percent() {
+        let config = KeysetLifecycleConfig { mint_fee_percent: 0.0, ..Default::default() };
+        assert_eq!(config.calculate_fee_sats(1_000_000), 0);
+        assert_eq!(config.calculate_available_sats(1_000_000), 1_000_000);
+        assert_eq!(config.calculate_fee_sats(1), 0);
+        assert_eq!(config.calculate_available_sats(1), 1);
+    }
+
+    #[test]
+    fn test_fee_large_amounts_no_overflow() {
+        let config = KeysetLifecycleConfig::default(); // 2% fee
+        // Use u64::MAX / 100 to stay within safe f64 range
+        let large = u64::MAX / 100;
+        let fee = config.calculate_fee_sats(large);
+        let available = config.calculate_available_sats(large);
+        assert!(available <= large, "available should not exceed input");
+        assert_eq!(available, large.saturating_sub(fee));
+    }
 }

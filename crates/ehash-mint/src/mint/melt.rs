@@ -523,6 +523,9 @@ impl MintPayment for EhashMeltPayment {
 mod tests {
     use super::*;
     use crate::keyset::{KeysetLifecycleConfig, KeysetStore};
+    use crate::keyset::state::KeysetLifecycle;
+    use crate::mint::cdk_mint::EHASH_PAYMENT_METHOD;
+    use cdk_common::payment::{CustomOutgoingPaymentOptions, OutgoingPaymentOptions};
 
     fn test_config() -> KeysetLifecycleConfig {
         KeysetLifecycleConfig {
@@ -558,5 +561,76 @@ mod tests {
         let settings = payment.get_settings().await.unwrap();
         assert_eq!(settings.unit, "ehash");
         assert!(settings.custom.contains_key("ehash"));
+    }
+
+    fn melt_opts(keyset_id: &str, ehash_amount: u64) -> OutgoingPaymentOptions {
+        OutgoingPaymentOptions::Custom(Box::new(CustomOutgoingPaymentOptions {
+            method: EHASH_PAYMENT_METHOD.to_string(),
+            request: serde_json::json!({"keyset_id": keyset_id, "ehash_amount": ehash_amount})
+                .to_string(),
+            max_fee_amount: None,
+            timeout_secs: None,
+            melt_options: None,
+            extra_json: None,
+        }))
+    }
+
+    async fn melting_store(
+        keyset_id: &str,
+        ratio: f64,
+        available_sats: u64,
+        total_ehash: u64,
+        min_melt_sats: u64,
+    ) -> Arc<KeysetStore> {
+        let store = Arc::new(KeysetStore::new_in_memory());
+        let mut lc = KeysetLifecycle::new_active(keyset_id.to_string());
+        lc.transition_to_calculating_ln([1u8; 32], available_sats).unwrap();
+        lc.transition_to_melting(ratio, available_sats, total_ehash, min_melt_sats, vec![])
+            .unwrap();
+        store.upsert(lc).await.unwrap();
+        store
+    }
+
+    #[tokio::test]
+    async fn test_min_melt_sats_enforcement() {
+        let keyset_id = "ks_min_melt";
+        // ratio=0.001, min=1000: need 1_000_000 ehash for exactly 1000 sats
+        let store = melting_store(keyset_id, 0.001, 2_000_000, 1_000_000_000, 1000).await;
+        let manager = Arc::new(KeysetLifecycleManager::new(test_config(), store));
+        let payment = EhashMeltPayment::new(manager);
+        let unit = ehash_unit();
+
+        // 500 ehash × 0.001 = 0.5 → 0 sats, below 1000 minimum
+        let result = payment.get_payment_quote(&unit, melt_opts(keyset_id, 500)).await;
+        assert!(
+            matches!(&result, Err(PaymentError::Custom(msg)) if msg.contains("below minimum")),
+            "Expected 'below minimum' error, got: {:?}", result
+        );
+
+        // 1_000_000 ehash × 0.001 = 1000 sats, exactly at minimum — passes this check
+        let result_at_min = payment.get_payment_quote(&unit, melt_opts(keyset_id, 1_000_000)).await;
+        if let Err(PaymentError::Custom(msg)) = &result_at_min {
+            assert!(
+                !msg.contains("below minimum"),
+                "At-minimum amount should not fail min check, got: {}", msg
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_zero_ehash_ratio_melt_fails() {
+        let keyset_id = "ks_zero_ratio";
+        // ratio=0.0 because no shares were mined before the block was found
+        let store = melting_store(keyset_id, 0.0, 100_000, 0, 1000).await;
+        let manager = Arc::new(KeysetLifecycleManager::new(test_config(), store));
+        let payment = EhashMeltPayment::new(manager);
+        let unit = ehash_unit();
+
+        // Any amount × 0.0 = 0 sats → below min_melt_sats=1000
+        let result = payment.get_payment_quote(&unit, melt_opts(keyset_id, 1_000_000)).await;
+        assert!(
+            matches!(&result, Err(PaymentError::Custom(msg)) if msg.contains("below minimum")),
+            "Expected 'below minimum' for zero-ratio keyset, got: {:?}", result
+        );
     }
 }
