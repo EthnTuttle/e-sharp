@@ -1547,6 +1547,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ehash-spec"
+version = "0.1.0"
+dependencies = [
+ "ehash-core",
+ "ehash-mint",
+ "ehash-sv2",
+]
+
+[[package]]
 name = "ehash-sv2"
 version = "0.1.0"
 dependencies = [

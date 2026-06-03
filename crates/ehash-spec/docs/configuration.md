@@ -1,0 +1,213 @@
+# Configuration
+
+ehash-mint is configured via a TOML file. All fields support environment variable
+overrides using the prefix `EHASH_MINT` with double-underscore separators:
+
+```
+EHASH_MINT__<SECTION>__<FIELD>=value
+```
+
+For example, `EHASH_MINT__SV2__LISTEN_PORT=34267` overrides `\[sv2\] listen_port`.
+
+The daemon loads configuration using `Settings::from_file(path)`, which reads the
+TOML file first then applies any matching environment variables on top.
+
+## \[sv2\] Section
+
+Sv2 Noise protocol listener for receiving share reports from JDC.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `listen_host` | String | `"0.0.0.0"` | Sv2 Noise listener bind address |
+| `listen_port` | u16 | `34266` | Sv2 Noise listener port |
+| `authority_public_key` | String | *required* | Noise protocol authority public key (hex-encoded, 32 bytes) |
+| `authority_secret_key` | String | *required* | Noise protocol authority secret key (hex-encoded, 32 bytes) |
+
+The authority keypair authenticates the Sv2 Noise channel between JDC and the mint.
+Both keys must be exactly 32 bytes when decoded from hex (64 hex characters).
+
+## \[mint\] Section
+
+HTTP API server and token issuance parameters.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `listen_host` | String | `"127.0.0.1"` | HTTP API bind address |
+| `listen_port` | u16 | `8092` | HTTP API port |
+| `name` | String | `"Ehash Mint"` | Mint display name (NUT-06 info) |
+| `description` | String | `"Mining share ecash - proof of work, proof of payment"` | Mint description |
+| `base_reward` | u64 | `1000000` | Ehash tokens issued per share at network difficulty |
+| `block_bonus_multiplier` | u64 | `100` | Multiplier applied when a share finds a block |
+| `quote_expiry_secs` | u64 | `86400` | Quote validity duration in seconds (24 hours) |
+| `mint_seed` | Option\<String\> | `None` | Explicit CDK mint seed (hex-encoded, 32 bytes) |
+
+### Token Economics
+
+Each valid share reported by JDC earns `base_reward` ehash tokens, scaled by the
+ratio of share difficulty to network difficulty. When a share also finds a block,
+the reward is multiplied by `block_bonus_multiplier`.
+
+### Seed Derivation
+
+If `mint_seed` is not set, the CDK mint seed is derived automatically:
+
+```
+seed = SHA-256("ehash-mint-cdk-seed" || authority_secret_key_bytes)
+```
+
+This ensures cryptographic separation between the Sv2 Noise transport key and the
+CDK mint signing key, even though they share the same source material. Setting
+`mint_seed` explicitly allows independent key rotation.
+
+## \[database\] Section
+
+Persistent storage backend for quotes, keysets, and token state.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `type` | String | `"sqlite"` | Database backend: `"sqlite"` or `"postgres"` |
+| `path` | PathBuf | `"./ehash-mint.db"` | SQLite file path (used when type is sqlite) |
+| `connection_string` | Option\<String\> | `None` | PostgreSQL connection string (used when type is postgres) |
+
+When `type = "postgres"`, the `connection_string` field is required.
+
+## \[bitcoin_rpc\] Section
+
+Optional. Enables orphan detection by connecting to Bitcoin Core RPC.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `host` | String | `"127.0.0.1"` | Bitcoin Core RPC host |
+| `port` | u16 | `18443` | Bitcoin Core RPC port |
+| `user` | String | `"bitcoin"` | RPC authentication username |
+| `password` | String | `"bitcoin"` | RPC authentication password |
+
+When this section is present, the mint monitors block confirmations and detects
+chain reorganizations that orphan previously-found blocks. Orphaned keysets are
+transitioned to `ORPHANED` state, preventing further minting or melting.
+
+## \[ldk\] Section
+
+Optional. Enables Lightning Network melt payouts via an embedded LDK node.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enabled` | bool | `false` | Enable LDK node for Lightning payments |
+| `storage_dir` | PathBuf | `"./ldk-data"` | Storage directory for LDK node data |
+| `listen_host` | String | `"0.0.0.0"` | Host for Lightning peer connections |
+| `listen_port` | u16 | `9735` | Port for Lightning peer connections |
+| `web_port` | Option\<u16\> | `None` | Management UI port (disabled if None) |
+| `network` | String | `"regtest"` | Bitcoin network: `"bitcoin"`, `"testnet"`, `"signet"`, `"regtest"` |
+| `fee_percent` | f32 | `0.01` | Fee reserve percentage (0.01 = 1%) |
+| `min_fee` | u64 | `10` | Minimum fee reserve in sats |
+
+When `enabled = true`, miners can melt their ehash tokens by paying Lightning
+invoices. The fee reserve ensures routing fees are covered.
+
+## \[keyset\] Section
+
+Keyset lifecycle state machine parameters.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `coinbase_maturity_blocks` | u64 | `100` | Blocks before coinbase is spendable (Bitcoin consensus rule) |
+| `melting_duration_secs` | u64 | `1209600` | Duration of MELTING state in seconds (2 weeks) |
+| `ln_liquidity_threshold_sats` | u64 | `1000000` | LN payment threshold to trigger keyset rotation (1M sats) |
+| `mint_fee_percent` | f64 | `2.0` | Fee percentage deducted from payout before ratio calculation |
+| `default_min_melt_sats` | u64 | `1000` | Minimum melt amount in sats per keyset |
+| `state_check_interval_secs` | u64 | `60` | Background check interval for state transitions (seconds) |
+| `mock_coinbase_sats` | Option\<u64\> | `None` | Mock coinbase value for dev/testing (production: None) |
+
+### Lifecycle Overview
+
+1. Keyset enters `ACTIVE` state; miners earn ehash tokens.
+2. When a block is found (solo) or LN payment exceeds threshold (pool), keyset
+   rotates to `MATURING` and a new keyset becomes active.
+3. After `coinbase_maturity_blocks` confirmations, keyset transitions to `MELTING`.
+4. Miners have `melting_duration_secs` to redeem tokens at the calculated ratio.
+5. After the melting window expires, keyset is `EXPIRED`.
+
+The payout ratio is: `(total_sats - fee) / total_ehash_issued`.
+
+## \[logging\] Section
+
+Structured logging configuration.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `level` | String | `"info"` | Log level: `"trace"`, `"debug"`, `"info"`, `"warn"`, `"error"` |
+| `format` | String | `"text"` | Output format: `"text"` or `"json"` |
+
+## Example Configuration
+
+A complete configuration file with all sections:
+
+```toml
+[sv2]
+listen_host = "0.0.0.0"
+listen_port = 34266
+authority_public_key = "3a1e7d3e3b0f4c5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a"
+authority_secret_key = "deadbeefcafebabe0123456789abcdef0123456789abcdef0123456789abcdef"
+
+[mint]
+listen_host = "127.0.0.1"
+listen_port = 8092
+name = "Ehash Mint"
+description = "Mining share ecash - proof of work, proof of payment"
+base_reward = 1000000
+block_bonus_multiplier = 100
+quote_expiry_secs = 86400
+# mint_seed = "a1b2c3..."  # Optional: explicit 32-byte hex seed
+
+[database]
+type = "sqlite"
+path = "./ehash-mint.db"
+# connection_string = "postgres://user:pass@localhost/ehash"
+
+[bitcoin_rpc]
+host = "127.0.0.1"
+port = 18443
+user = "bitcoin"
+password = "bitcoin"
+
+[ldk]
+enabled = true
+storage_dir = "./ldk-data"
+listen_host = "0.0.0.0"
+listen_port = 9735
+# web_port = 3001
+network = "regtest"
+fee_percent = 0.01
+min_fee = 10
+
+[keyset]
+coinbase_maturity_blocks = 100
+melting_duration_secs = 1209600
+ln_liquidity_threshold_sats = 1000000
+mint_fee_percent = 2.0
+default_min_melt_sats = 1000
+state_check_interval_secs = 60
+
+[logging]
+level = "info"
+format = "text"
+```
+
+## Environment Variable Override Examples
+
+```bash
+# Override mint port
+export EHASH_MINT__MINT__LISTEN_PORT=9000
+
+# Override database path
+export EHASH_MINT__DATABASE__PATH=/var/lib/ehash/mint.db
+
+# Override log level
+export EHASH_MINT__LOGGING__LEVEL=debug
+
+# Override keyset fee
+export EHASH_MINT__KEYSET__MINT_FEE_PERCENT=1.5
+```
+
+Environment variables take precedence over file values, enabling
+deployment-specific overrides without modifying the configuration file.

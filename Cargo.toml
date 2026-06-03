@@ -6,6 +6,7 @@ members = [
     "crates/ehash-dev",
     "crates/ehash-mint",
     "crates/ehash-sv2",
+    "crates/ehash-spec",
     "crates/ehash-tests",
     "crates/portalloc",
 ]

@@ -1,0 +1,16 @@
+[package]
+name = "ehash-spec"
+version.workspace = true
+edition = "2021"
+rust-version = "1.85.0"
+description = "ehash protocol specification — hostable via cargo doc"
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ehash-core = { path = "../ehash-core" }
+ehash-sv2 = { path = "../ehash-sv2" }
+ehash-mint = { path = "../ehash-mint" }
+
+[package.metadata.docs.rs]
+all-features = true

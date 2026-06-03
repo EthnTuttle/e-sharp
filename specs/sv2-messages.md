@@ -1,5 +1,7 @@
 # ehash Sv2 Message Protocol
 
+> **Note**: The authoritative version of this specification is now maintained in the [ehash-spec](../crates/ehash-spec/) crate and rendered as rustdoc. This file is kept for reference but may be outdated.
+
 ## Overview
 
 ehash defines a set of Sv2 extension messages for communication between JDC (Job Declarator Client) and the ehash-mint daemon. These messages enable share reporting and chain tip tracking over an encrypted Noise channel.

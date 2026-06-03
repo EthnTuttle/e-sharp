@@ -1,5 +1,7 @@
 # Keyset Lifecycle Specification
 
+> **Note**: The authoritative version of this specification is now maintained in the [ehash-spec](../crates/ehash-spec/) crate and rendered as rustdoc. This file is kept for reference but may be outdated.
+
 ## Overview
 
 This document specifies the keyset lifecycle system for ehash, enabling miners to redeem ehash tokens for sats through two payout mechanisms:

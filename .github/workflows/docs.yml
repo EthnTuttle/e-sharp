@@ -1,13 +1,10 @@
-name: Deploy docs
+name: Deploy ehash-spec rustdoc
 
 on:
   push:
     branches: [master]
     paths:
-      - "docs/**"
-      - "specs/**"
-      - "mkdocs.yml"
-      - ".github/workflows/docs.yml"
+      - "crates/ehash-spec/**"
   workflow_dispatch:
 
 permissions:
@@ -24,15 +21,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build rustdoc
+        run: cargo doc --no-deps -p ehash-spec
+
+      - name: Add redirect index.html
+        run: |
+          echo '<html><head><meta http-equiv="refresh" content="0;url=ehash_spec/index.html"></head><body><a href="ehash_spec/index.html">Redirect</a></body></html>' > target/doc/index.html
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
         with:
-          python-version: "3.12"
-          cache: pip
-      - run: pip install mkdocs-material
-      - run: mkdocs build --strict --site-dir _site
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: _site
+          path: target/doc
 
   deploy:
     needs: build
@@ -41,5 +44,6 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - id: deployment
+      - name: Deploy to GitHub Pages
+        id: deployment
         uses: actions/deploy-pages@v4
