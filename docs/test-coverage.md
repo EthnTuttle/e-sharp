@@ -108,6 +108,24 @@ Mines shares, mints tokens, then pays the BOLT12 offer to enter melting state �
 
 ---
 
+### `e2e_pool_solo_fallback.rs`
+
+| | |
+|---|---|
+| **Test** | `test_pool_solo_fallback` |
+| **Type** | E2E |
+| **Timeout** | 240 s |
+| **Stack** | Full pool mode (bitcoind, pool, JDS, JDC, translator, ehash-mint, mujina) |
+
+Starts in pool mode with a forced-rate miner and confirms share reports are flowing to the mint. Kills the pool process mid-test, then asserts that:
+
+1. The JDC retries the upstream 3× and logs `"Fallback to solo mining mode"`.
+2. A restarted translator can reopen an extended mining channel against the JDC's solo downstream server post-fallback (verified via `"Received: OpenExtendedMiningChannel ... downstream_id="` after the fallback marker).
+3. Shares are queued to the mint channel post-fallback (`"ehash mint: share queued"`).
+4. The mint task's receiver dequeues the share (`"ehash.report.queued"` after the fallback marker) — proves end-to-end delivery through the mpsc channel.
+
+---
+
 ## Coverage Summary
 
 | Area | Covered by |
@@ -121,6 +139,7 @@ Mines shares, mints tokens, then pays the BOLT12 offer to enter melting state �
 | Cashu token → sat redemption (melt) | `e2e_melt_flow` |
 | Melting window expiry (tokens forfeited) | `e2e_keyset_expiry` |
 | Solo mining block found → keyset melting (coinbase) | `e2e_solo_mining` |
+| Pool → Solo Fallback | `e2e_pool_solo_fallback` |
 
 ---
 
@@ -130,7 +149,6 @@ Tracked as issues on the repo. Click the issue link for full description and con
 
 | Area | File | Complexity | Issue |
 |------|------|-----------|-------|
-| Pool → Solo Fallback | `e2e_pool_solo_fallback.rs` | Tier 2 | [1020e2e](https://gitworkshop.dev/nevent1qqspqg8zuaxu2hp8r2fdh5c67swx72cvg0htalrf30slqzd3v5m7ragpz3mhxue69uhhyetvv9ujumn8d96zuer9wcrhwek2) |
 | Orphan / Reorg Detection | `e2e_orphan_detection.rs` | Tier 3 | [694d4d6](https://gitworkshop.dev/nevent1qqsxjn2ddd6t3dhg0yrdsd0nzzy6t2hkxquqewg6nywndd55jwv5aegpz3mhxue69uhhyetvv9ujumn8d96zuer9wchct9wf) |
 | Duplicate Share Rejection | — | Tier 3 | [a72e73d](https://gitworkshop.dev/nevent1qqs2wtnn6977vxyktlkc7ay0k6msntqtajjup9qhlfqrd7u8zwdr0xspz3mhxue69uhhyetvv9ujumn8d96zuer9wctmggq4) |
 | Malformed hpub Rejection | — | Tier 3 | [a293dea](https://gitworkshop.dev/nevent1qqs29y774u0af9gv5rteh0zlvnha8vdudenrmyl30kjkj2j44e06f4gpz3mhxue69uhhyetvv9ujumn8d96zuer9wc22hcaj) |
