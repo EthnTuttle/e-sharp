@@ -1,4 +1,12 @@
-//! Keyset lifecycle state definitions and transitions.
+//! Keyset lifecycle state machine.
+//!
+//! Each keyset progresses through: Active → Calculating → Melting → Expired,
+//! with an Orphaned branch for reorged blocks. With difficulty tranches, N
+//! keysets (one per tranche) are active simultaneously and rotate together.
+//!
+//! Payout triggers (block found, LN payment, or difficulty retarget) cause
+//! rotation. The retarget trigger carries no sats — it exists solely to
+//! prevent commingling shares from different network difficulty epochs.
 
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -134,8 +142,12 @@ pub enum PayoutTrigger {
         amount_sats: u64,
     },
 
-    /// Network difficulty retarget detected.
-    /// No new money — issued ehash buckets forward into the next confirmed payout.
+    /// Network difficulty retarget — epoch boundary, no new sats.
+    ///
+    /// When Bitcoin's difficulty adjusts (every 2016 blocks), the economic meaning
+    /// of a given `difficulty_ratio` changes. Shares issued under different epochs
+    /// must not share a keyset, so we rotate and bucket forward: the issued ehash
+    /// combines with the next confirmed payout round's pool.
     DifficultyRetarget {
         /// Block height at which the retarget was detected
         retarget_height: u64,

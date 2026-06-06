@@ -309,11 +309,40 @@ fn default_log_format() -> String {
     "text".to_string()
 }
 
-/// Configuration for a single difficulty tranche.
+/// A difficulty tranche — one band in the tiered hashrate accounting system.
 ///
-/// Shares are bucketed into tranches by their difficulty ratio. Each tranche
-/// has its own base reward (controlling token supply density) and a redemption
-/// weight (controlling the share of the payout pool at melt time).
+/// The mint operator configures an ordered array of tranches that partition the
+/// `[0.0, 1.0]` difficulty ratio space. When a share arrives, its
+/// `difficulty_ratio` (share_diff / network_diff) determines which tranche it
+/// falls into, and thus which active keyset receives the issued tokens.
+///
+/// # Economic model
+///
+/// Each tranche has two key parameters that shape the economics:
+///
+/// - **`base_reward`**: Controls *supply density*. Lower values at higher tiers
+///   mean fewer tokens are minted per unit of work — each token is "heavier."
+///   This is supply compression: top-tier ehash is scarce.
+///
+/// - **`weight`**: Controls *redemption power*. At payout time, all tranches
+///   draw from a single sat pool, but the pool is divided by weighted claims.
+///   Higher weights give better per-ehash exchange rates.
+///
+/// # Example
+///
+/// ```toml
+/// [[tranches]]
+/// floor = 0.0001
+/// ceiling = 0.001
+/// base_reward = 1_000_000   # many tokens, low individual value
+/// weight = 1
+///
+/// [[tranches]]
+/// floor = 0.1
+/// ceiling = 1.0
+/// base_reward = 10_000      # few tokens, high individual value
+/// weight = 1000
+/// ```
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TrancheConfig {
     /// Minimum difficulty ratio (inclusive) for this band.
@@ -324,10 +353,12 @@ pub struct TrancheConfig {
     pub ceiling: f64,
 
     /// Ehash minted per unit of delta above the floor.
-    /// Lower values at higher tiers compress token supply.
+    /// Lower values at higher tiers compress token supply — each token
+    /// represents more proof-of-work.
     pub base_reward: u64,
 
-    /// Redemption weight. Higher weight = larger share of the payout pool per ehash.
+    /// Redemption weight for weighted pool allocation at melt time.
+    /// Higher weight = larger share of the sat pool per ehash token.
     pub weight: u64,
 }
 

@@ -278,10 +278,17 @@ impl KeysetLifecycleManager {
         Ok(Some(new_keyset_id))
     }
 
-    /// Handle a network difficulty retarget — rotate all active keysets and bucket forward.
+    /// Handle a network difficulty retarget — rotate and bucket forward.
     ///
-    /// No new sats enter the system. The rotated keysets are added to the orphan bucket
-    /// so their issued ehash combines with the next confirmed payout round.
+    /// Bitcoin retargets every 2016 blocks. When detected, all N active tranche
+    /// keysets rotate to Calculating and immediately bucket forward (per-tranche
+    /// orphan bucket). No sats enter the system — the issued ehash from the old
+    /// epoch combines with the next confirmed payout round.
+    ///
+    /// This prevents economic distortion: a `difficulty_ratio` of 0.01 under
+    /// difficulty 50T represents different absolute work than 0.01 under 80T.
+    /// Epoch separation ensures the weighted ratio at redemption reflects the
+    /// correct economic reality for all shares in the pool.
     pub async fn handle_difficulty_retarget(
         &self,
         retarget_height: u64,

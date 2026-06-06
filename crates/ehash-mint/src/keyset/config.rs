@@ -87,13 +87,32 @@ impl KeysetLifecycleConfig {
         (ratio, available_sats)
     }
 
-    /// Calculate weighted ratios across multiple difficulty tranches.
+    /// Calculate weighted redemption ratios across difficulty tranches.
     ///
-    /// Each tranche keyset receives a share of the available sats proportional to
-    /// its (weight * issued_ehash) relative to the weighted total across all tranches.
+    /// This implements the "single pool, tiered claims" model: one sat pool is
+    /// divided across N tranches by their weighted contribution. Higher-weight
+    /// tranches receive a larger share of the pool per ehash, rewarding miners
+    /// who accept higher variance by targeting higher difficulty.
     ///
-    /// Returns a vec of (ehash_to_sat_ratio, available_sats) in the same order as the
-    /// input `tranche_issuances`.
+    /// # Formula
+    ///
+    /// ```text
+    /// weighted_total = Σ(weight_i * issued_ehash_i)
+    /// pool_share_i   = (weight_i * issued_ehash_i) / weighted_total
+    /// available_i    = floor(pool_share_i * total_available_sats)
+    /// ratio_i        = available_i / issued_ehash_i
+    /// ```
+    ///
+    /// # Arguments
+    ///
+    /// * `total_sats` - Total sats from payout trigger (coinbase or LN payment)
+    /// * `tranche_issuances` - `(tranche_index, total_issued_ehash)` per keyset
+    /// * `tranche_weights` - Weight array indexed by tranche position
+    ///
+    /// # Returns
+    ///
+    /// Vec of `(ehash_to_sat_ratio, available_sats)` in input order.
+    /// Rounding remainder sats go unclaimed (operator keeps them).
     pub fn calculate_weighted_ratios(
         &self,
         total_sats: u64,

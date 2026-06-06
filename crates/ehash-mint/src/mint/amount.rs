@@ -1,8 +1,29 @@
-//! Ehash amount calculation from mining share difficulty ratio.
+//! Ehash token issuance from mining share difficulty.
 //!
-//! Shares are bucketed into difficulty tranches. Each tranche has its own
-//! base reward (controlling token supply density). Issuance is computed as
-//! the delta above the tranche floor multiplied by the tranche's base reward.
+//! # Difficulty Tranches
+//!
+//! Shares are bucketed into configurable difficulty bands ("tranches") by their
+//! `difficulty_ratio` (share_difficulty / network_difficulty, pre-computed by JDC).
+//! Each tranche defines a `base_reward` that controls token supply density:
+//! higher tranches use a lower base_reward, minting fewer but "denser" tokens.
+//!
+//! Issuance uses delta-from-floor: only the work *above* the tranche's entry
+//! threshold earns tokens. This means a share landing exactly at a tranche
+//! boundary earns the minimum (1 ehash), while one near the ceiling earns
+//! proportionally more.
+//!
+//! ```text
+//! tranche = lookup_band(difficulty_ratio)   // floor <= ratio < ceiling
+//! delta   = difficulty_ratio - tranche.floor
+//! amount  = delta * tranche.base_reward * multiplier
+//! ```
+//!
+//! # Why tranches?
+//!
+//! - **Dilution isolation**: low-difficulty micro-shares can't inflate higher tiers
+//! - **Operational scaling**: incentivizes fewer, higher-difficulty shares
+//! - **Self-selecting tiers**: no registration — the share difficulty proves tier membership
+//! - **Supply compression**: top-tier tokens are scarce, each representing significant work
 
 use crate::config::{MintConfig, TrancheConfig};
 
