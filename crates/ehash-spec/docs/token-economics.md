@@ -13,23 +13,30 @@ issuance during the keyset's active period.
 
 ## Issuance Formula
 
-When the JDC reports a valid share, the mint creates a pre-paid quote with amount:
+When the JDC reports a valid share, the mint looks up the corresponding difficulty
+tranche and creates a pre-paid quote with amount:
 
 ```
-amount = difficulty_ratio * base_reward * multiplier
+tranche = lookup_band(difficulty_ratio)   // floor <= ratio < ceiling
+delta   = difficulty_ratio - tranche.floor
+amount  = delta * tranche.base_reward * multiplier
 ```
 
 | Parameter          | Description                                                       |
 |--------------------|-------------------------------------------------------------------|
 | `difficulty_ratio` | `share_difficulty / network_difficulty` (pre-computed by JDC, f64)|
-| `base_reward`      | Configurable reward for a share at network difficulty (u64)       |
+| `tranche`          | The band whose `[floor, ceiling)` contains `difficulty_ratio`     |
+| `delta`            | Distance of the ratio above the tranche floor                     |
+| `base_reward`      | Per-tranche configurable reward scaling factor (u64)              |
 | `multiplier`       | 1 for regular shares; `block_bonus_multiplier` for block finders  |
 
 A floor of **1 ehash** is enforced for any valid share, regardless of how small the
 computed amount would be. Zero and negative difficulty ratios also yield the minimum.
 
 ```rust
-let base_amount = difficulty_ratio * (base_reward as f64);
+let tranche = config.lookup_band(difficulty_ratio);
+let delta = difficulty_ratio - tranche.floor;
+let base_amount = delta * (tranche.base_reward as f64);
 let amount = if block_found {
     base_amount * (block_bonus_multiplier as f64)
 } else {
@@ -37,6 +44,76 @@ let amount = if block_found {
 };
 let final_amount = (amount.round() as u64).max(1);
 ```
+
+## Difficulty Tranches
+
+Tranches are config-driven arrays of bands that partition the difficulty ratio space.
+Each tranche defines a keyset that is active simultaneously with the others; a share
+is issued against the keyset corresponding to the tranche it falls into.
+
+```rust
+struct DifficultyTranche {
+    floor: f64,        // inclusive lower bound of ratio
+    ceiling: f64,      // exclusive upper bound of ratio
+    base_reward: u64,  // reward scaling factor for this band
+    weight: f64,       // redemption weight (higher = larger pool share)
+}
+```
+
+### Design Principles
+
+- **Relative to network difficulty**: The `difficulty_ratio` from JDC is already
+  normalized (`share_difficulty / network_difficulty`), so tranches are
+  network-agnostic.
+- **Higher tranches have lower base_reward**: As miners approach network difficulty,
+  per-unit reward decreases. This creates supply compression -- fewer ehash are
+  minted per unit of work at higher difficulty levels.
+- **Weights control redemption value**: Higher-weight tranches receive a larger share
+  of the sat pool during payout, compensating for lower issuance volume.
+
+### Default Configuration
+
+A single-tranche configuration is the default, preserving backward compatibility:
+
+| floor  | ceiling | base_reward | weight |
+|--------|---------|-------------|--------|
+| 0.0    | 1.0     | 1,000,000   | 1      |
+
+### Example: 4-Tranche Configuration
+
+```toml
+[[difficulty_tranches]]
+floor = 0.0001
+ceiling = 0.001
+base_reward = 1_000_000
+weight = 1.0
+
+[[difficulty_tranches]]
+floor = 0.001
+ceiling = 0.01
+base_reward = 500_000
+weight = 2.0
+
+[[difficulty_tranches]]
+floor = 0.01
+ceiling = 0.1
+base_reward = 100_000
+weight = 4.0
+
+[[difficulty_tranches]]
+floor = 0.1
+ceiling = 1.0
+base_reward = 10_000
+weight = 8.0
+```
+
+With this config, a share at ratio `0.005` lands in tranche 2:
+- `delta = 0.005 - 0.001 = 0.004`
+- `amount = 0.004 * 500_000 = 2,000 ehash`
+
+A share at ratio `0.05` lands in tranche 3:
+- `delta = 0.05 - 0.01 = 0.04`
+- `amount = 0.04 * 100_000 = 4,000 ehash`
 
 ## Difficulty Ratio Semantics
 
@@ -72,31 +149,51 @@ UNPAID --> PAID --> ISSUED
 Quotes are keyed to the miner's compressed public key (33 bytes). Duplicate shares
 (same `share_hash`) are rejected by the mint's deduplication set.
 
-## Redemption: ehash to sat Ratio
+## Redemption: Weighted Tranche Ratios
 
-When a keyset transitions from CALCULATING to MELTING, the payout ratio is fixed:
+When keysets transition from CALCULATING to MELTING, each tranche keyset receives
+an independent `ehash_to_sat` ratio computed via weighted pool allocation:
 
 ```
-fee_sats       = source_sats * mint_fee_percent / 100
-available_sats = source_sats - fee_sats
-total_ehash    = keyset_issued + sum(bucketed_orphan_issued)
-ehash_to_sat   = available_sats / total_ehash
+fee_sats        = source_sats * mint_fee_percent / 100
+available_sats  = source_sats - fee_sats
+weighted_total  = Σ(weight_i * issued_ehash_i)   // sum over all active tranches
+
+For each tranche keyset i:
+  pool_share_i      = (weight_i * issued_ehash_i) / weighted_total
+  tranche_available = floor(pool_share_i * available_sats)
+  ratio_i           = tranche_available / issued_ehash_i
 ```
 
 Where `source_sats` is either:
 - The coinbase reward (block-found trigger, after 100-block maturity), or
 - An inbound Lightning payment (LN trigger, immediate).
 
-This ratio is **immutable** for the lifetime of the Melting window. Every melt
-operation during that window uses the same `ehash_to_sat` rate.
+All tranche ratios sum to consume the full `available_sats` pool (modulo rounding).
+Higher-weight tranches receive proportionally more sats per ehash, rewarding miners
+who contributed harder shares.
 
-A miner melting `N` ehash receives:
+Each ratio is **immutable** for the lifetime of its Melting window. A miner melting
+`N` ehash from tranche `i` receives:
 
 ```
-payout_sats = floor(N * ehash_to_sat)
+payout_sats = floor(N * ratio_i)
 ```
 
 Subject to `default_min_melt_sats` minimum per operation.
+
+### Example
+
+Given a 2-tranche setup after a block find (1,000,000 source sats, 2% fee):
+
+| Tranche | weight | issued_ehash | weighted     | pool_share | available | ratio   |
+|---------|--------|--------------|--------------|------------|-----------|---------|
+| 1       | 1.0    | 800,000      | 800,000      | 0.333      | 326,666   | 0.408   |
+| 2       | 2.0    | 400,000      | 800,000      | 0.667      | 653,333   | 1.633   |
+| **Total** |      |              | 1,600,000    | 1.000      | 980,000   |         |
+
+Tranche-2 miners earn ~4x the sat-per-ehash rate despite receiving fewer tokens,
+because their weight (2.0) amplifies their pool share.
 
 ## Economic Properties
 
@@ -136,7 +233,7 @@ cannot offer.
 
 | Parameter                  | Default       | Description                                        |
 |----------------------------|---------------|----------------------------------------------------|
-| `base_reward`              | 1,000,000     | Ehash per share at network difficulty              |
+| `base_reward`              | 1,000,000     | Ehash per share at network difficulty (single-tranche default) |
 | `block_bonus_multiplier`   | 100           | Multiplier for block-finding shares                |
 | `quote_expiry_secs`        | 86,400 (24h)  | Time before unredeemed quotes expire               |
 | `mint_fee_percent`         | 2.0           | Operator fee deducted before ratio calculation     |
@@ -144,3 +241,8 @@ cannot offer.
 | `melting_duration_secs`    | 1,209,600 (2w)| Duration of the Melting window before forfeiture   |
 | `coinbase_maturity_blocks` | 100           | Blocks before coinbase funds become spendable      |
 | `ln_liquidity_threshold`   | 1,000,000     | Sats of inbound LN required to trigger rotation    |
+| `difficulty_tranches`      | Single band `[0.0, 1.0)` | Array of tranche definitions             |
+| `tranche.floor`            | 0.0           | Inclusive lower bound of difficulty ratio band      |
+| `tranche.ceiling`          | 1.0           | Exclusive upper bound of difficulty ratio band      |
+| `tranche.base_reward`      | 1,000,000     | Reward scaling factor for the tranche              |
+| `tranche.weight`           | 1.0           | Redemption weight (controls sat pool allocation)   |

@@ -555,7 +555,7 @@ mod tests {
     #[tokio::test]
     async fn test_melt_payment_creation() {
         let store = Arc::new(KeysetStore::new_in_memory());
-        let manager = Arc::new(KeysetLifecycleManager::new(test_config(), store));
+        let manager = Arc::new(KeysetLifecycleManager::new(test_config(), store, crate::config::default_tranches()));
         let payment = EhashMeltPayment::new(manager);
 
         let settings = payment.get_settings().await.unwrap();
@@ -583,7 +583,7 @@ mod tests {
         min_melt_sats: u64,
     ) -> Arc<KeysetStore> {
         let store = Arc::new(KeysetStore::new_in_memory());
-        let mut lc = KeysetLifecycle::new_active(keyset_id.to_string());
+        let mut lc = KeysetLifecycle::new_active(keyset_id.to_string(), 0);
         lc.transition_to_calculating_ln([1u8; 32], available_sats).unwrap();
         lc.transition_to_melting(ratio, available_sats, total_ehash, min_melt_sats, vec![])
             .unwrap();
@@ -596,7 +596,7 @@ mod tests {
         let keyset_id = "ks_min_melt";
         // ratio=0.001, min=1000: need 1_000_000 ehash for exactly 1000 sats
         let store = melting_store(keyset_id, 0.001, 2_000_000, 1_000_000_000, 1000).await;
-        let manager = Arc::new(KeysetLifecycleManager::new(test_config(), store));
+        let manager = Arc::new(KeysetLifecycleManager::new(test_config(), store, crate::config::default_tranches()));
         let payment = EhashMeltPayment::new(manager);
         let unit = ehash_unit();
 
@@ -622,7 +622,7 @@ mod tests {
         let keyset_id = "ks_zero_ratio";
         // ratio=0.0 because no shares were mined before the block was found
         let store = melting_store(keyset_id, 0.0, 100_000, 0, 1000).await;
-        let manager = Arc::new(KeysetLifecycleManager::new(test_config(), store));
+        let manager = Arc::new(KeysetLifecycleManager::new(test_config(), store, crate::config::default_tranches()));
         let payment = EhashMeltPayment::new(manager);
         let unit = ehash_unit();
 

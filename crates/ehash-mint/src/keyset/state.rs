@@ -133,6 +133,15 @@ pub enum PayoutTrigger {
         /// Amount received in sats
         amount_sats: u64,
     },
+
+    /// Network difficulty retarget detected.
+    /// No new money — issued ehash buckets forward into the next confirmed payout.
+    DifficultyRetarget {
+        /// Block height at which the retarget was detected
+        retarget_height: u64,
+        /// New network difficulty (for record-keeping)
+        new_difficulty: f64,
+    },
 }
 
 impl PayoutTrigger {
@@ -146,13 +155,20 @@ impl PayoutTrigger {
         matches!(self, PayoutTrigger::LnPayment { .. })
     }
 
+    /// Check if this trigger is a difficulty retarget.
+    pub fn is_difficulty_retarget(&self) -> bool {
+        matches!(self, PayoutTrigger::DifficultyRetarget { .. })
+    }
+
     /// Get the payout amount for this trigger (if known).
     /// For LN payments, this is the payment amount.
     /// For block found, this will be determined after querying the coinbase.
+    /// For difficulty retargets, there is no payout (bucket forward).
     pub fn known_amount_sats(&self) -> Option<u64> {
         match self {
             PayoutTrigger::LnPayment { amount_sats, .. } => Some(*amount_sats),
             PayoutTrigger::BlockFound { .. } => None,
+            PayoutTrigger::DifficultyRetarget { .. } => Some(0),
         }
     }
 }
@@ -172,18 +188,23 @@ pub struct KeysetLifecycle {
     /// Unix timestamp when this keyset was created
     pub created_at: u64,
 
+    /// Difficulty tranche index this keyset belongs to.
+    /// Indexes into the `Settings::tranches` config array.
+    pub tranche_index: usize,
+
     /// Optional notes or metadata
     pub notes: Option<String>,
 }
 
 impl KeysetLifecycle {
-    /// Create a new active keyset lifecycle.
-    pub fn new_active(keyset_id: KeysetId) -> Self {
+    /// Create a new active keyset lifecycle for a given tranche.
+    pub fn new_active(keyset_id: KeysetId, tranche_index: usize) -> Self {
         Self {
             keyset_id,
             state: KeysetState::Active,
             total_issued_ehash: 0,
             created_at: current_timestamp(),
+            tranche_index,
             notes: None,
         }
     }
@@ -242,6 +263,32 @@ impl KeysetLifecycle {
             },
             started_at: current_timestamp(),
             started_at_height: 0, // Not relevant for LN payments
+        };
+
+        Ok(())
+    }
+
+    /// Transition to calculating state for a difficulty retarget event.
+    pub fn transition_to_calculating_difficulty_retarget(
+        &mut self,
+        retarget_height: u64,
+        new_difficulty: f64,
+    ) -> Result<(), StateTransitionError> {
+        if !self.state.is_active() {
+            return Err(StateTransitionError::InvalidTransition {
+                from: self.state.name().to_string(),
+                to: "calculating".to_string(),
+                reason: "Can only transition from Active to Calculating".to_string(),
+            });
+        }
+
+        self.state = KeysetState::Calculating {
+            trigger: PayoutTrigger::DifficultyRetarget {
+                retarget_height,
+                new_difficulty,
+            },
+            started_at: current_timestamp(),
+            started_at_height: retarget_height,
         };
 
         Ok(())
@@ -438,14 +485,14 @@ mod tests {
 
     #[test]
     fn test_new_active_keyset() {
-        let lifecycle = KeysetLifecycle::new_active("test_keyset".to_string());
+        let lifecycle = KeysetLifecycle::new_active("test_keyset".to_string(), 0);
         assert!(lifecycle.state.is_active());
         assert_eq!(lifecycle.total_issued_ehash, 0);
     }
 
     #[test]
     fn test_record_issued() {
-        let mut lifecycle = KeysetLifecycle::new_active("test_keyset".to_string());
+        let mut lifecycle = KeysetLifecycle::new_active("test_keyset".to_string(), 0);
         lifecycle.record_issued(1000);
         assert_eq!(lifecycle.total_issued_ehash, 1000);
         lifecycle.record_issued(500);
@@ -454,7 +501,7 @@ mod tests {
 
     #[test]
     fn test_transition_to_calculating_block() {
-        let mut lifecycle = KeysetLifecycle::new_active("test_keyset".to_string());
+        let mut lifecycle = KeysetLifecycle::new_active("test_keyset".to_string(), 0);
         lifecycle
             .transition_to_calculating_block(test_block_hash(), test_prev_hash(), 100)
             .unwrap();
@@ -470,7 +517,7 @@ mod tests {
 
     #[test]
     fn test_transition_to_calculating_ln() {
-        let mut lifecycle = KeysetLifecycle::new_active("test_keyset".to_string());
+        let mut lifecycle = KeysetLifecycle::new_active("test_keyset".to_string(), 0);
         lifecycle
             .transition_to_calculating_ln(test_payment_hash(), 1_000_000)
             .unwrap();
@@ -487,7 +534,7 @@ mod tests {
 
     #[test]
     fn test_transition_to_orphaned() {
-        let mut lifecycle = KeysetLifecycle::new_active("test_keyset".to_string());
+        let mut lifecycle = KeysetLifecycle::new_active("test_keyset".to_string(), 0);
         lifecycle
             .transition_to_calculating_block(test_block_hash(), test_prev_hash(), 100)
             .unwrap();
@@ -497,14 +544,14 @@ mod tests {
 
     #[test]
     fn test_cannot_orphan_from_active() {
-        let mut lifecycle = KeysetLifecycle::new_active("test_keyset".to_string());
+        let mut lifecycle = KeysetLifecycle::new_active("test_keyset".to_string(), 0);
         let result = lifecycle.transition_to_orphaned(test_block_hash());
         assert!(result.is_err());
     }
 
     #[test]
     fn test_transition_to_melting() {
-        let mut lifecycle = KeysetLifecycle::new_active("test_keyset".to_string());
+        let mut lifecycle = KeysetLifecycle::new_active("test_keyset".to_string(), 0);
         lifecycle.record_issued(1_000_000);
         lifecycle
             .transition_to_calculating_block(test_block_hash(), test_prev_hash(), 100)
@@ -520,7 +567,7 @@ mod tests {
 
     #[test]
     fn test_record_redemption() {
-        let mut lifecycle = KeysetLifecycle::new_active("test_keyset".to_string());
+        let mut lifecycle = KeysetLifecycle::new_active("test_keyset".to_string(), 0);
         lifecycle.record_issued(1_000_000);
         lifecycle
             .transition_to_calculating_block(test_block_hash(), test_prev_hash(), 100)
@@ -536,7 +583,7 @@ mod tests {
 
     #[test]
     fn test_insufficient_liquidity() {
-        let mut lifecycle = KeysetLifecycle::new_active("test_keyset".to_string());
+        let mut lifecycle = KeysetLifecycle::new_active("test_keyset".to_string(), 0);
         lifecycle.record_issued(1_000_000);
         lifecycle
             .transition_to_calculating_block(test_block_hash(), test_prev_hash(), 100)
@@ -555,7 +602,7 @@ mod tests {
 
     #[test]
     fn test_transition_to_expired() {
-        let mut lifecycle = KeysetLifecycle::new_active("test_keyset".to_string());
+        let mut lifecycle = KeysetLifecycle::new_active("test_keyset".to_string(), 0);
         lifecycle.record_issued(1_000_000);
         lifecycle
             .transition_to_calculating_block(test_block_hash(), test_prev_hash(), 100)

@@ -3,9 +3,9 @@
 //! This module provides the core CDK mint integration, creating
 //! pre-paid ecash quotes for mining shares.
 
-use crate::config::MintConfig;
+use crate::config::{MintConfig, TrancheConfig};
 use crate::error::{Error, Result};
-use crate::mint::amount::calculate_ehash_amount;
+use crate::mint::amount::{calculate_ehash_amount, TrancheIssuance};
 use crate::mint::melt::EhashMeltPayment;
 use crate::sv2::listener::ShareReportData;
 
@@ -182,16 +182,29 @@ impl EhashCdkMint {
     ///
     /// This creates a MintQuote that is already in PAID state,
     /// ready for the miner to claim tokens.
-    pub async fn process_share(&self, report: &ShareReportData) -> Result<MintQuote> {
+    ///
+    /// Returns the created quote and the tranche issuance details.
+    pub async fn process_share(
+        &self,
+        report: &ShareReportData,
+        tranches: &[TrancheConfig],
+    ) -> Result<(MintQuote, TrancheIssuance)> {
         let share_hash_hex = hex::encode(&report.share_hash);
         let pubkey_hex = hex::encode(&report.pubkey);
 
-        // Calculate ehash amount from difficulty ratio
-        let amount = calculate_ehash_amount(
+        // Calculate ehash amount from difficulty ratio using tranche-based issuance
+        let issuance = calculate_ehash_amount(
             report.difficulty_ratio,
             report.block_found,
+            tranches,
             &self.config,
-        );
+        )
+        .ok_or_else(|| Error::ShareProcessing(format!(
+            "difficulty ratio {} does not fall within any configured tranche",
+            report.difficulty_ratio,
+        )))?;
+
+        let amount = issuance.amount;
 
         let unit = ehash_unit();
         let now = unix_time();
@@ -255,6 +268,7 @@ impl EhashCdkMint {
         info!(
             quote_id = %acquired_quote.id,
             amount = amount,
+            tranche = issuance.tranche_index,
             pubkey = %&pubkey_hex[..16.min(pubkey_hex.len())],
             difficulty_ratio = report.difficulty_ratio,
             block_found = report.block_found,
@@ -262,7 +276,7 @@ impl EhashCdkMint {
             "Created ehash quote"
         );
 
-        Ok(acquired_quote.inner())
+        Ok((acquired_quote.inner(), issuance))
     }
 
     /// Get the underlying CDK mint for HTTP API integration.
@@ -399,7 +413,8 @@ mod tests {
             block_found: false,
         };
 
-        let result = mint.process_share(&report).await;
+        let tranches = crate::config::default_tranches();
+        let result = mint.process_share(&report, &tranches).await;
         assert!(
             matches!(result, Err(Error::InvalidPubkey(_))),
             "Expected InvalidPubkey error, got: {:?}", result

@@ -85,7 +85,7 @@ pub use keyset::{
     PayoutTrigger,
 };
 pub use ldk::{Bolt12OfferInfo, Bolt12State};
-pub use mint::{calculate_ehash_amount, EhashCdkMint, QuoteManager, QuoteRecord, EHASH_PAYMENT_METHOD, ehash_unit};
+pub use mint::{calculate_ehash_amount, TrancheIssuance, EhashCdkMint, QuoteManager, QuoteRecord, EHASH_PAYMENT_METHOD, ehash_unit};
 pub use sv2::{BlockFoundEvent, NoiseSv2Listener, ShareReport, Sv2Listener};
 
 use std::sync::Arc;
@@ -111,7 +111,7 @@ impl EhashMintDaemon {
     /// # Panics
     /// Panics if the authority keys in the config are invalid.
     pub fn new(settings: Settings) -> Self {
-        let quote_manager = Arc::new(QuoteManager::new(settings.mint.clone()));
+        let quote_manager = Arc::new(QuoteManager::new(settings.mint.clone(), settings.tranches.clone()));
         
         // Parse authority keys from config
         let authority_public_key = settings
@@ -147,6 +147,7 @@ impl EhashMintDaemon {
                     Arc::new(KeysetLifecycleManager::with_bitcoin_rpc(
                         settings.keyset.clone(),
                         keyset_store,
+                        settings.tranches.clone(),
                         rpc_client,
                     ))
                 }
@@ -158,6 +159,7 @@ impl EhashMintDaemon {
                     Arc::new(KeysetLifecycleManager::new(
                         settings.keyset.clone(),
                         keyset_store,
+                        settings.tranches.clone(),
                     ))
                 }
             }
@@ -166,6 +168,7 @@ impl EhashMintDaemon {
             Arc::new(KeysetLifecycleManager::new(
                 settings.keyset.clone(),
                 keyset_store,
+                settings.tranches.clone(),
             ))
         };
 
@@ -476,10 +479,14 @@ impl EhashMintDaemon {
                         "Created quote for share"
                     );
 
-                    // Record issued tokens in keyset lifecycle
-                    if let Err(e) = keyset_manager.record_issued(record.amount).await {
+                    // Record issued tokens in keyset lifecycle for the correct tranche
+                    if let Err(e) = keyset_manager
+                        .record_issued_for_tranche(record.tranche_index, record.amount)
+                        .await
+                    {
                         warn!(
                             connection_id = event.connection_id,
+                            tranche_index = record.tranche_index,
                             amount = record.amount,
                             error = %e,
                             "Failed to record issued tokens in keyset manager"

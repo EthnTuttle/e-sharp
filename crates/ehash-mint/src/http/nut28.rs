@@ -559,6 +559,7 @@ mod tests {
             status: QuoteStatus::Paid,
             share_hash_hex: "ab".repeat(32),
             block_found: false,
+            tranche_index: 0,
         };
 
         let response = MintQuoteResponse::from(&record);
@@ -583,6 +584,7 @@ mod tests {
             status: QuoteStatus::Issued,
             share_hash_hex: "ab".repeat(32),
             block_found: true,
+            tranche_index: 0,
         };
 
         let response = MintQuoteResponse::from(&record);

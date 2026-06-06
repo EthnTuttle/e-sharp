@@ -3,7 +3,7 @@
 //! This module wraps `EhashCdkMint` to provide share processing with
 //! duplicate detection and quote queries for the NUT-28 endpoint.
 
-use crate::config::MintConfig;
+use crate::config::{MintConfig, TrancheConfig};
 use crate::error::{Error, Result};
 use crate::mint::cdk_mint::EhashCdkMint;
 use crate::sv2::listener::ShareReportData;
@@ -59,6 +59,8 @@ pub struct QuoteRecord {
     pub share_hash_hex: String,
     /// Whether the share found a block
     pub block_found: bool,
+    /// Which difficulty tranche this share was issued into
+    pub tranche_index: usize,
 }
 
 impl QuoteRecord {
@@ -104,6 +106,7 @@ impl QuoteRecord {
             status,
             share_hash_hex,
             block_found,
+            tranche_index: 0, // Not available from CDK quote alone
         }
     }
 }
@@ -119,6 +122,8 @@ pub struct QuoteManager {
     cdk_mint: RwLock<Option<Arc<EhashCdkMint>>>,
     /// Mint configuration
     config: MintConfig,
+    /// Difficulty tranche configuration
+    tranches: Vec<TrancheConfig>,
     /// Set of seen share hashes for duplicate detection (hash -> timestamp)
     seen_shares: Arc<RwLock<HashMap<String, u64>>>,
     /// Statistics counters
@@ -129,10 +134,11 @@ impl QuoteManager {
     /// Create a new quote manager.
     ///
     /// The CDK mint must be initialized separately via `set_cdk_mint()`.
-    pub fn new(config: MintConfig) -> Self {
+    pub fn new(config: MintConfig, tranches: Vec<TrancheConfig>) -> Self {
         Self {
             cdk_mint: RwLock::new(None),
             config,
+            tranches,
             seen_shares: Arc::new(RwLock::new(HashMap::new())),
             stats: Arc::new(RwLock::new(QuoteManagerStats::default())),
         }
@@ -180,7 +186,7 @@ impl QuoteManager {
         };
 
         // Create quote via CDK mint
-        let cdk_quote = cdk_mint.process_share(report).await?;
+        let (cdk_quote, issuance) = cdk_mint.process_share(report, &self.tranches).await?;
 
         // Mark share as seen
         let now = SystemTime::now()
@@ -215,6 +221,7 @@ impl QuoteManager {
             status: QuoteStatus::Paid,
             share_hash_hex,
             block_found: report.block_found,
+            tranche_index: issuance.tranche_index,
         };
 
         info!(
@@ -392,7 +399,7 @@ mod tests {
     #[tokio::test]
     async fn test_duplicate_detection_without_cdk() {
         let config = test_config();
-        let manager = QuoteManager::new(config);
+        let manager = QuoteManager::new(config, crate::config::default_tranches());
         let report = test_share_report();
 
         // Without CDK mint set, processing should fail
@@ -403,7 +410,7 @@ mod tests {
     #[tokio::test]
     async fn test_stats_default() {
         let config = test_config();
-        let manager = QuoteManager::new(config);
+        let manager = QuoteManager::new(config, crate::config::default_tranches());
         
         let stats = manager.get_stats().await;
         assert_eq!(stats.total_quotes, 0);
@@ -414,7 +421,7 @@ mod tests {
     #[tokio::test]
     async fn test_cleanup_expired() {
         let config = test_config();
-        let manager = QuoteManager::new(config);
+        let manager = QuoteManager::new(config, crate::config::default_tranches());
         
         // Add a share hash
         {
@@ -432,7 +439,7 @@ mod tests {
     #[tokio::test]
     async fn test_get_quotes_without_cdk() {
         let config = test_config();
-        let manager = QuoteManager::new(config);
+        let manager = QuoteManager::new(config, crate::config::default_tranches());
 
         // Without CDK mint, should return empty
         let quotes = manager.get_quotes_for_pubkey("deadbeef").await;
@@ -467,7 +474,7 @@ mod tests {
             }
         };
 
-        let manager = QuoteManager::new(config);
+        let manager = QuoteManager::new(config, crate::config::default_tranches());
         manager.set_cdk_mint(cdk_mint).await;
 
         let report = test_share_report();

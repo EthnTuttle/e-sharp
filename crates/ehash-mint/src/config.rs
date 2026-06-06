@@ -105,6 +105,12 @@ pub struct Settings {
     #[serde(default)]
     pub keyset: KeysetLifecycleConfig,
 
+    /// Difficulty tranche configuration.
+    /// Defines the difficulty bands, per-band base rewards, and redemption weights.
+    /// Defaults to a single tranche covering the full difficulty range.
+    #[serde(default = "default_tranches")]
+    pub tranches: Vec<TrancheConfig>,
+
     /// Logging configuration
     #[serde(default)]
     pub logging: LoggingConfig,
@@ -301,6 +307,121 @@ fn default_log_level() -> String {
 
 fn default_log_format() -> String {
     "text".to_string()
+}
+
+/// Configuration for a single difficulty tranche.
+///
+/// Shares are bucketed into tranches by their difficulty ratio. Each tranche
+/// has its own base reward (controlling token supply density) and a redemption
+/// weight (controlling the share of the payout pool at melt time).
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct TrancheConfig {
+    /// Minimum difficulty ratio (inclusive) for this band.
+    /// Expressed as a fraction of network difficulty (0.0 to 1.0).
+    pub floor: f64,
+
+    /// Maximum difficulty ratio (exclusive) for this band.
+    pub ceiling: f64,
+
+    /// Ehash minted per unit of delta above the floor.
+    /// Lower values at higher tiers compress token supply.
+    pub base_reward: u64,
+
+    /// Redemption weight. Higher weight = larger share of the payout pool per ehash.
+    pub weight: u64,
+}
+
+pub fn default_tranches() -> Vec<TrancheConfig> {
+    vec![TrancheConfig {
+        floor: 0.0,
+        ceiling: 1.0,
+        base_reward: 1_000_000,
+        weight: 1,
+    }]
+}
+
+impl TrancheConfig {
+    /// Validate a set of tranche configs.
+    /// Bands must be sorted by floor, non-overlapping, contiguous, and cover up to 1.0.
+    pub fn validate(tranches: &[TrancheConfig]) -> Result<(), TrancheValidationError> {
+        if tranches.is_empty() {
+            return Err(TrancheValidationError::Empty);
+        }
+
+        for (i, t) in tranches.iter().enumerate() {
+            if t.floor >= t.ceiling {
+                return Err(TrancheValidationError::InvalidBand {
+                    index: i,
+                    floor: t.floor,
+                    ceiling: t.ceiling,
+                });
+            }
+            if t.base_reward == 0 {
+                return Err(TrancheValidationError::ZeroBaseReward { index: i });
+            }
+            if t.weight == 0 {
+                return Err(TrancheValidationError::ZeroWeight { index: i });
+            }
+        }
+
+        for i in 1..tranches.len() {
+            let prev_ceiling = tranches[i - 1].ceiling;
+            let curr_floor = tranches[i].floor;
+            if (curr_floor - prev_ceiling).abs() > f64::EPSILON {
+                return Err(TrancheValidationError::Gap {
+                    between: (i - 1, i),
+                    prev_ceiling,
+                    curr_floor,
+                });
+            }
+        }
+
+        let last_ceiling = tranches.last().unwrap().ceiling;
+        if (last_ceiling - 1.0).abs() > f64::EPSILON && last_ceiling < 1.0 {
+            return Err(TrancheValidationError::DoesNotCoverFull {
+                last_ceiling,
+            });
+        }
+
+        Ok(())
+    }
+
+    /// Find the tranche index for a given difficulty ratio.
+    /// Returns None if the ratio falls below the lowest floor.
+    pub fn lookup(tranches: &[TrancheConfig], difficulty_ratio: f64) -> Option<usize> {
+        tranches
+            .iter()
+            .position(|t| difficulty_ratio >= t.floor && difficulty_ratio < t.ceiling)
+    }
+}
+
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum TrancheValidationError {
+    #[error("Tranche config must have at least one entry")]
+    Empty,
+
+    #[error("Tranche {index}: floor ({floor}) must be less than ceiling ({ceiling})")]
+    InvalidBand {
+        index: usize,
+        floor: f64,
+        ceiling: f64,
+    },
+
+    #[error("Tranche {index}: base_reward must be > 0")]
+    ZeroBaseReward { index: usize },
+
+    #[error("Tranche {index}: weight must be > 0")]
+    ZeroWeight { index: usize },
+
+    #[error("Gap between tranches {0} and {1}: prev ceiling {prev_ceiling}, next floor {curr_floor}", .between.0, .between.1)]
+    Gap {
+        between: (usize, usize),
+        prev_ceiling: f64,
+        curr_floor: f64,
+    },
+
+    #[error("Tranches must cover up to 1.0, last ceiling is {last_ceiling}")]
+    DoesNotCoverFull { last_ceiling: f64 },
 }
 
 impl Settings {

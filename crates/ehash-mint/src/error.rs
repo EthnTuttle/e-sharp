@@ -52,6 +52,10 @@ pub enum Error {
     #[error("Duplicate share: {0}")]
     DuplicateShare(String),
 
+    /// Share processing error (e.g., no matching tranche)
+    #[error("Share processing error: {0}")]
+    ShareProcessing(String),
+
     /// Invalid share data
     #[error("Invalid share data: {0}")]
     InvalidShareData(String),

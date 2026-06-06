@@ -2,9 +2,12 @@
 
 Keysets in ehash rotate to enable payout. Each keyset accumulates ehash token
 issuance while in the Active state, then transitions through a state machine
-until tokens become redeemable for sats. Only one keyset is Active at any
-given time; rotation occurs when a payout trigger fires (block found or
-Lightning payment received).
+until tokens become redeemable for sats.
+
+With difficulty tranches enabled, **N keysets** (one per tranche) are Active
+simultaneously. All tranche keysets rotate together as a unit when a payout
+trigger fires. A share is issued against the keyset corresponding to the
+tranche that contains its difficulty ratio.
 
 ## State Machine
 
@@ -37,7 +40,7 @@ Lightning payment received).
 ### Active
 
 The keyset is actively issuing ehash tokens to miners in exchange for valid
-shares. Only one keyset may be Active at a time.
+shares. With tranches, one keyset per tranche is Active simultaneously.
 
 **Data**: None (unit variant).
 
@@ -45,8 +48,9 @@ shares. Only one keyset may be Active at a time.
 - Issue tokens (`record_issued`)
 - Transition to Calculating (on payout trigger)
 
-**Transition preconditions**: A `PayoutTrigger` must fire (BlockFound or
-LnPayment). The current keyset rotates out and a new Active keyset is created.
+**Transition preconditions**: A `PayoutTrigger` must fire (BlockFound,
+LnPayment, or DifficultyRetarget). All active tranche keysets rotate out
+together and a new set of Active keysets is created.
 
 ### Calculating
 
@@ -123,7 +127,7 @@ sats are returned to the operator.
 
 ## Payout Triggers
 
-Rotation is caused by one of two `PayoutTrigger` variants:
+Rotation is caused by one of three `PayoutTrigger` variants:
 
 ### BlockFound
 
@@ -154,29 +158,63 @@ LnPayment {
 Transition to Melting is instant -- the liquidity amount is known at receipt.
 Zero-amount payments are ignored. Any non-zero payment triggers rotation.
 
+### DifficultyRetarget
+
+Detected via `ChainTipUpdate` every 2016 blocks (Bitcoin difficulty adjustment
+boundary).
+
+```rust
+DifficultyRetarget {
+    height: u64,            // height at which retarget occurred
+    new_difficulty: f64,    // new network difficulty
+    prev_difficulty: f64,   // previous network difficulty
+}
+```
+
+This trigger rotates active keysets but does **not** introduce new sats. The
+outgoing keysets carry their issued ehash forward via bucketing with the next
+block-found or LN-payment trigger that reaches Melting. The purpose is to
+prevent mixing difficulty epochs in the same keyset -- since tranche boundaries
+are relative to network difficulty, a retarget changes what ratio a given share
+would produce, and tokens from different epochs should not share a payout pool.
+
 ## Payout Calculation
 
-When a keyset transitions from Calculating to Melting, the payout ratio is
-computed and fixed for the lifetime of that Melting state.
+When tranche keysets transition from Calculating to Melting, each tranche
+receives an independent payout ratio computed via weighted pool allocation.
+All tranche keysets from the same rotation round transition together.
 
 ```text
-fee_sats       = source_amount * mint_fee_percent / 100
-available_sats = source_amount - fee_sats
-total_ehash    = keyset_ehash + sum(bucketed_orphan_ehash)
-ehash_to_sat_ratio = available_sats / total_ehash
+fee_sats        = source_amount * mint_fee_percent / 100
+available_sats  = source_amount - fee_sats
+weighted_total  = Σ(weight_i * issued_ehash_i)    // all tranches + bucketed orphans
+
+For each tranche keyset i:
+  pool_share_i       = (weight_i * issued_ehash_i) / weighted_total
+  tranche_available  = floor(pool_share_i * available_sats)
+  ehash_to_sat_ratio = tranche_available / issued_ehash_i
 ```
 
 Where `source_amount` is either the coinbase value (block trigger) or the
 LN payment amount. The fee is truncated (floor division) so sub-sat fees
 round in favor of miners.
 
-For a 2% fee on a 1,000,000 sat coinbase with 1,000,000 ehash issued:
-- `fee_sats = 20,000`
-- `available_sats = 980,000`
-- `ehash_to_sat_ratio = 0.98`
+Higher-weight tranches receive a proportionally larger share of the sat pool
+per ehash issued. This compensates miners who contributed harder shares
+(higher difficulty ratio) even though supply compression means they received
+fewer ehash tokens.
 
-If zero ehash was issued against the keyset (edge case), the ratio is 0.0
-and no redemption is possible.
+For a 2% fee on a 1,000,000 sat coinbase with two tranches:
+- Tranche 1: weight=1, issued=800,000 ehash, weighted=800,000
+- Tranche 2: weight=2, issued=400,000 ehash, weighted=800,000
+- `weighted_total = 1,600,000`
+- `available_sats = 980,000`
+- Tranche 1 ratio: `floor(0.5 * 980,000) / 800,000 = 0.6125`
+- Tranche 2 ratio: `floor(0.5 * 980,000) / 400,000 = 1.225`
+
+If zero ehash was issued against a tranche keyset (edge case), its ratio is
+0.0 and no redemption is possible. Its pool share is redistributed to other
+tranches.
 
 ## Orphan Handling
 
@@ -198,18 +236,24 @@ detection but do not cause loss.
 
 ### Bucketing
 
+Orphan bucketing is **per-tranche**: orphaned Tranche-2 tokens bucket with
+the next rotation round's Tranche-2 keyset, preserving weight semantics.
+
 When a keyset is orphaned:
 
 1. Its state transitions to `Orphaned`.
-2. Its `keyset_id` is added to the orphan bucket (persistent set).
+2. Its `keyset_id` is added to the orphan bucket for its tranche index
+   (persistent per-tranche set).
 3. The bucket accumulates until the next block reaches 100 confirmations.
-4. At that point, `transition_to_melting` combines:
-   - The confirming keyset's `total_issued_ehash`
-   - All orphan-bucket keysets' `total_issued_ehash`
-5. A single `ehash_to_sat_ratio` is computed over the combined total.
-6. All keysets (confirming + orphaned) transition to Melting with the same
-   ratio, `available_sats`, and `bucketed_keysets` list.
-7. The orphan bucket is cleared.
+4. At that point, `transition_to_melting` combines, for each tranche `i`:
+   - The confirming tranche-`i` keyset's `total_issued_ehash`
+   - All orphan-bucket keysets for tranche `i`'s `total_issued_ehash`
+5. Weighted ratios are computed across all tranches using the combined
+   per-tranche totals (see Payout Calculation).
+6. All keysets (confirming + orphaned, per tranche) transition to Melting
+   with their respective tranche ratio, `available_sats`, and
+   `bucketed_keysets` list.
+7. The per-tranche orphan buckets are cleared.
 
 ### Chained Orphans
 

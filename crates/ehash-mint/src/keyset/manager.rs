@@ -4,6 +4,7 @@ use super::config::KeysetLifecycleConfig;
 use super::state::{KeysetId, KeysetLifecycle, KeysetState, PayoutTrigger, StateTransitionError};
 use super::store::{KeysetStore, StoreError};
 use crate::bitcoin::{BitcoinRpcClient, BitcoinRpcError};
+use crate::config::TrancheConfig;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
@@ -22,6 +23,8 @@ use tracing::{debug, error, info, warn};
 pub struct KeysetLifecycleManager {
     /// Configuration
     config: KeysetLifecycleConfig,
+    /// Difficulty tranche configuration
+    tranches: Vec<TrancheConfig>,
     /// Persistent store
     store: Arc<KeysetStore>,
     /// Callback to rotate CDK keyset (injected dependency)
@@ -35,9 +38,14 @@ pub type RotateCallback = Box<dyn Fn() -> futures::future::BoxFuture<'static, Re
 
 impl KeysetLifecycleManager {
     /// Create a new lifecycle manager.
-    pub fn new(config: KeysetLifecycleConfig, store: Arc<KeysetStore>) -> Self {
+    pub fn new(
+        config: KeysetLifecycleConfig,
+        store: Arc<KeysetStore>,
+        tranches: Vec<TrancheConfig>,
+    ) -> Self {
         Self {
             config,
+            tranches,
             store,
             rotate_callback: Arc::new(RwLock::new(None)),
             bitcoin_rpc: None,
@@ -48,14 +56,21 @@ impl KeysetLifecycleManager {
     pub fn with_bitcoin_rpc(
         config: KeysetLifecycleConfig,
         store: Arc<KeysetStore>,
+        tranches: Vec<TrancheConfig>,
         bitcoin_rpc: BitcoinRpcClient,
     ) -> Self {
         Self {
             config,
+            tranches,
             store,
             rotate_callback: Arc::new(RwLock::new(None)),
             bitcoin_rpc: Some(bitcoin_rpc),
         }
+    }
+
+    /// Get the tranche configuration.
+    pub fn tranches(&self) -> &[TrancheConfig] {
+        &self.tranches
     }
 
     /// Set the callback used to rotate CDK keysets.
@@ -88,14 +103,39 @@ impl KeysetLifecycleManager {
         }
 
         // Create new active lifecycle
-        let lifecycle = KeysetLifecycle::new_active(keyset_id.clone());
+        let lifecycle = KeysetLifecycle::new_active(keyset_id.clone(), 0);
         self.store.upsert(lifecycle).await?;
 
         info!(keyset_id = %keyset_id, "Initialized active keyset lifecycle");
         Ok(())
     }
 
-    /// Record ehash tokens issued against the active keyset.
+    /// Record ehash tokens issued against the active keyset for a specific tranche.
+    pub async fn record_issued_for_tranche(
+        &self,
+        tranche_index: usize,
+        amount: u64,
+    ) -> Result<u64, ManagerError> {
+        let active = self
+            .store
+            .get_active_for_tranche(tranche_index)
+            .await
+            .ok_or(ManagerError::NoActiveKeyset)?;
+
+        let total = self.store.record_issued(&active.keyset_id, amount).await?;
+
+        debug!(
+            keyset_id = %active.keyset_id,
+            tranche_index = tranche_index,
+            amount = amount,
+            total = total,
+            "Recorded issued ehash"
+        );
+
+        Ok(total)
+    }
+
+    /// Record ehash tokens issued against the first active keyset (backward compat).
     pub async fn record_issued(&self, amount: u64) -> Result<u64, ManagerError> {
         let active = self
             .store
@@ -165,7 +205,7 @@ impl KeysetLifecycleManager {
         }
 
         // Create lifecycle for new keyset
-        let new_lifecycle = KeysetLifecycle::new_active(new_keyset_id.clone());
+        let new_lifecycle = KeysetLifecycle::new_active(new_keyset_id.clone(), 0);
         self.store.upsert(new_lifecycle).await?;
 
         info!(
@@ -226,7 +266,7 @@ impl KeysetLifecycleManager {
         let new_keyset_id = self.rotate_cdk_keyset().await?;
 
         // Create lifecycle for new keyset
-        let new_lifecycle = KeysetLifecycle::new_active(new_keyset_id.clone());
+        let new_lifecycle = KeysetLifecycle::new_active(new_keyset_id.clone(), 0);
         self.store.upsert(new_lifecycle).await?;
 
         info!(
@@ -236,6 +276,54 @@ impl KeysetLifecycleManager {
         );
 
         Ok(Some(new_keyset_id))
+    }
+
+    /// Handle a network difficulty retarget — rotate all active keysets and bucket forward.
+    ///
+    /// No new sats enter the system. The rotated keysets are added to the orphan bucket
+    /// so their issued ehash combines with the next confirmed payout round.
+    pub async fn handle_difficulty_retarget(
+        &self,
+        retarget_height: u64,
+        new_difficulty: f64,
+    ) -> Result<(), ManagerError> {
+        info!(
+            retarget_height = retarget_height,
+            new_difficulty = new_difficulty,
+            "Handling difficulty retarget - rotating and bucketing forward"
+        );
+
+        let actives = self.store.get_all_active().await;
+        if actives.is_empty() {
+            return Err(ManagerError::NoActiveKeyset);
+        }
+
+        for mut active in actives {
+            let old_id = active.keyset_id.clone();
+            let tranche_idx = active.tranche_index;
+
+            active.transition_to_calculating_difficulty_retarget(retarget_height, new_difficulty)?;
+            self.store.update(active).await?;
+
+            // Bucket forward: add to per-tranche orphan bucket
+            self.store
+                .add_to_orphan_bucket_for_tranche(old_id.clone(), tranche_idx)
+                .await?;
+
+            // Create new active keyset for this tranche
+            let new_keyset_id = self.rotate_cdk_keyset().await?;
+            let new_lifecycle = KeysetLifecycle::new_active(new_keyset_id.clone(), tranche_idx);
+            self.store.upsert(new_lifecycle).await?;
+
+            debug!(
+                old_keyset_id = %old_id,
+                new_keyset_id = %new_keyset_id,
+                tranche_index = tranche_idx,
+                "Tranche rotated on retarget"
+            );
+        }
+
+        Ok(())
     }
 
     /// Record a new chain tip from Sv2.
@@ -727,7 +815,7 @@ mod tests {
 
     async fn test_manager() -> KeysetLifecycleManager {
         let store = Arc::new(KeysetStore::new_in_memory());
-        KeysetLifecycleManager::new(test_config(), store)
+        KeysetLifecycleManager::new(test_config(), store, crate::config::default_tranches())
     }
 
     #[tokio::test]
@@ -861,7 +949,7 @@ mod tests {
             .unwrap();
 
         // Create keyset2 (would be done by rotation in real scenario)
-        let lifecycle2 = KeysetLifecycle::new_active("keyset2".to_string());
+        let lifecycle2 = KeysetLifecycle::new_active("keyset2".to_string(), 0);
         manager.store.upsert(lifecycle2).await.unwrap();
         manager.record_issued(500_000).await.unwrap();
 
@@ -910,7 +998,7 @@ mod tests {
         manager.mark_orphaned(&"keyset1".to_string(), [0x11; 32]).await.unwrap();
 
         // keyset2 must be manually upserted since rotation isn't called
-        let lc2 = KeysetLifecycle::new_active("keyset2".to_string());
+        let lc2 = KeysetLifecycle::new_active("keyset2".to_string(), 0);
         manager.store.upsert(lc2).await.unwrap();
         manager.record_issued(400_000).await.unwrap();
         let mut lc2 = manager.store.get(&"keyset2".to_string()).await.unwrap();
@@ -919,7 +1007,7 @@ mod tests {
         manager.mark_orphaned(&"keyset2".to_string(), [0x22; 32]).await.unwrap();
 
         // keyset3 is the one that reaches maturity and triggers the melt
-        let lc3 = KeysetLifecycle::new_active("keyset3".to_string());
+        let lc3 = KeysetLifecycle::new_active("keyset3".to_string(), 0);
         manager.store.upsert(lc3).await.unwrap();
         manager.record_issued(300_000).await.unwrap();
         let mut lc3 = manager.store.get(&"keyset3".to_string()).await.unwrap();
@@ -950,7 +1038,7 @@ mod tests {
 
         assert_eq!(manager.store.get_orphan_bucket().await.len(), 1);
 
-        let lc2 = KeysetLifecycle::new_active("keyset2".to_string());
+        let lc2 = KeysetLifecycle::new_active("keyset2".to_string(), 0);
         manager.store.upsert(lc2).await.unwrap();
         manager.record_issued(500_000).await.unwrap();
         let mut lc2 = manager.store.get(&"keyset2".to_string()).await.unwrap();
@@ -985,7 +1073,7 @@ mod tests {
             mock_coinbase_sats: Some(1_000_000), // 1M sats mock coinbase
         };
         let store = Arc::new(KeysetStore::new_in_memory());
-        let manager = KeysetLifecycleManager::new(config, store);
+        let manager = KeysetLifecycleManager::new(config, store, crate::config::default_tranches());
 
         // Initialize and record some issued tokens
         manager

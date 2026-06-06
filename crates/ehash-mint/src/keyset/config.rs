@@ -86,6 +86,55 @@ impl KeysetLifecycleConfig {
         };
         (ratio, available_sats)
     }
+
+    /// Calculate weighted ratios across multiple difficulty tranches.
+    ///
+    /// Each tranche keyset receives a share of the available sats proportional to
+    /// its (weight * issued_ehash) relative to the weighted total across all tranches.
+    ///
+    /// Returns a vec of (ehash_to_sat_ratio, available_sats) in the same order as the
+    /// input `tranche_issuances`.
+    pub fn calculate_weighted_ratios(
+        &self,
+        total_sats: u64,
+        tranche_issuances: &[(usize, u64)],
+        tranche_weights: &[u64],
+    ) -> Vec<(f64, u64)> {
+        let available_sats = self.calculate_available_sats(total_sats);
+
+        // Calculate weighted total: sum(weight_i * issued_ehash_i)
+        let weighted_total: u128 = tranche_issuances
+            .iter()
+            .map(|(tranche_index, issued_ehash)| {
+                let weight = tranche_weights.get(*tranche_index).copied().unwrap_or(0);
+                weight as u128 * *issued_ehash as u128
+            })
+            .sum();
+
+        if weighted_total == 0 {
+            return tranche_issuances.iter().map(|_| (0.0, 0u64)).collect();
+        }
+
+        tranche_issuances
+            .iter()
+            .map(|(tranche_index, issued_ehash)| {
+                let weight = tranche_weights.get(*tranche_index).copied().unwrap_or(0);
+                let weighted_contribution = weight as u128 * *issued_ehash as u128;
+
+                // pool_share * available_sats using integer math with floor division
+                let tranche_available =
+                    (weighted_contribution * available_sats as u128 / weighted_total) as u64;
+
+                let ratio = if *issued_ehash > 0 {
+                    tranche_available as f64 / *issued_ehash as f64
+                } else {
+                    0.0
+                };
+
+                (ratio, tranche_available)
+            })
+            .collect()
+    }
 }
 
 fn default_coinbase_maturity() -> u64 {
@@ -190,5 +239,256 @@ mod tests {
         let available = config.calculate_available_sats(large);
         assert!(available <= large, "available should not exceed input");
         assert_eq!(available, large.saturating_sub(fee));
+    }
+
+    #[test]
+    fn test_weighted_ratios_single_tranche() {
+        let config = KeysetLifecycleConfig::default(); // 2% fee
+
+        // Single tranche with weight 1, same as calculate_ratio
+        let issuances = vec![(0, 1_000_000u64)];
+        let weights = vec![1u64];
+        let results = config.calculate_weighted_ratios(1_000_000, &issuances, &weights);
+
+        assert_eq!(results.len(), 1);
+        let (ratio, available) = results[0];
+        assert_eq!(available, 980_000);
+        assert!((ratio - 0.98).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_weighted_ratios_equal_weights() {
+        let config = KeysetLifecycleConfig::default(); // 2% fee
+
+        // Two tranches, equal weights, equal issuance -> equal split
+        let issuances = vec![(0, 500_000u64), (1, 500_000u64)];
+        let weights = vec![1u64, 1u64];
+        let results = config.calculate_weighted_ratios(1_000_000, &issuances, &weights);
+
+        assert_eq!(results.len(), 2);
+        // Each gets half of 980k = 490k
+        assert_eq!(results[0].1, 490_000);
+        assert_eq!(results[1].1, 490_000);
+        // ratio = 490k / 500k = 0.98
+        assert!((results[0].0 - 0.98).abs() < 0.001);
+        assert!((results[1].0 - 0.98).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_weighted_ratios_unequal_weights() {
+        let config = KeysetLifecycleConfig { mint_fee_percent: 0.0, ..Default::default() };
+
+        // Two tranches with equal issuance but different weights.
+        // Weight 3 and weight 1, each issued 1000 ehash.
+        // weighted_total = 3*1000 + 1*1000 = 4000
+        // tranche 0 share: 3000/4000 = 0.75 -> 750 sats
+        // tranche 1 share: 1000/4000 = 0.25 -> 250 sats
+        let issuances = vec![(0, 1_000u64), (1, 1_000u64)];
+        let weights = vec![3u64, 1u64];
+        let results = config.calculate_weighted_ratios(1_000, &issuances, &weights);
+
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].1, 750);
+        assert_eq!(results[1].1, 250);
+        // ratio for tranche 0: 750/1000 = 0.75
+        assert!((results[0].0 - 0.75).abs() < 0.001);
+        // ratio for tranche 1: 250/1000 = 0.25
+        assert!((results[1].0 - 0.25).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_weighted_ratios_unequal_issuance() {
+        let config = KeysetLifecycleConfig { mint_fee_percent: 0.0, ..Default::default() };
+
+        // Same weight (1), but different issuance amounts.
+        // Tranche 0 issued 3000, tranche 1 issued 1000.
+        // weighted_total = 1*3000 + 1*1000 = 4000
+        // tranche 0 share: 3000/4000 = 0.75 -> 750 sats
+        // tranche 1 share: 1000/4000 = 0.25 -> 250 sats
+        let issuances = vec![(0, 3_000u64), (1, 1_000u64)];
+        let weights = vec![1u64, 1u64];
+        let results = config.calculate_weighted_ratios(1_000, &issuances, &weights);
+
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].1, 750);
+        assert_eq!(results[1].1, 250);
+        // ratio for tranche 0: 750/3000 = 0.25
+        assert!((results[0].0 - 0.25).abs() < 0.001);
+        // ratio for tranche 1: 250/1000 = 0.25
+        assert!((results[1].0 - 0.25).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_weighted_ratios_zero_total_issuance() {
+        let config = KeysetLifecycleConfig::default();
+
+        // All issuances are zero -> weighted_total is 0
+        let issuances = vec![(0, 0u64), (1, 0u64)];
+        let weights = vec![1u64, 2u64];
+        let results = config.calculate_weighted_ratios(1_000_000, &issuances, &weights);
+
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0], (0.0, 0));
+        assert_eq!(results[1], (0.0, 0));
+    }
+
+    #[test]
+    fn test_weighted_ratios_one_tranche_zero_issuance() {
+        let config = KeysetLifecycleConfig { mint_fee_percent: 0.0, ..Default::default() };
+
+        // Tranche 0 has issuance, tranche 1 has none.
+        // weighted_total = 2*1000 + 3*0 = 2000
+        // tranche 0: 2000/2000 * 1000 = 1000 sats
+        // tranche 1: 0/2000 * 1000 = 0 sats
+        let issuances = vec![(0, 1_000u64), (1, 0u64)];
+        let weights = vec![2u64, 3u64];
+        let results = config.calculate_weighted_ratios(1_000, &issuances, &weights);
+
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].1, 1_000);
+        assert!((results[0].0 - 1.0).abs() < 0.001);
+        assert_eq!(results[1].1, 0);
+        assert!((results[1].0 - 0.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_weighted_ratios_floor_division_remainder() {
+        let config = KeysetLifecycleConfig { mint_fee_percent: 0.0, ..Default::default() };
+
+        // Three tranches, equal weights, equal issuance.
+        // 100 sats / 3 = 33 each, remainder 1 sat unclaimed.
+        let issuances = vec![(0, 1_000u64), (1, 1_000u64), (2, 1_000u64)];
+        let weights = vec![1u64, 1u64, 1u64];
+        let results = config.calculate_weighted_ratios(100, &issuances, &weights);
+
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0].1, 33);
+        assert_eq!(results[1].1, 33);
+        assert_eq!(results[2].1, 33);
+        // Total allocated is 99, remainder 1 sat goes unclaimed (operator keeps it)
+        let total_allocated: u64 = results.iter().map(|(_, sats)| sats).sum();
+        assert_eq!(total_allocated, 99);
+        assert!(total_allocated <= 100);
+    }
+
+    #[test]
+    fn test_weighted_ratios_with_fee() {
+        let config = KeysetLifecycleConfig { mint_fee_percent: 10.0, ..Default::default() };
+
+        // 1000 sats, 10% fee -> 900 available
+        // Single tranche gets all 900
+        let issuances = vec![(0, 1_000u64)];
+        let weights = vec![1u64];
+        let results = config.calculate_weighted_ratios(1_000, &issuances, &weights);
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].1, 900);
+        assert!((results[0].0 - 0.9).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_weighted_ratios_empty_input() {
+        let config = KeysetLifecycleConfig::default();
+
+        let issuances: Vec<(usize, u64)> = vec![];
+        let weights = vec![1u64, 2u64];
+        let results = config.calculate_weighted_ratios(1_000_000, &issuances, &weights);
+
+        assert!(results.is_empty());
+    }
+
+    #[test]
+    fn test_weighted_ratios_weight_out_of_bounds() {
+        let config = KeysetLifecycleConfig { mint_fee_percent: 0.0, ..Default::default() };
+
+        // tranche_index 5 is out of bounds for weights vec -> weight defaults to 0
+        // Only tranche 0 has a valid weight.
+        // weighted_total = 1*1000 + 0*1000 = 1000
+        // tranche 0 gets all sats, tranche at index 5 gets nothing.
+        let issuances = vec![(0, 1_000u64), (5, 1_000u64)];
+        let weights = vec![1u64];
+        let results = config.calculate_weighted_ratios(1_000, &issuances, &weights);
+
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].1, 1_000);
+        assert!((results[0].0 - 1.0).abs() < 0.001);
+        assert_eq!(results[1].1, 0);
+        assert!((results[1].0 - 0.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_weighted_ratios_large_weights() {
+        let config = KeysetLifecycleConfig { mint_fee_percent: 0.0, ..Default::default() };
+
+        // Large weights to verify u128 arithmetic doesn't overflow.
+        // weight 1_000_000 * issuance 1_000_000_000 = 10^15, well within u128.
+        let issuances = vec![(0, 1_000_000_000u64), (1, 1_000_000_000u64)];
+        let weights = vec![1_000_000u64, 1_000_000u64];
+        let results =
+            config.calculate_weighted_ratios(2_000_000_000, &issuances, &weights);
+
+        assert_eq!(results.len(), 2);
+        // Equal weights and issuance -> equal split
+        assert_eq!(results[0].1, 1_000_000_000);
+        assert_eq!(results[1].1, 1_000_000_000);
+    }
+
+    #[test]
+    fn test_weighted_ratios_zero_total_sats() {
+        let config = KeysetLifecycleConfig::default();
+
+        // No sats to distribute
+        let issuances = vec![(0, 1_000u64), (1, 2_000u64)];
+        let weights = vec![1u64, 1u64];
+        let results = config.calculate_weighted_ratios(0, &issuances, &weights);
+
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].1, 0);
+        assert_eq!(results[1].1, 0);
+        assert!((results[0].0 - 0.0).abs() < f64::EPSILON);
+        assert!((results[1].0 - 0.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_weighted_ratios_matches_calculate_ratio_single_tranche() {
+        let config = KeysetLifecycleConfig::default(); // 2% fee
+
+        // The weighted version with a single tranche should match calculate_ratio
+        let total_sats = 5_000_000u64;
+        let total_ehash = 2_500_000u64;
+
+        let (expected_ratio, expected_available) = config.calculate_ratio(total_sats, total_ehash);
+
+        let issuances = vec![(0, total_ehash)];
+        let weights = vec![1u64];
+        let results = config.calculate_weighted_ratios(total_sats, &issuances, &weights);
+
+        assert_eq!(results[0].1, expected_available);
+        assert!((results[0].0 - expected_ratio).abs() < 0.0001);
+    }
+
+    #[test]
+    fn test_weighted_ratios_total_allocated_never_exceeds_available() {
+        let config = KeysetLifecycleConfig::default(); // 2% fee
+
+        // Verify invariant: sum of tranche_available <= available_sats
+        let total_sats = 999_999u64;
+        let available = config.calculate_available_sats(total_sats);
+        let issuances = vec![
+            (0, 333u64),
+            (1, 777u64),
+            (2, 111u64),
+            (3, 999u64),
+        ];
+        let weights = vec![7u64, 3u64, 11u64, 2u64];
+        let results = config.calculate_weighted_ratios(total_sats, &issuances, &weights);
+
+        let total_allocated: u64 = results.iter().map(|(_, sats)| sats).sum();
+        assert!(
+            total_allocated <= available,
+            "allocated {} exceeds available {}",
+            total_allocated,
+            available
+        );
     }
 }
