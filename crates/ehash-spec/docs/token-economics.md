@@ -238,7 +238,7 @@ cannot offer.
 | `quote_expiry_secs`        | 86,400 (24h)  | Time before unredeemed quotes expire               |
 | `mint_fee_percent`         | 2.0           | Operator fee deducted before ratio calculation     |
 | `default_min_melt_sats`    | 1,000         | Minimum sats per melt operation                    |
-| `melting_duration_secs`    | 1,209,600 (2w)| Duration of the Melting window before forfeiture   |
+| `melting_expiry_blocks`    | 2,016 blocks  | Melting window before forfeiture (one difficulty epoch) |
 | `coinbase_maturity_blocks` | 100           | Blocks before coinbase funds become spendable      |
 | `ln_liquidity_threshold`   | 1,000,000     | Sats of inbound LN required to trigger rotation    |
 | `difficulty_tranches`      | Single band `[0.0, 1.0)` | Array of tranche definitions             |

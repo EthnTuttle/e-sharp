@@ -25,15 +25,15 @@ use tracing::{info, warn};
 /// Timeout for the entire test.
 const TEST_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Very short melting window so the test doesn't have to wait 2 weeks.
-const MELTING_DURATION_SECS: u64 = 5;
+/// Very short melting window (in blocks) so the test doesn't have to mine 2016 blocks.
+const MELTING_EXPIRY_BLOCKS: u64 = 5;
 
 /// Poll interval for the mint's maintenance task (must be << TEST_TIMEOUT).
 const CHECK_INTERVAL_SECS: u64 = 2;
 
 /// How long to wait after "melting" for "expired" to appear.
-const EXPIRY_WAIT: Duration =
-    Duration::from_secs(MELTING_DURATION_SECS + CHECK_INTERVAL_SECS + 15);
+/// With regtest block generation this should be fast, but allow time for propagation.
+const EXPIRY_WAIT: Duration = Duration::from_secs(CHECK_INTERVAL_SECS + 30);
 
 /// E2E test: tokens not redeemed within the melting window are forfeited (keyset → expired).
 #[tokio::test]
@@ -54,7 +54,7 @@ async fn test_melting_keyset_expires() -> anyhow::Result<()> {
         config.mujina.forced_rate = 10;
         config.mujina.threads = 1;
         // Shorten keyset lifecycle timers so expiry happens within the test window
-        config.ehash_mint.melting_duration_secs = Some(MELTING_DURATION_SECS);
+        config.ehash_mint.melting_expiry_blocks = Some(MELTING_EXPIRY_BLOCKS);
         config.ehash_mint.state_check_interval_secs = Some(CHECK_INTERVAL_SECS);
 
         info!("Starting ehash-dev environment (with CLN, short melting window)...");
@@ -138,8 +138,8 @@ async fn test_melting_keyset_expires() -> anyhow::Result<()> {
                 }
             };
         info!(
-            "Keyset {} entered 'melting' — waiting for expiry ({} secs)...",
-            melting_keyset.keyset_id, MELTING_DURATION_SECS
+            "Keyset {} entered 'melting' — waiting for expiry ({} blocks)...",
+            melting_keyset.keyset_id, MELTING_EXPIRY_BLOCKS
         );
 
         // Phase 3: Wait for the melting window to expire without redeeming anything

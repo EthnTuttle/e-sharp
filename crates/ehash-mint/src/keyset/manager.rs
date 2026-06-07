@@ -533,6 +533,13 @@ impl KeysetLifecycleManager {
         // Calculate ratio
         let (ratio, available_sats) = self.config.calculate_ratio(payout_sats, total_ehash);
 
+        // Get current chain tip height for block-based expiry
+        let current_height = self
+            .latest_chain_tip()
+            .await
+            .map(|(h, _)| h)
+            .unwrap_or(0);
+
         info!(
             keyset_id = %keyset_id,
             payout_sats = payout_sats,
@@ -540,6 +547,7 @@ impl KeysetLifecycleManager {
             ratio = ratio,
             available_sats = available_sats,
             bucketed_count = bucketed_keysets.len(),
+            entered_at_height = current_height,
             "Transitioning to Melting"
         );
 
@@ -550,6 +558,7 @@ impl KeysetLifecycleManager {
             total_ehash,
             self.config.default_min_melt_sats,
             bucketed_keysets.clone(),
+            current_height,
         )?;
         self.store.update(lifecycle).await?;
 
@@ -562,6 +571,7 @@ impl KeysetLifecycleManager {
                     total_ehash,
                     self.config.default_min_melt_sats,
                     bucketed_keysets.clone(),
+                    current_height,
                 )?;
                 self.store.update(orphan).await?;
             }
@@ -601,20 +611,29 @@ impl KeysetLifecycleManager {
     }
 
     /// Check for expired keysets and transition them.
+    /// Expiry is block-height-based: keysets expire after `melting_expiry_blocks`
+    /// blocks have passed since they entered the Melting state.
     pub async fn check_expiry(&self) -> Result<Vec<KeysetId>, ManagerError> {
-        let now = current_timestamp();
+        let current_height = self
+            .latest_chain_tip()
+            .await
+            .map(|(h, _)| h)
+            .unwrap_or(0);
+
         let melting = self.store.get_melting().await;
         let mut expired = Vec::new();
 
         for mut lifecycle in melting {
-            if let KeysetState::Melting { entered_at, .. } = &lifecycle.state {
-                let elapsed = now.saturating_sub(*entered_at);
+            if let KeysetState::Melting { entered_at_height, .. } = &lifecycle.state {
+                let blocks_elapsed = current_height.saturating_sub(*entered_at_height);
 
-                if elapsed >= self.config.melting_duration_secs {
+                if blocks_elapsed >= self.config.melting_expiry_blocks {
                     info!(
                         keyset_id = %lifecycle.keyset_id,
-                        elapsed_secs = elapsed,
-                        "Keyset melting period expired"
+                        blocks_elapsed = blocks_elapsed,
+                        entered_at_height = entered_at_height,
+                        current_height = current_height,
+                        "Keyset melting period expired (block-based)"
                     );
 
                     lifecycle.transition_to_expired()?;
@@ -684,18 +703,18 @@ impl KeysetLifecycleManager {
                 min_melt_sats,
                 available_sats,
                 paid_out_sats,
-                entered_at,
+                entered_at_height,
                 ..
             } => {
                 let remaining_sats = available_sats.saturating_sub(*paid_out_sats);
-                let expires_at = entered_at + self.config.melting_duration_secs;
+                let expires_at_height = entered_at_height + self.config.melting_expiry_blocks;
 
                 Ok(Some(MeltInfo {
                     keyset_id: keyset_id.clone(),
                     ehash_to_sat_ratio: *ehash_to_sat_ratio,
                     min_melt_sats: *min_melt_sats,
                     remaining_sats,
-                    expires_at,
+                    expires_at_height,
                 }))
             }
             _ => Ok(None),
@@ -762,7 +781,7 @@ pub struct MeltInfo {
     pub ehash_to_sat_ratio: f64,
     pub min_melt_sats: u64,
     pub remaining_sats: u64,
-    pub expires_at: u64,
+    pub expires_at_height: u64,
 }
 
 /// Report from maintenance task.
@@ -811,7 +830,7 @@ mod tests {
     fn test_config() -> KeysetLifecycleConfig {
         KeysetLifecycleConfig {
             coinbase_maturity_blocks: 100,
-            melting_duration_secs: 60, // 1 minute for testing
+            melting_expiry_blocks: 10, // 10 blocks for testing
             ln_liquidity_threshold_sats: 100_000,
             mint_fee_percent: 2.0,
             default_min_melt_sats: 1000,
@@ -1072,7 +1091,7 @@ mod tests {
         // Create manager with mock coinbase value
         let config = KeysetLifecycleConfig {
             coinbase_maturity_blocks: 5, // Short for testing
-            melting_duration_secs: 60,
+            melting_expiry_blocks: 10,
             ln_liquidity_threshold_sats: 100_000,
             mint_fee_percent: 2.0,
             default_min_melt_sats: 1000,

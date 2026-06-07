@@ -118,7 +118,7 @@ path = "./ehash-mint.db"
 
 # [keyset]
 # coinbase_maturity_blocks = 100     # Blocks before coinbase is spendable
-# melting_duration_secs = 1209600    # 2 weeks melting window
+# melting_expiry_blocks = 2016       # One difficulty epoch (~2 weeks) melting window
 # ln_liquidity_threshold_sats = 1000000  # 0.01 BTC triggers keyset rotation
 # mint_fee_percent = 2.0             # 2% fee on minted tokens
 # default_min_melt_sats = 1000       # Minimum melt amount in sats
@@ -169,7 +169,7 @@ format = "text"
 
 # [keyset]
 # coinbase_maturity_blocks = 100
-# melting_duration_secs = 1209600
+# melting_expiry_blocks = 2016
 # ln_liquidity_threshold_sats = 1000000
 # mint_fee_percent = 2.0
 # default_min_melt_sats = 1000

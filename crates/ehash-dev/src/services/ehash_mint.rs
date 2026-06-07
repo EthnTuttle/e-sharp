@@ -89,13 +89,13 @@ format = "text"
         );
 
         // Add keyset lifecycle overrides if configured (used in tests to shorten expiry/maturity)
-        if self.config.melting_duration_secs.is_some()
+        if self.config.melting_expiry_blocks.is_some()
             || self.config.state_check_interval_secs.is_some()
             || self.config.coinbase_maturity_blocks.is_some()
         {
             let mut keyset_section = "\n[keyset]\n".to_string();
-            if let Some(d) = self.config.melting_duration_secs {
-                keyset_section.push_str(&format!("melting_duration_secs = {}\n", d));
+            if let Some(b) = self.config.melting_expiry_blocks {
+                keyset_section.push_str(&format!("melting_expiry_blocks = {}\n", b));
             }
             if let Some(i) = self.config.state_check_interval_secs {
                 keyset_section.push_str(&format!("state_check_interval_secs = {}\n", i));

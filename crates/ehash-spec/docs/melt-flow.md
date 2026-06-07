@@ -10,7 +10,7 @@ Before a melt can succeed, all of the following must hold:
 
 - The target keyset is in the **Melting** state (transitioned after a payout
   event funds the keyset).
-- The melt window has not expired (`now <= entered_at + melting_duration_secs`).
+- The melt window has not expired (`current_height <= entered_at_height + melting_expiry_blocks`).
 - The mint's embedded LDK Lightning node is running with at least one open
   channel (required for bolt11 payouts; internal swaps do not need LN).
 - The user holds ehash tokens issued under the target keyset and has a BOLT11
@@ -70,7 +70,7 @@ executing any payment.
    is `available_sats - paid_out_sats`.
 
 6. **Validate expiry** -- `now <= expires_at`. The melt window is bounded by
-   `melting_duration_secs` from keyset entry into Melting.
+   `melting_expiry_blocks` from keyset entry into Melting.
 
 7. **Estimate LN fee** -- If a `bolt11` invoice is provided and an LN backend
    exists, delegate to `CdkLdkNode::get_payment_quote()` with `Bolt11` options

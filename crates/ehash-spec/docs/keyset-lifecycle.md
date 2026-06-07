@@ -28,7 +28,7 @@ tranche that contains its difficulty ratio.
        └─────────────>│   MELTING   │   [bucketed with next confirmed block]
                       └─────────────┘
                              │
-                             │ [melting_duration_secs exceeded]
+                             │ [melting_expiry_blocks exceeded]
                              v
                       ┌─────────────┐
                       │   EXPIRED   │
@@ -111,7 +111,7 @@ redemption.
 - Transition to Expired (timeout)
 
 **Transition preconditions**:
-- To Expired: `now - entered_at >= melting_duration_secs`
+- To Expired: `now - entered_at >= melting_expiry_blocks`
 
 ### Expired
 
@@ -265,7 +265,7 @@ all orphaned keysets resolve together.
 ## Melting Window
 
 The melting window is time-limited. Default duration is 1,209,600 seconds
-(2 weeks), configured via `melting_duration_secs`.
+(2 weeks), configured via `melting_expiry_blocks`.
 
 During the window:
 - `remaining_sats = available_sats - paid_out_sats`
@@ -273,7 +273,7 @@ During the window:
 - Each redemption checks `sat_amount >= min_melt_sats`
 - `paid_out_sats` and `redeemed_ehash` are incremented atomically
 
-The `expires_at` timestamp is `entered_at + melting_duration_secs`. After
+The `expires_at` timestamp is `entered_at + melting_expiry_blocks`. After
 expiry the keyset transitions to Expired and no further redemptions are
 accepted.
 
@@ -295,7 +295,7 @@ All fields of `KeysetLifecycleConfig` with types and defaults:
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `coinbase_maturity_blocks` | `u64` | `100` | Confirmations required before coinbase is spendable (Bitcoin consensus rule) |
-| `melting_duration_secs` | `u64` | `1,209,600` | Melting window duration (2 weeks) |
+| `melting_expiry_blocks` | `u64` | `1,209,600` | Melting window duration (2 weeks) |
 | `ln_liquidity_threshold_sats` | `u64` | `1,000,000` | Minimum LN payment to trigger rotation (1M sats / 0.01 BTC) |
 | `mint_fee_percent` | `f64` | `2.0` | Fee deducted before ratio calculation (2%) |
 | `default_min_melt_sats` | `u64` | `1,000` | Minimum redemption amount per melt operation |

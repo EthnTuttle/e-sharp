@@ -53,6 +53,8 @@ pub enum KeysetState {
         min_melt_sats: u64,
         /// Unix timestamp when MELTING started
         entered_at: u64,
+        /// Block height when MELTING started (used for block-based expiry)
+        entered_at_height: u64,
         /// Orphaned keysets sharing this payout
         bucketed_keysets: Vec<KeysetId>,
         /// Sats that have been paid out so far
@@ -344,6 +346,7 @@ impl KeysetLifecycle {
         total_ehash: u64,
         min_melt_sats: u64,
         bucketed_keysets: Vec<KeysetId>,
+        entered_at_height: u64,
     ) -> Result<(), StateTransitionError> {
         // Can transition from Calculating or Orphaned
         match &self.state {
@@ -364,6 +367,7 @@ impl KeysetLifecycle {
             total_ehash,
             min_melt_sats,
             entered_at: current_timestamp(),
+            entered_at_height,
             bucketed_keysets,
             paid_out_sats: 0,
             redeemed_ehash: 0,
@@ -569,7 +573,7 @@ mod tests {
             .transition_to_calculating_block(test_block_hash(), test_prev_hash(), 100)
             .unwrap();
         lifecycle
-            .transition_to_melting(0.98, 980_000, 1_000_000, 1000, vec![])
+            .transition_to_melting(0.98, 980_000, 1_000_000, 1000, vec![], 200)
             .unwrap();
 
         assert!(lifecycle.state.is_melting());
@@ -585,7 +589,7 @@ mod tests {
             .transition_to_calculating_block(test_block_hash(), test_prev_hash(), 100)
             .unwrap();
         lifecycle
-            .transition_to_melting(0.98, 980_000, 1_000_000, 1000, vec![])
+            .transition_to_melting(0.98, 980_000, 1_000_000, 1000, vec![], 200)
             .unwrap();
 
         // Redeem 100k ehash for 98k sats
@@ -601,7 +605,7 @@ mod tests {
             .transition_to_calculating_block(test_block_hash(), test_prev_hash(), 100)
             .unwrap();
         lifecycle
-            .transition_to_melting(0.98, 980_000, 1_000_000, 1000, vec![])
+            .transition_to_melting(0.98, 980_000, 1_000_000, 1000, vec![], 200)
             .unwrap();
 
         // Try to redeem more than available
@@ -620,7 +624,7 @@ mod tests {
             .transition_to_calculating_block(test_block_hash(), test_prev_hash(), 100)
             .unwrap();
         lifecycle
-            .transition_to_melting(0.98, 980_000, 1_000_000, 1000, vec![])
+            .transition_to_melting(0.98, 980_000, 1_000_000, 1000, vec![], 200)
             .unwrap();
 
         // Redeem some

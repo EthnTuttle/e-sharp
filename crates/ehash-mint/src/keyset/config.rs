@@ -11,10 +11,11 @@ pub struct KeysetLifecycleConfig {
     #[serde(default = "default_coinbase_maturity")]
     pub coinbase_maturity_blocks: u64,
 
-    /// How long users have to melt tokens after keyset enters MELTING state.
-    /// After this duration, unredeemed tokens are forfeited.
-    #[serde(default = "default_melting_duration")]
-    pub melting_duration_secs: u64,
+    /// How many blocks users have to melt tokens after keyset enters MELTING state.
+    /// After this many blocks, unredeemed tokens are forfeited.
+    /// Default: 2016 blocks (~2 weeks / one difficulty epoch).
+    #[serde(default = "default_melting_expiry_blocks")]
+    pub melting_expiry_blocks: u64,
 
     /// Minimum LN payment amount (in sats) required to trigger keyset rotation.
     /// Payments below this threshold are accumulated but don't trigger rotation.
@@ -49,7 +50,7 @@ impl Default for KeysetLifecycleConfig {
     fn default() -> Self {
         Self {
             coinbase_maturity_blocks: default_coinbase_maturity(),
-            melting_duration_secs: default_melting_duration(),
+            melting_expiry_blocks: default_melting_expiry_blocks(),
             ln_liquidity_threshold_sats: default_ln_threshold(),
             mint_fee_percent: default_mint_fee(),
             default_min_melt_sats: default_min_melt(),
@@ -160,8 +161,8 @@ fn default_coinbase_maturity() -> u64 {
     100 // Bitcoin consensus rule
 }
 
-fn default_melting_duration() -> u64 {
-    1_209_600 // 2 weeks in seconds
+fn default_melting_expiry_blocks() -> u64 {
+    2016 // One difficulty epoch (~2 weeks)
 }
 
 fn default_ln_threshold() -> u64 {
@@ -188,7 +189,7 @@ mod tests {
     fn test_default_config() {
         let config = KeysetLifecycleConfig::default();
         assert_eq!(config.coinbase_maturity_blocks, 100);
-        assert_eq!(config.melting_duration_secs, 1_209_600);
+        assert_eq!(config.melting_expiry_blocks, 2016);
         assert_eq!(config.ln_liquidity_threshold_sats, 1_000_000);
         assert!((config.mint_fee_percent - 2.0).abs() < f64::EPSILON);
         assert_eq!(config.default_min_melt_sats, 1000);

@@ -177,13 +177,14 @@ impl MintPayment for EhashMeltPayment {
             }
         };
 
-        // Get keyset melt info
-        let melt_info = self
-            .keyset_manager
-            .read()
-            .await
+        // Get keyset manager reference
+        let manager_guard = self.keyset_manager.read().await;
+        let manager = manager_guard
             .as_ref()
-            .ok_or_else(|| PaymentError::Custom("keyset manager not initialized".to_string()))?
+            .ok_or_else(|| PaymentError::Custom("keyset manager not initialized".to_string()))?;
+
+        // Get keyset melt info
+        let melt_info = manager
             .get_melt_info(&keyset_id)
             .await
             .map_err(|e| PaymentError::Custom(format!("Failed to get melt info: {}", e)))?
@@ -218,17 +219,21 @@ impl MintPayment for EhashMeltPayment {
             )));
         }
 
-        // Check expiry
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        if now > melt_info.expires_at {
+        // Check block-based expiry
+        let current_height = manager
+            .latest_chain_tip()
+            .await
+            .map(|(h, _)| h)
+            .unwrap_or(0);
+        if current_height > melt_info.expires_at_height {
             return Err(PaymentError::Custom(format!(
-                "Keyset {} melt window has expired",
-                keyset_id
+                "Keyset {} melt window has expired (current block {} > expiry block {})",
+                keyset_id, current_height, melt_info.expires_at_height
             )));
         }
+
+        // Drop guard before acquiring other locks
+        drop(manager_guard);
 
         // If we have a bolt11 request and LN backend, get the actual fee estimate.
         // CdkLdkNode::get_payment_quote() only handles Bolt11 options (not Custom),
@@ -304,13 +309,14 @@ impl MintPayment for EhashMeltPayment {
             }
         };
 
-        // Get keyset melt info (re-validate state)
-        let melt_info = self
-            .keyset_manager
-            .read()
-            .await
+        // Get keyset manager reference
+        let manager_guard = self.keyset_manager.read().await;
+        let manager = manager_guard
             .as_ref()
-            .ok_or_else(|| PaymentError::Custom("keyset manager not initialized".to_string()))?
+            .ok_or_else(|| PaymentError::Custom("keyset manager not initialized".to_string()))?;
+
+        // Get keyset melt info (re-validate state)
+        let melt_info = manager
             .get_melt_info(&keyset_id)
             .await
             .map_err(|e| PaymentError::Custom(format!("Failed to get melt info: {}", e)))?
@@ -336,16 +342,21 @@ impl MintPayment for EhashMeltPayment {
             )));
         }
 
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        if now > melt_info.expires_at {
+        // Check block-based expiry
+        let current_height = manager
+            .latest_chain_tip()
+            .await
+            .map(|(h, _)| h)
+            .unwrap_or(0);
+        if current_height > melt_info.expires_at_height {
             return Err(PaymentError::Custom(format!(
-                "Keyset {} melt window has expired",
-                keyset_id
+                "Keyset {} melt window has expired (current block {} > expiry block {})",
+                keyset_id, current_height, melt_info.expires_at_height
             )));
         }
+
+        // Drop manager guard before acquiring other locks
+        drop(manager_guard);
 
         // If we have an LN backend and bolt11 request, pay the invoice first
         // Only record redemption AFTER successful payment to avoid inconsistent state
@@ -529,7 +540,7 @@ mod tests {
 
     fn test_config() -> KeysetLifecycleConfig {
         KeysetLifecycleConfig {
-            melting_duration_secs: 86400,
+            melting_expiry_blocks: 144,
             ..Default::default()
         }
     }
@@ -585,7 +596,7 @@ mod tests {
         let store = Arc::new(KeysetStore::new_in_memory());
         let mut lc = KeysetLifecycle::new_active(keyset_id.to_string(), 0);
         lc.transition_to_calculating_ln([1u8; 32], available_sats).unwrap();
-        lc.transition_to_melting(ratio, available_sats, total_ehash, min_melt_sats, vec![])
+        lc.transition_to_melting(ratio, available_sats, total_ehash, min_melt_sats, vec![], 100)
             .unwrap();
         store.upsert(lc).await.unwrap();
         store

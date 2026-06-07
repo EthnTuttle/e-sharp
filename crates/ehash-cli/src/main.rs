@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand};
 use ehash_cli::client::{MintClient, QuoteState};
 use ehash_cli::config::{get_mint_url, load_config, save_config};
 use ehash_cli::melt::{
-    calculate_meltable_balance, format_time_remaining, list_meltable_keysets,
+    calculate_meltable_balance, format_blocks_remaining, list_meltable_keysets,
 };
 use ehash_cli::mint::{token_store_path, MintRedeemer, StoredProof, TokenStore};
 use ehash_cli::wallet::{load_wallet_from, save_wallet_to, wallet_exists_at, Wallet};
@@ -591,7 +591,7 @@ async fn handle_melt_command(command: MeltCommands, wallet_path: &PathBuf) -> Re
                         melt_info.ehash_to_sat_ratio,
                         melt_info.remaining_sats,
                         melt_info.min_melt_sats,
-                        format_time_remaining(melt_info.expires_at)
+                        format!("block {}", melt_info.expires_at_height)
                     );
                 }
             }

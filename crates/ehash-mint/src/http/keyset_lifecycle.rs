@@ -54,10 +54,10 @@ pub struct MeltInfoResponse {
     pub remaining_sats: u64,
     /// Minimum melt amount in sats
     pub min_melt_sats: u64,
-    /// Unix timestamp when keyset entered Melting
-    pub entered_at: u64,
-    /// Unix timestamp when melt window expires
-    pub expires_at: u64,
+    /// Block height when keyset entered Melting
+    pub entered_at_height: u64,
+    /// Block height at which melt window expires
+    pub expires_at_height: u64,
     /// Keyset IDs bucketed with this payout (orphaned keysets)
     pub bucketed_keysets: Vec<String>,
 }
@@ -78,7 +78,7 @@ pub async fn get_keysets_lifecycle(
                 ehash_to_sat_ratio,
                 available_sats,
                 min_melt_sats,
-                entered_at,
+                entered_at_height,
                 bucketed_keysets,
                 paid_out_sats,
                 redeemed_ehash,
@@ -86,7 +86,7 @@ pub async fn get_keysets_lifecycle(
             } = &lifecycle.state
             {
                 let remaining_sats = available_sats.saturating_sub(*paid_out_sats);
-                let expires_at = entered_at + state.manager.config().melting_duration_secs;
+                let expires_at_height = entered_at_height + state.manager.config().melting_expiry_blocks;
 
                 (
                     Some(MeltInfoResponse {
@@ -94,8 +94,8 @@ pub async fn get_keysets_lifecycle(
                         available_sats: *available_sats,
                         remaining_sats,
                         min_melt_sats: *min_melt_sats,
-                        entered_at: *entered_at,
-                        expires_at,
+                        entered_at_height: *entered_at_height,
+                        expires_at_height,
                         bucketed_keysets: bucketed_keysets.clone(),
                     }),
                     *redeemed_ehash,
@@ -132,7 +132,7 @@ pub async fn get_keyset_lifecycle(
                 ehash_to_sat_ratio,
                 available_sats,
                 min_melt_sats,
-                entered_at,
+                entered_at_height,
                 bucketed_keysets,
                 paid_out_sats,
                 redeemed_ehash,
@@ -140,7 +140,7 @@ pub async fn get_keyset_lifecycle(
             } = &lifecycle.state
             {
                 let remaining_sats = available_sats.saturating_sub(*paid_out_sats);
-                let expires_at = entered_at + state.manager.config().melting_duration_secs;
+                let expires_at_height = entered_at_height + state.manager.config().melting_expiry_blocks;
 
                 (
                     Some(MeltInfoResponse {
@@ -148,8 +148,8 @@ pub async fn get_keyset_lifecycle(
                         available_sats: *available_sats,
                         remaining_sats,
                         min_melt_sats: *min_melt_sats,
-                        entered_at: *entered_at,
-                        expires_at,
+                        entered_at_height: *entered_at_height,
+                        expires_at_height,
                         bucketed_keysets: bucketed_keysets.clone(),
                     }),
                     *redeemed_ehash,

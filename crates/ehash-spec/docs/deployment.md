@@ -175,7 +175,7 @@ quote_expiry_secs = 86400
 
 [keyset]
 coinbase_maturity_blocks = 100
-melting_duration_secs = 1209600      # 2 weeks
+melting_expiry_blocks = 1209600      # 2 weeks
 mint_fee_percent = 2.0
 state_check_interval_secs = 60
 

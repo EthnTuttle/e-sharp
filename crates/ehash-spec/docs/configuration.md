@@ -111,7 +111,7 @@ Keyset lifecycle state machine parameters.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `coinbase_maturity_blocks` | u64 | `100` | Blocks before coinbase is spendable (Bitcoin consensus rule) |
-| `melting_duration_secs` | u64 | `1209600` | Duration of MELTING state in seconds (2 weeks) |
+| `melting_expiry_blocks` | u64 | `2016` | Melting window in blocks (one difficulty epoch, ~2 weeks) |
 | `ln_liquidity_threshold_sats` | u64 | `1000000` | LN payment threshold to trigger keyset rotation (1M sats) |
 | `mint_fee_percent` | f64 | `2.0` | Fee percentage deducted from payout before ratio calculation |
 | `default_min_melt_sats` | u64 | `1000` | Minimum melt amount in sats per keyset |
@@ -124,7 +124,7 @@ Keyset lifecycle state machine parameters.
 2. When a block is found (solo) or LN payment exceeds threshold (pool), keyset
    rotates to `MATURING` and a new keyset becomes active.
 3. After `coinbase_maturity_blocks` confirmations, keyset transitions to `MELTING`.
-4. Miners have `melting_duration_secs` to redeem tokens at the calculated ratio.
+4. Miners have `melting_expiry_blocks` blocks to redeem tokens at the calculated ratio.
 5. After the melting window expires, keyset is `EXPIRED`.
 
 The payout ratio is: `(total_sats - fee) / total_ehash_issued`.
@@ -182,7 +182,7 @@ min_fee = 10
 
 [keyset]
 coinbase_maturity_blocks = 100
-melting_duration_secs = 1209600
+melting_expiry_blocks = 1209600
 ln_liquidity_threshold_sats = 1000000
 mint_fee_percent = 2.0
 default_min_melt_sats = 1000

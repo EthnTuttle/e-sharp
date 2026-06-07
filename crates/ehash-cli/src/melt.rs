@@ -35,10 +35,10 @@ pub struct MeltInfo {
     pub remaining_sats: u64,
     /// Minimum melt amount in sats
     pub min_melt_sats: u64,
-    /// Unix timestamp when keyset entered Melting
-    pub entered_at: u64,
-    /// Unix timestamp when melt window expires
-    pub expires_at: u64,
+    /// Block height when keyset entered Melting
+    pub entered_at_height: u64,
+    /// Block height at which melt window expires
+    pub expires_at_height: u64,
     /// Keyset IDs bucketed with this payout
     #[serde(default)]
     pub bucketed_keysets: Vec<String>,
@@ -371,26 +371,25 @@ pub fn format_timestamp(ts: u64) -> String {
         .unwrap_or_else(|| ts.to_string())
 }
 
-/// Format duration until expiry
-pub fn format_time_remaining(expires_at: u64) -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-
-    if expires_at <= now {
+/// Format blocks remaining until expiry
+pub fn format_blocks_remaining(expires_at_height: u64, current_height: u64) -> String {
+    if current_height >= expires_at_height {
         return "EXPIRED".to_string();
     }
 
-    let remaining = expires_at - now;
-    if remaining < 60 {
-        format!("{}s", remaining)
-    } else if remaining < 3600 {
-        format!("{}m", remaining / 60)
-    } else if remaining < 86400 {
-        format!("{}h {}m", remaining / 3600, (remaining % 3600) / 60)
+    let remaining = expires_at_height - current_height;
+    format!("{} blocks (~{})", remaining, format_block_duration(remaining))
+}
+
+/// Approximate block count as human-readable time (~10min per block)
+fn format_block_duration(blocks: u64) -> String {
+    let minutes = blocks * 10;
+    if minutes < 60 {
+        format!("{}m", minutes)
+    } else if minutes < 1440 {
+        format!("{}h", minutes / 60)
     } else {
-        format!("{}d {}h", remaining / 86400, (remaining % 86400) / 3600)
+        format!("{}d", minutes / 1440)
     }
 }
 
@@ -399,21 +398,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_format_time_remaining() {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
+    fn test_format_blocks_remaining() {
+        // Current height past expiry
+        assert_eq!(format_blocks_remaining(100, 200), "EXPIRED");
+        assert_eq!(format_blocks_remaining(100, 100), "EXPIRED");
 
-        // Past timestamp
-        assert_eq!(format_time_remaining(now - 100), "EXPIRED");
+        // 6 blocks remaining (~1h)
+        let result = format_blocks_remaining(106, 100);
+        assert!(result.contains("6 blocks"));
+        assert!(result.contains("1h"));
 
-        // Future timestamps (can't test exact values due to timing)
-        let result = format_time_remaining(now + 30);
-        assert!(result.ends_with('s'));
-
-        let result = format_time_remaining(now + 3600);
-        assert!(result.contains('m'));
+        // 144 blocks remaining (~1d)
+        let result = format_blocks_remaining(244, 100);
+        assert!(result.contains("144 blocks"));
+        assert!(result.contains("1d"));
     }
 
     #[test]
@@ -429,8 +427,8 @@ mod tests {
                     available_sats: 1000,
                     remaining_sats: 1000,
                     min_melt_sats: 10,
-                    entered_at: 0,
-                    expires_at: u64::MAX,
+                    entered_at_height: 100,
+                    expires_at_height: u64::MAX,
                     bucketed_keysets: vec![],
                 }),
             },

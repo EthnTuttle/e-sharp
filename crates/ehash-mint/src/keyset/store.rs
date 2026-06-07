@@ -439,6 +439,7 @@ fn create_tables(conn: &Connection) -> Result<(), StoreError> {
             total_ehash        INTEGER NOT NULL,
             min_melt_sats      INTEGER NOT NULL,
             entered_at         INTEGER NOT NULL,
+            entered_at_height  INTEGER NOT NULL DEFAULT 0,
             paid_out_sats      INTEGER NOT NULL DEFAULT 0,
             redeemed_ehash     INTEGER NOT NULL DEFAULT 0
         );
@@ -615,15 +616,15 @@ fn fetch_state(
 
         "melting" => {
             let (ratio, available_sats, total_ehash, min_melt_sats,
-                 entered_at, paid_out_sats, redeemed_ehash): (f64, u64, u64, u64, u64, u64, u64) =
+                 entered_at, entered_at_height, paid_out_sats, redeemed_ehash): (f64, u64, u64, u64, u64, u64, u64, u64) =
                 conn.query_row(
                     "SELECT ehash_to_sat_ratio, available_sats, total_ehash, min_melt_sats,
-                            entered_at, paid_out_sats, redeemed_ehash
+                            entered_at, entered_at_height, paid_out_sats, redeemed_ehash
                      FROM ehash_keyset_melting WHERE keyset_id = ?1",
                     params![keyset_id],
                     |r| Ok((
                         r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?,
-                        r.get(4)?, r.get(5)?, r.get(6)?,
+                        r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?,
                     )),
                 )
                 .map_err(StoreError::from_db)?;
@@ -645,6 +646,7 @@ fn fetch_state(
                 total_ehash,
                 min_melt_sats,
                 entered_at,
+                entered_at_height,
                 bucketed_keysets,
                 paid_out_sats,
                 redeemed_ehash,
@@ -812,6 +814,7 @@ fn write_lifecycle(
             total_ehash,
             min_melt_sats,
             entered_at,
+            entered_at_height,
             bucketed_keysets,
             paid_out_sats,
             redeemed_ehash,
@@ -819,19 +822,20 @@ fn write_lifecycle(
             tx.execute(
                 "INSERT INTO ehash_keyset_melting
                      (keyset_id, ehash_to_sat_ratio, available_sats, total_ehash,
-                      min_melt_sats, entered_at, paid_out_sats, redeemed_ehash)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+                      min_melt_sats, entered_at, entered_at_height, paid_out_sats, redeemed_ehash)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
                  ON CONFLICT(keyset_id) DO UPDATE SET
                      ehash_to_sat_ratio=excluded.ehash_to_sat_ratio,
                      available_sats=excluded.available_sats,
                      total_ehash=excluded.total_ehash,
                      min_melt_sats=excluded.min_melt_sats,
                      entered_at=excluded.entered_at,
+                     entered_at_height=excluded.entered_at_height,
                      paid_out_sats=excluded.paid_out_sats,
                      redeemed_ehash=excluded.redeemed_ehash",
                 params![
                     lc.keyset_id, ehash_to_sat_ratio, available_sats, total_ehash,
-                    min_melt_sats, entered_at, paid_out_sats, redeemed_ehash
+                    min_melt_sats, entered_at, entered_at_height, paid_out_sats, redeemed_ehash
                 ],
             )
             .map_err(StoreError::from_db)?;
@@ -1193,7 +1197,7 @@ mod tests {
 
         let mut lc = KeysetLifecycle::new_active("ks".to_string(), 0);
         lc.transition_to_calculating_block([0x01; 32], [0x02; 32], 10).unwrap();
-        lc.transition_to_melting(0.98, 980_000, 1_000_000, 1000, vec!["orphan_ks".to_string()])
+        lc.transition_to_melting(0.98, 980_000, 1_000_000, 1000, vec!["orphan_ks".to_string()], 10)
             .unwrap();
         store.upsert(lc).await.unwrap();
 
@@ -1214,7 +1218,7 @@ mod tests {
         let mut lc = KeysetLifecycle::new_active("ks".to_string(), 0);
         lc.record_issued(1_000_000);
         lc.transition_to_calculating_block([0x01; 32], [0x02; 32], 10).unwrap();
-        lc.transition_to_melting(0.98, 980_000, 1_000_000, 1000, vec![]).unwrap();
+        lc.transition_to_melting(0.98, 980_000, 1_000_000, 1000, vec![], 10).unwrap();
         lc.record_redemption(100_000, 98_000).unwrap();
         lc.transition_to_expired().unwrap();
         store.upsert(lc).await.unwrap();
@@ -1237,7 +1241,7 @@ mod tests {
         store.upsert(lc.clone()).await.unwrap();
 
         // Transition to melting — calculating row should be cleaned up
-        lc.transition_to_melting(1.0, 1000, 1000, 10, vec![]).unwrap();
+        lc.transition_to_melting(1.0, 1000, 1000, 10, vec![], 10).unwrap();
         store.update(lc).await.unwrap();
 
         let conn = store.conn.lock().unwrap();
