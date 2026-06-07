@@ -246,6 +246,9 @@
             # Testing
             netcat-gnu
 
+            # Android development
+            android-tools
+
             # Lightning (for melt payouts)
             lnd
             clightning
