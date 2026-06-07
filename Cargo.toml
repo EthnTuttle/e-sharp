@@ -6,6 +6,7 @@ members = [
     "crates/ehash-dev",
     "crates/ehash-mint",
     "crates/ehash-mobile-core",
+    "crates/ehash-mobile-protocol",
     "crates/ehash-spec",
     "crates/ehash-sv2",
     "crates/ehash-tests",
@@ -29,6 +30,7 @@ ehash-core = { path = "crates/ehash-core" }
 ehash-cli = { path = "crates/ehash-cli" }
 ehash-dev = { path = "crates/ehash-dev" }
 ehash-mint = { path = "crates/ehash-mint" }
+ehash-mobile-protocol = { path = "crates/ehash-mobile-protocol" }
 ehash-sv2 = { path = "crates/ehash-sv2" }
 portalloc = { path = "crates/portalloc" }
 

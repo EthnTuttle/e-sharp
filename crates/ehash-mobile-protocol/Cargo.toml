@@ -1,0 +1,10 @@
+[package]
+name = "ehash-mobile-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared protocol types for ehash mobile ↔ daemon communication"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }

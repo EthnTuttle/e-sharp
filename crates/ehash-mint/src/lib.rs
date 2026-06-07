@@ -71,6 +71,7 @@ pub mod http;
 pub mod keyset;
 pub mod ldk;
 pub mod mint;
+pub mod mobile;
 pub mod sv2;
 
 pub use cli::CliArgs;
