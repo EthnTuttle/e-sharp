@@ -1,12 +1,13 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/ehash-core",
     "crates/ehash-cli",
+    "crates/ehash-core",
     "crates/ehash-dev",
     "crates/ehash-mint",
-    "crates/ehash-sv2",
+    "crates/ehash-mobile-core",
     "crates/ehash-spec",
+    "crates/ehash-sv2",
     "crates/ehash-tests",
     "crates/portalloc",
 ]
