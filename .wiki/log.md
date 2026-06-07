@@ -1,0 +1,20 @@
+# Wiki Activity Log
+
+## [2026-05-27] init | e# deployment wiki created (repo-local .wiki/)
+## [2026-05-27] research | "DevOps tooling for e# deployments to linux systems" → 5 agents, 22 sources ingested, 12 articles compiled
+## [2026-05-27] compile | 22 sources → 12 new articles (10 concepts, 1 topic, 1 reference)
+## [2026-05-28] broaden | scope expanded from "deployment-only" to general e# repo knowledge base
+## [2026-05-28] research | "LNURL for e# repo (receiving payments from upstream pools)" → 5 agents, 16 sources ingested, 8 new articles compiled, 2 updated
+## [2026-05-28] compile | 16 sources → 8 new articles (6 concepts, 1 topic, 1 reference); updated reverse-proxy-and-network-exposure + bitcoin-lightning-mint-operations with bidirectional LNURL See Also links
+## [2026-05-28] research | gap-closing --plan dispatch (gaps 1,2,3,4,6): bip322 / lud21 / domain / glue / threshold → 5 path agents, 15 sources ingested, 5 new concept articles compiled, topic + 4 concepts updated with bidirectional links
+## [2026-06-02] plan | "document ehash as a rustdoc spec" → output/plan-ehash-rustdoc-spec-2026-06-02.md (12 articles consulted, 3 decisions, 5 phases)
+## [2026-06-02] plan | "iroh transport for ehash" → output/plan-iroh-transport-ehash-2026-06-02.md (5 articles consulted, 4 decisions, 6 phases)
+## [2026-06-02] research | "Rust egui tool for running ehash daemons (SSH/Iroh, 4 slots, JSON persistence)" --deep --local → 8 agents, 8 sources ingested, 5 concept articles + 1 topic article compiled, 1 playbook output
+## [2026-06-02] research | gap-closing (gaps 2,3): iroh endpoint embedding vs agent + GUI reconnection to running daemons → 2 agents, 2 sources ingested, 1 new concept article (gui-reconnection-architecture), 1 updated (remote-connectivity-options)
+## [2026-06-05] assess | e# repo --retardmax → 8 alignments, 8 research gaps, 10 opportunities, 11 market gaps, 1 direct competitor (Hashpool). Report: output/assess-ehash-2026-06-05.md
+## [2026-06-05] research | "Cashu NUT specifications compliance checklist for ecash mints" --deep --local → 8 agents, 6 sources ingested, 2 articles compiled (1 concept, 1 reference)
+## [2026-06-05] research | "ecash mint security audit rate limiting DoS protection" --local → 5 agents, 7 sources ingested, 3 concept articles compiled (threat model, rate limiting implementation, blind authentication)
+## [2026-06-05] research | "mining pool payout economics PPLNS PPS FPPS share tokenization" --local → 5 agents, 8 sources ingested (3 papers, 5 articles), 3 concept articles compiled (payout math, attacks & risks, tokenization landscape)
+## [2026-06-05] research | "FinCEN money transmission Bitcoin mining pool ecash regulatory" --local → 5 agents, 4 sources ingested, 1 concept article compiled (ehash-regulatory-classification)
+## [2026-06-06] plan | "e# mobile companion app" --format adr --local → output/adr-ehash-mobile-app-2026-06-06.md (11 articles consulted, 6 decisions, 5 phases)
+## [2026-06-06] research | "mobile and desktop UI patterns for creating financial tranche configurations and modeling" --deep --local → 8 agents, 11 sources ingested, 3 concept articles compiled (tranche-configuration-ui-patterns, tranche-configuration-mobile-patterns, financial-modeling-interface-evolution), 1 playbook output

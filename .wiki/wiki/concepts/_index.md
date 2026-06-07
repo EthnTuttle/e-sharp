@@ -1,0 +1,113 @@
+# Concepts Index
+
+> Bounded ideas, each explainable in 1-3 pages.
+
+Last updated: 2026-06-05
+
+## Contents
+
+### Regulatory classification (2026-06-05)
+
+| File | Summary | Tags | Updated |
+|------|---------|------|---------|
+| [ehash-regulatory-classification](ehash-regulatory-classification.md) | FinCEN money transmission analysis: administrator definition fit, integral-to-services defense, practical mitigation strategy, risk assessment | regulatory, FinCEN, MSB, compliance | 2026-06-05 |
+
+### Mining pool payout economics & share tokenization (2026-06-05)
+
+| File | Summary | Tags | Updated |
+|------|---------|------|---------|
+| [mining-pool-payout-scheme-mathematics](mining-pool-payout-scheme-mathematics.md) | Formal math of PPS/FPPS/PPLNS/TIDES/SLICE/geometric/RPPLNS scoring; variance-maturity invariant; fee/risk spectrum | payout-schemes, mathematics, scoring | 2026-06-05 |
+| [mining-pool-payout-attacks-and-risks](mining-pool-payout-attacks-and-risks.md) | Pool hopping, BWH, selfish mining, PPS bankruptcy, tokenization-specific attack vectors (short+BWH, stale replay, securities risk) | pool-attacks, security, game-theory | 2026-06-05 |
+| [share-tokenization-landscape](share-tokenization-landscape.md) | Three layers (internal accounting → ecash tokens → institutional derivatives); scoring→token translation; hashpool vs ehash comparison | share-tokenization, ecash, landscape | 2026-06-05 |
+
+### Ecash mint security / rate limiting / DoS protection (2026-06-05)
+
+| File | Summary | Tags | Updated |
+|------|---------|------|---------|
+| [ecash-mint-dos-threat-model](ecash-mint-dos-threat-model.md) | 8 attack vectors across 4 layers; privacy-rate-limiting impossibility; defense-in-depth architecture | security, DoS, threat-model | 2026-06-05 |
+| [ecash-mint-rate-limiting-implementation](ecash-mint-rate-limiting-implementation.md) | Concrete tower-governor implementation guide mapping Nutshell defaults to axum middleware | rate-limiting, axum, tower-governor | 2026-06-05 |
+| [cashu-blind-authentication](cashu-blind-authentication.md) | NUT-21/22 blind auth: protocol-native rate limiting via single-use anonymous tokens | cashu, NUT-22, authentication | 2026-06-05 |
+
+### Cashu NUT compliance (2026-06-05)
+
+| File | Summary | Tags | Updated |
+|------|---------|------|---------|
+| [cashu-nut-compliance-checklist](cashu-nut-compliance-checklist.md) | Complete NUT compliance checklist for ecash mints: mandatory/optional classification, CDK auto-handling, pitfalls, testing paths | cashu, NUT, compliance, ecash | 2026-06-05 |
+
+### Tranche configuration UI/UX patterns (2026-06-06)
+
+| File | Summary | Tags | Updated |
+|------|---------|------|---------|
+| [tranche-configuration-ui-patterns](tranche-configuration-ui-patterns.md) | Two-mode architecture (wizard for setup, table+panel for management), component patterns, cognitive constraints, mobile adaptation, quantitative benchmarks | ui-patterns, tranche, configuration, ux | 2026-06-06 |
+| [tranche-configuration-mobile-patterns](tranche-configuration-mobile-patterns.md) | Mobile-specific: card stacks, bottom-sheet editing, numeric steppers over sliders, touch-optimized validation, bottom-anchored actions | mobile, tranche, touch, responsive | 2026-06-06 |
+| [financial-modeling-interface-evolution](financial-modeling-interface-evolution.md) | VisiCalc→Lotus→Excel→Bloomberg→embedded fintech arc; lessons for ehash tranche UI | history, financial-ui, evolution | 2026-06-06 |
+
+### ehash-gui daemon manager (2026-06-02)
+
+| File | Summary | Tags | Updated |
+|------|---------|------|---------|
+| [egui-daemon-dashboard-architecture](egui-daemon-dashboard-architecture.md) | egui app structure, worker-channel pattern, tokio integration, panel layout for daemon dashboard | egui, eframe, tokio, architecture | 2026-06-02 |
+| [remote-connectivity-options](remote-connectivity-options.md) | SSH (openssh) vs Iroh (irpc) for remote daemon control; DaemonController trait design | ssh, iroh, remote, networking | 2026-06-02 |
+| [rust-process-supervision](rust-process-supervision.md) | process-wrap spawning, watchexec-supervisor state machine, graceful shutdown ordering, log streaming | process-management, supervision | 2026-06-02 |
+| [multi-slot-orchestration](multi-slot-orchestration.md) | 4-slot parallel stacks: port allocation (portalloc blocks), data isolation, dependency DAG, shared resources | orchestration, slots, ports | 2026-06-02 |
+| [json-state-persistence](json-state-persistence.md) | config.json + state.json schema, atomic writes (tempfile), startup recovery, keyring credentials | persistence, json, config | 2026-06-02 |
+| [gui-reconnection-architecture](gui-reconnection-architecture.md) | GUI as client not owner; logs to files, PID validation, optional supervisor, phased reconnection | reconnection, supervisor, logs | 2026-06-02 |
+
+### LNURL gap-closing follow-ups (2026-05-28, round 3)
+
+| File | Summary | Tags | Updated |
+|------|---------|------|---------|
+| [bip-322-signing-for-ocean](bip-322-signing-for-ocean.md) | OCEAN registration: bip322 crate covers BIP-322+BIP-137; ldk-node has no usable signer — upstream PR or side-channel seed | bip322, ocean, signing | 2026-05-28 |
+| [lud-21-payment-verification](lud-21-payment-verification.md) | Optional verify URL on the callback; desc_hash-binding prevents cross-invoice probing; Alby & Phoenix call it | lnurl, lud-21, verify | 2026-05-28 |
+| [lightning-address-domain-and-https](lightning-address-domain-and-https.md) | NixOS+Caddy+ACME wiring; staging during bring-up; stock NixOS Caddy lacks DNS plugins | nixos, caddy, acme, letsencrypt | 2026-05-28 |
+| [ldk-node-payment-event-glue](ldk-node-payment-event-glue.md) | One Event::PaymentReceived for both BOLT11+BOLT12; cdk-ldk-node already broadcasts a unified PaymentIdentifier | ldk-node, cdk-ldk-node, event-handler | 2026-05-28 |
+| [mint-liquidity-threshold-tuning](mint-liquidity-threshold-tuning.md) | Calle's ecash-pol monthly epochs + 1% LN float; OCEAN 2^20-sat dust anchor; Braiins UI default not public | mint-operations, threshold, ecash-pol | 2026-05-28 |
+
+### LNURL / Lightning Address / payment-receiving (2026-05-28, round 2)
+
+| File | Summary | Tags | Updated |
+|------|---------|------|---------|
+| [lnurl-pay-spec](lnurl-pay-spec.md) | LUD-06 wire flow + description_hash binding (load-bearing security property) | lnurl, lud-06, spec | 2026-05-28 |
+| [lightning-address](lightning-address.md) | LUD-16: user@domain → .well-known/lnurlp; the format Braiins payouts use | lnurl, lud-16, lightning-address | 2026-05-28 |
+| [lnurl-payments-implementation-rust](lnurl-payments-implementation-rust.md) | Rust recipe over cdk-ldk-node: axum + lnurl-rs + Bolt11InvoiceDescription::Hash | rust, ldk-node, implementation | 2026-05-28 |
+| [bolt12-vs-lnurl-receive-rails](bolt12-vs-lnurl-receive-rails.md) | Why e# needs both rails: OCEAN=BOLT12-only, Braiins=Lightning-Address-only | bolt12, lnurl, decision | 2026-05-28 |
+| [mining-pool-ln-payout-flows](mining-pool-ln-payout-flows.md) | OCEAN per-block BOLT12+BIP-322 vs Braiins threshold Lightning Address (via Voltage) | mining-pool, ocean, braiins | 2026-05-28 |
+| [lnurl-extensions-and-pitfalls](lnurl-extensions-and-pitfalls.md) | LUD-09/12/18, LUD-03 k1-bearer, common implementation traps (hash byte-identity, msat) | lnurl, extensions, pitfalls | 2026-05-28 |
+
+### Deployment tooling (2026-05-27, round 1)
+
+| File | Summary | Tags | Updated |
+|------|---------|------|---------|
+| [building-and-packaging-ehash](building-and-packaging-ehash.md) | Three artifact strategies (Nix OCI, Dockerfile, cargo-dist) for the multi-binary Rust+Nix workspace | nix, rust, packaging | 2026-05-27 |
+| [systemd-units-and-hardening](systemd-units-and-hardening.md) | Running the e# daemons as hardened systemd services: StateDirectory, sandboxing, SIGTERM/crash-loop pitfalls | systemd, hardening | 2026-05-27 |
+| [container-orchestration-options](container-orchestration-options.md) | Quadlet vs Compose vs Kubernetes; native systemd/Quadlet is the right tier, K8s over-provisioned | orchestration, quadlet | 2026-05-27 |
+| [nixos-deployment](nixos-deployment.md) | NixOS module (package+options+unit) + deploy-rs/colmena/nixos-rebuild + nix copy for non-NixOS | nix, nixos, deploy-rs | 2026-05-27 |
+| [secrets-management](secrets-management.md) | Keep Noise key/mint seed/RPC password out of the world-readable Nix store via sops-nix + LoadCredential | secrets, sops-nix | 2026-05-27 |
+| [bitcoin-lightning-mint-operations](bitcoin-lightning-mint-operations.md) | Running bitcoind, the CDK mint, and the LDK node in production (units, config, RPC, keyset rotation) | bitcoind, cdk, ldk | 2026-05-27 |
+| [stateful-data-backups-and-custody](stateful-data-backups-and-custody.md) | Three loss domains: bitcoind (rederivable), SQLite keyset DB, LDK channel state (atomic persistence) | backups, ldk, sqlite | 2026-05-27 |
+| [observability-and-logging](observability-and-logging.md) | tracing JSON logs → OpenTelemetry + Prometheus/Grafana; pin OTel crate versions | observability, tracing | 2026-05-27 |
+| [cicd-pipeline](cicd-pipeline.md) | The missing CI: fmt/clippy/test + Nix cache + cargo-deny + cargo-dist release, with submodules | ci-cd, github-actions | 2026-05-27 |
+| [reverse-proxy-and-network-exposure](reverse-proxy-and-network-exposure.md) | TLS-proxy the HTTP Cashu API + LNURL endpoints; the Noise Sv2 port isn't HTTP and must be firewalled | reverse-proxy, tls | 2026-05-27 |
+
+## Categories
+
+- **mining-economics**: mining-pool-payout-scheme-mathematics, mining-pool-payout-attacks-and-risks, share-tokenization-landscape
+- **lnurl-spec**: lnurl-pay-spec, lightning-address, lnurl-extensions-and-pitfalls, lud-21-payment-verification
+- **lnurl-impl-and-decision**: lnurl-payments-implementation-rust, bolt12-vs-lnurl-receive-rails, mining-pool-ln-payout-flows, ldk-node-payment-event-glue, mint-liquidity-threshold-tuning, bip-322-signing-for-ocean
+- **lnurl-hosting**: lightning-address-domain-and-https
+- **build-release**: building-and-packaging-ehash, cicd-pipeline
+- **service-runtime**: systemd-units-and-hardening, container-orchestration-options, nixos-deployment
+- **security**: secrets-management, reverse-proxy-and-network-exposure, ecash-mint-dos-threat-model, ecash-mint-rate-limiting-implementation, cashu-blind-authentication
+- **domain-ops**: bitcoin-lightning-mint-operations, stateful-data-backups-and-custody
+- **observability**: observability-and-logging
+- **tranche-ui**: tranche-configuration-ui-patterns, tranche-configuration-mobile-patterns, financial-modeling-interface-evolution
+
+## Recent Changes
+
+- 2026-06-06: 3 new concept articles — tranche configuration UI patterns, mobile patterns, financial interface evolution (8 deep agents, 10 sources ingested)
+- 2026-06-05: 3 new concept articles — mining pool payout mathematics, payout attacks & risks, share tokenization landscape (5 agents, 8 sources)
+- 2026-06-05: 3 new concept articles — ecash mint DoS threat model, rate limiting implementation guide, Cashu blind authentication (NUT-21/22)
+- 2026-06-05: 1 new concept article — Cashu NUT compliance checklist (deep research: 8 parallel agents, 6 sources ingested)
+- 2026-05-28 (round 3 / gap-closing): 5 new concept articles closing the LNURL playbook's remaining gaps; bidirectional See Also updates into secrets-management, mining-pool-ln-payout-flows, lnurl-payments-implementation-rust, reverse-proxy-and-network-exposure
+- 2026-05-28 (round 2): 6 concept articles for the LNURL / Lightning Address research
+- 2026-05-27 (round 1): 10 concept articles for the deployment-tooling research

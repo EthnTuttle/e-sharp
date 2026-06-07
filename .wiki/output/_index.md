@@ -1,0 +1,17 @@
+# Outputs Index
+
+> Generated artifacts (playbooks, reports, summaries).
+
+Last updated: 2026-06-06
+
+## Contents
+
+| File | Summary | Tags | Updated |
+|------|---------|------|---------|
+| [assess-ehash-2026-06-05.md](assess-ehash-2026-06-05.md) | Full gap analysis: repo vs wiki vs market. 8 alignments, 8 research gaps, 10 opportunities, 11 market gaps | assessment, gap-analysis, competitive | 2026-06-05 |
+| [playbook-ehash-gui-daemon-manager-2026-06-02.md](playbook-ehash-gui-daemon-manager-2026-06-02.md) | Implementation playbook: egui daemon manager with SSH/Iroh, 4 slots, JSON persistence | playbook, egui, gui, orchestration | 2026-06-02 |
+| [plan-ehash-rustdoc-spec-2026-06-02.md](plan-ehash-rustdoc-spec-2026-06-02.md) | Spec plan: document ehash as a hostable rustdoc specification | plan, spec, rustdoc | 2026-06-02 |
+| [plan-iroh-transport-ehash-2026-06-02.md](plan-iroh-transport-ehash-2026-06-02.md) | Integration plan: cherry-pick iroh QUIC transport from average-gary/sv2-apps into ehash (6 phases) | plan, iroh, transport, sv2 | 2026-06-02 |
+| [spec-sv2-apps-fork-rewrite-2026-06-04.md](spec-sv2-apps-fork-rewrite-2026-06-04.md) | Rewrite spec: all 9 fork features documented for clean port onto sv2-apps v0.5.0 | spec, sv2, rewrite, ehash-mint, iroh | 2026-06-04 |
+| [adr-ehash-mobile-app-2026-06-06.md](adr-ehash-mobile-app-2026-06-06.md) | ADR: 6 decisions for e# mobile companion app — Rust core (CDK+Iroh) via UniFFI, native Kotlin/Compose, QR onboarding, daemon-as-proxy | adr, mobile, android, iroh, cdk, uniffi | 2026-06-06 |
+| [playbook-tranche-config-ui-2026-06-06.md](playbook-tranche-config-ui-2026-06-06.md) | Playbook: tranche configuration UI design — two-mode architecture, component patterns, cognitive constraints, mobile adaptation, benchmarks | playbook, ui, tranche, egui, mobile | 2026-06-06 |
