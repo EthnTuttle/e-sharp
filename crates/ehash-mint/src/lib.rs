@@ -127,7 +127,6 @@ impl EhashMintDaemon {
             settings.sv2.clone(),
             authority_public_key,
             authority_secret_key,
-            settings.rate_limit.max_sv2_connections,
         ));
 
         // Initialize keyset lifecycle manager using the same SQLite file CDK uses
@@ -316,7 +315,6 @@ impl EhashMintDaemon {
             &self.settings.mint,
             Arc::clone(cdk_mint.mint()),
             Arc::clone(&self.quote_manager),
-            self.settings.rate_limit.clone(),
         )
         .with_keyset_manager(Arc::clone(&self.keyset_manager))
         .with_bolt12_state(bolt12_state);

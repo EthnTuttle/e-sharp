@@ -126,17 +126,6 @@ path = "./ehash-mint.db"
 # # mock_coinbase_sats = 5000000000  # For testing: mock coinbase value
 
 # ============================================================================
-# Rate Limiting
-# ============================================================================
-
-# Controls HTTP rate limiting (tower-governor) and Sv2 connection limits.
-
-# [rate_limit]
-# global_rpm = 120                   # Max HTTP requests per minute per IP
-# max_sv2_connections = 64           # Max concurrent Sv2 connections
-# body_limit_bytes = 1048576         # Request body size limit (1 MB)
-
-# ============================================================================
 # Logging Configuration
 # ============================================================================
 

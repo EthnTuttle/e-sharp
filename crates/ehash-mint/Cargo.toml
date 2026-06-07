@@ -51,7 +51,6 @@ tracing-subscriber = { workspace = true }
 axum = { workspace = true }
 tower = { workspace = true }
 tower-http = { workspace = true }
-tower_governor = "0.6"
 
 # SQLite (same version as cdk-sqlite to ensure Cargo unifies to one copy)
 rusqlite = { version = "0.31", features = ["bundled"] }
@@ -72,13 +71,10 @@ bitcoincore-rpc = "0.19"
 # Lightning (LDK)
 ldk-node = "0.7.0"
 
-[dev-dependencies]
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
-
 [features]
 default = []
 test-utils = []
-# iroh-transport deferred until iroh modules are ported to sv2-apps v0.5.0
+iroh-transport = ["stratum-apps/iroh-transport"]
 
 [dependencies.stratum-apps]
 workspace = true

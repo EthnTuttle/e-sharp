@@ -37,7 +37,7 @@ use ehash_sv2::{MintConnectionSetup, MSG_TYPE_MINT_CONNECTION_SETUP, EHASH_EXTEN
 use framing_sv2::framing::{HandShakeFrame, Sv2Frame};
 use noise_sv2::{Responder, ELLSWIFT_ENCODING_SIZE};
 use std::convert::TryInto;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -90,19 +90,6 @@ pub struct NoiseSv2Listener {
     shutdown_tx: broadcast::Sender<()>,
     /// Running flag
     running: AtomicBool,
-    /// Active connection count for rate limiting
-    active_connections: Arc<AtomicU32>,
-    /// Max allowed concurrent connections
-    max_connections: u32,
-}
-
-/// RAII guard that decrements active connection count on drop.
-struct ConnectionGuard(Arc<AtomicU32>);
-
-impl Drop for ConnectionGuard {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
-    }
 }
 
 impl NoiseSv2Listener {
@@ -116,7 +103,6 @@ impl NoiseSv2Listener {
         config: Sv2Config,
         authority_public_key: [u8; 32],
         authority_private_key: [u8; 32],
-        max_connections: u32,
     ) -> Self {
         let (shutdown_tx, _) = broadcast::channel(1);
         Self {
@@ -126,8 +112,6 @@ impl NoiseSv2Listener {
             connection_id_counter: AtomicU64::new(1),
             shutdown_tx,
             running: AtomicBool::new(false),
-            active_connections: Arc::new(AtomicU32::new(0)),
-            max_connections,
         }
     }
 
@@ -197,22 +181,6 @@ impl NoiseSv2Listener {
                                 "peer_addr": peer_addr.to_string()
                             );
 
-                            // Track active connections
-                            let active = self.active_connections.fetch_add(1, Ordering::Relaxed) + 1;
-                            let conn_guard = ConnectionGuard(Arc::clone(&self.active_connections));
-
-                            if active > self.max_connections {
-                                warn!(
-                                    connection_id,
-                                    %peer_addr,
-                                    active,
-                                    max = self.max_connections,
-                                    "Connection limit reached, rejecting"
-                                );
-                                drop(conn_guard); // decrements count
-                                continue;
-                            }
-
                             // Create a fresh responder for this connection
                             let responder = match Responder::from_authority_kp(
                                 &self.authority_public_key,
@@ -234,7 +202,6 @@ impl NoiseSv2Listener {
 
                             // Spawn connection handler task
                             tokio::spawn(async move {
-                                let _guard = conn_guard; // held for connection lifetime
                                 match handle_noise_connection(
                                     connection_id,
                                     stream,
@@ -736,13 +703,12 @@ mod tests {
             listen_port: 34266,
             authority_public_key: "0".repeat(64),
             authority_secret_key: "0".repeat(64),
-            max_connections: None,
         };
 
         let pubkey = [0u8; 32];
         let privkey = [0u8; 32];
 
-        let listener = NoiseSv2Listener::new(config, pubkey, privkey, 128);
+        let listener = NoiseSv2Listener::new(config, pubkey, privkey);
         assert!(!listener.is_running());
     }
 
@@ -753,10 +719,9 @@ mod tests {
             listen_port: 34266,
             authority_public_key: "0".repeat(64),
             authority_secret_key: "0".repeat(64),
-            max_connections: None,
         };
 
-        let listener = NoiseSv2Listener::new(config, [0u8; 32], [0u8; 32], 128);
+        let listener = NoiseSv2Listener::new(config, [0u8; 32], [0u8; 32]);
         let mut rx = listener.shutdown_receiver();
 
         listener.shutdown();
@@ -764,47 +729,5 @@ mod tests {
         // Should receive shutdown signal
         assert!(rx.try_recv().is_ok());
         assert!(!listener.is_running());
-    }
-
-    #[test]
-    fn test_connection_guard_decrement() {
-        let counter = Arc::new(AtomicU32::new(0));
-
-        // Simulate connection acceptance
-        counter.fetch_add(1, Ordering::Relaxed);
-        assert_eq!(counter.load(Ordering::Relaxed), 1);
-
-        {
-            let _guard = ConnectionGuard(Arc::clone(&counter));
-            assert_eq!(counter.load(Ordering::Relaxed), 1);
-        }
-        // Guard dropped — counter decremented
-        assert_eq!(counter.load(Ordering::Relaxed), 0);
-    }
-
-    #[tokio::test]
-    async fn test_connection_limit_rejection() {
-        let config = Sv2Config {
-            listen_host: "127.0.0.1".to_string(),
-            listen_port: 0, // OS picks a port
-            authority_public_key: "a".repeat(64),
-            authority_secret_key: "b".repeat(64),
-            max_connections: None,
-        };
-
-        // Create listener with max 2 connections
-        let listener = Arc::new(NoiseSv2Listener::new(config, [0xaa; 32], [0xbb; 32], 2));
-
-        // Simulate 3 connections being tracked
-        listener.active_connections.fetch_add(1, Ordering::Relaxed);
-        listener.active_connections.fetch_add(1, Ordering::Relaxed);
-
-        // At this point active_connections = 2, max = 2
-        let active = listener.active_connections.fetch_add(1, Ordering::Relaxed) + 1;
-        assert_eq!(active, 3);
-        assert!(active > listener.max_connections);
-
-        // Clean up
-        listener.active_connections.fetch_sub(1, Ordering::Relaxed);
     }
 }
