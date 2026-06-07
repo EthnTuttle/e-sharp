@@ -114,6 +114,10 @@ pub struct Settings {
     /// Logging configuration
     #[serde(default)]
     pub logging: LoggingConfig,
+
+    /// Rate limiting configuration
+    #[serde(default)]
+    pub rate_limit: RateLimitConfig,
 }
 
 /// Sv2 listener configuration
@@ -132,6 +136,10 @@ pub struct Sv2Config {
 
     /// Noise protocol authority secret key (hex encoded)
     pub authority_secret_key: String,
+
+    /// Maximum concurrent connections (default: 128)
+    #[serde(default)]
+    pub max_connections: Option<u32>,
 }
 
 impl Sv2Config {
@@ -309,6 +317,44 @@ fn default_log_format() -> String {
     "text".to_string()
 }
 
+/// Rate limiting configuration.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct RateLimitConfig {
+    /// Maximum HTTP requests per minute per IP (default: 120)
+    #[serde(default = "default_global_rpm")]
+    pub global_rpm: u32,
+
+    /// Maximum concurrent Sv2 connections (default: 64)
+    #[serde(default = "default_max_sv2_connections")]
+    pub max_sv2_connections: u32,
+
+    /// HTTP request body size limit in bytes (default: 1MB)
+    #[serde(default = "default_body_limit_bytes")]
+    pub body_limit_bytes: usize,
+}
+
+impl Default for RateLimitConfig {
+    fn default() -> Self {
+        Self {
+            global_rpm: default_global_rpm(),
+            max_sv2_connections: default_max_sv2_connections(),
+            body_limit_bytes: default_body_limit_bytes(),
+        }
+    }
+}
+
+fn default_global_rpm() -> u32 {
+    120
+}
+
+fn default_max_sv2_connections() -> u32 {
+    64
+}
+
+fn default_body_limit_bytes() -> usize {
+    1_048_576 // 1 MB
+}
+
 /// A difficulty tranche — one band in the tiered hashrate accounting system.
 ///
 /// The mint operator configures an ordered array of tranches that partition the
@@ -469,5 +515,40 @@ impl Settings {
     /// Load settings with environment variable overrides
     pub fn from_env(path: &std::path::Path) -> Result<Self, config::ConfigError> {
         Self::from_file(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_rate_limit_config_defaults() {
+        let config = RateLimitConfig::default();
+        assert_eq!(config.global_rpm, 120);
+        assert_eq!(config.max_sv2_connections, 64);
+        assert_eq!(config.body_limit_bytes, 1_048_576);
+    }
+
+    #[test]
+    fn test_rate_limit_config_deserialization() {
+        let json = r#"{
+            "global_rpm": 60,
+            "max_sv2_connections": 32,
+            "body_limit_bytes": 524288
+        }"#;
+        let config: RateLimitConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(config.global_rpm, 60);
+        assert_eq!(config.max_sv2_connections, 32);
+        assert_eq!(config.body_limit_bytes, 524288);
+    }
+
+    #[test]
+    fn test_rate_limit_config_partial_deserialization() {
+        let json = r#"{ "global_rpm": 200 }"#;
+        let config: RateLimitConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(config.global_rpm, 200);
+        assert_eq!(config.max_sv2_connections, 64);
+        assert_eq!(config.body_limit_bytes, 1_048_576);
     }
 }

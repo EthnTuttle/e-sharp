@@ -16,7 +16,13 @@ use crate::mint::QuoteManager;
 use cdk::mint::Mint;
 use cdk_axum::create_mint_router;
 use tower_http::compression::CompressionLayer;
+use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
+use tower_governor::GovernorLayer;
+use tower_governor::governor::GovernorConfigBuilder;
+use tower_governor::key_extractor::SmartIpKeyExtractor;
+
+use crate::config::RateLimitConfig;
 
 use axum::routing::{get, post};
 use axum::Router;
@@ -46,11 +52,13 @@ pub struct HttpServer {
     keyset_manager: Option<Arc<KeysetLifecycleManager>>,
     /// BOLT12 state for offer endpoint
     bolt12_state: Option<Bolt12State>,
+    /// Rate limiting configuration
+    rate_limit: RateLimitConfig,
 }
 
 impl HttpServer {
     /// Create a new HTTP server.
-    pub fn new(config: &MintConfig, mint: Arc<Mint>, quote_manager: Arc<QuoteManager>) -> Self {
+    pub fn new(config: &MintConfig, mint: Arc<Mint>, quote_manager: Arc<QuoteManager>, rate_limit: RateLimitConfig) -> Self {
         let addr: SocketAddr = format!("{}:{}", config.listen_host, config.listen_port)
             .parse()
             .expect("Invalid listen address");
@@ -61,6 +69,7 @@ impl HttpServer {
             quote_manager,
             keyset_manager: None,
             bolt12_state: None,
+            rate_limit,
         }
     }
 
@@ -135,7 +144,17 @@ impl HttpServer {
         if let Some(bolt12_router) = bolt12_router {
             app = app.merge(bolt12_router);
         }
+        // Rate limiting: global RPM per IP
+        let governor_config = GovernorConfigBuilder::default()
+            .per_second(self.rate_limit.global_rpm as u64 / 60)
+            .burst_size(self.rate_limit.global_rpm)
+            .key_extractor(SmartIpKeyExtractor)
+            .finish()
+            .expect("Failed to build rate limit config");
+
         let app = app
+            .layer(GovernorLayer { config: Arc::new(governor_config) })
+            .layer(RequestBodyLimitLayer::new(self.rate_limit.body_limit_bytes))
             .layer(TraceLayer::new_for_http())
             .layer(CompressionLayer::new());
 
@@ -147,7 +166,7 @@ impl HttpServer {
         info!("HTTP server listening on {}", self.addr);
 
         // Serve
-        axum::serve(listener, app)
+        axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
             .await
             .map_err(|e| Error::Http(format!("HTTP server error: {}", e)))?;
 
@@ -160,4 +179,84 @@ impl HttpServer {
 pub struct AppState {
     /// Quote manager for NUT-28 queries
     pub quote_manager: Arc<QuoteManager>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::StatusCode;
+    use axum::routing::get;
+    use tower_governor::GovernorLayer;
+    use tower_governor::governor::GovernorConfigBuilder;
+    use tower_governor::key_extractor::SmartIpKeyExtractor;
+
+    async fn ok_handler() -> StatusCode {
+        StatusCode::OK
+    }
+
+    #[tokio::test]
+    async fn test_rate_limit_returns_429() {
+        // Create a minimal app with a very low rate limit (2 req/sec, burst 2)
+        let governor_config = GovernorConfigBuilder::default()
+            .per_second(2)
+            .burst_size(2)
+            .key_extractor(SmartIpKeyExtractor)
+            .finish()
+            .unwrap();
+
+        let app = Router::new()
+            .route("/test", get(ok_handler))
+            .layer(GovernorLayer { config: Arc::new(governor_config) });
+
+        // Bind to random port
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+                .await
+                .unwrap();
+        });
+
+        let client = reqwest::Client::new();
+        let url = format!("http://{}/test", addr);
+
+        // First 2 requests should succeed (burst size)
+        let r1 = client.get(&url).send().await.unwrap();
+        assert_eq!(r1.status(), 200);
+        let r2 = client.get(&url).send().await.unwrap();
+        assert_eq!(r2.status(), 200);
+
+        // Third request should be rate limited (429)
+        let r3 = client.get(&url).send().await.unwrap();
+        assert_eq!(r3.status(), 429);
+    }
+
+    #[tokio::test]
+    async fn test_body_limit_returns_413() {
+        let app = Router::new()
+            .route("/test", axum::routing::post(ok_handler))
+            .layer(RequestBodyLimitLayer::new(100)); // 100 bytes max
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            axum::serve(listener, app.into_make_service())
+                .await
+                .unwrap();
+        });
+
+        let client = reqwest::Client::new();
+        let url = format!("http://{}/test", addr);
+
+        // Small body should work
+        let r1 = client.post(&url).body("small").send().await.unwrap();
+        assert_eq!(r1.status(), 200);
+
+        // Large body should be rejected
+        let big_body = "x".repeat(200);
+        let r2 = client.post(&url).body(big_body).send().await.unwrap();
+        assert_eq!(r2.status().as_u16(), 413);
+    }
 }
