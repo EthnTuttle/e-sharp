@@ -62,9 +62,6 @@ min_supported_version = 2
 # Extranonce2 size for downstream miners
 downstream_extranonce2_size = 4
 
-# User identity (empty - miners provide their own via username)
-user_identity = ""
-
 # Each miner gets their own channel (required for per-miner ehash tracking)
 aggregate_channels = false
 
@@ -92,6 +89,7 @@ developer_mode_warning_interval_mins = 5
 address = "127.0.0.1"
 port = {upstream_port}
 authority_pubkey = "{pub_key}"
+user_identity = ""
 "#,
             port = self.config.port,
             upstream_port = self.upstream_port,

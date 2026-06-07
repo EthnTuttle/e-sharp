@@ -94,6 +94,7 @@ pool_address = "127.0.0.1"
 pool_port = {pool_port}
 jds_address = "127.0.0.1"
 jds_port = {jds_port}
+user_identity = "ehash-dev-jdc"
 
 "#,
                 pub_key = TEST_AUTHORITY_PUBLIC_KEY,
@@ -123,9 +124,6 @@ min_supported_version = 2
 authority_public_key = "{pub_key}"
 authority_secret_key = "{sec_key}"
 cert_validity_sec = 3600
-
-# User identity for pool connection
-user_identity = "ehash-dev-jdc"
 
 # Share settings
 shares_per_minute = 6.0

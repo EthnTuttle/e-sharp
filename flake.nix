@@ -25,36 +25,36 @@
         # Use Rust 1.85 from rust-toolchain.toml
         rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
 
-        # Download Bitcoin Core with IPC/multiprocess support from Sjors' releases
-        # Required for sv2-tp which needs `bitcoin -m node -ipcbind=unix`
-        # See: https://github.com/Sjors/bitcoin/releases
-        bitcoinIpcVersion = "sv2-tp-0.1.19-ipc";
+        # Bitcoin Core v31.0 with native IPC/multiprocess support
+        # Required by bitcoin-core-sv2 v0.3.0 (capnp Init interface methodId=3)
+        # See: https://bitcoincore.org/bin/bitcoin-core-31.0/
+        bitcoinCoreVersion = "31.0";
         bitcoinCoreWithIpc = let
           platformInfo = {
             "x86_64-linux" = {
               suffix = "x86_64-linux-gnu";
-              hash = "sha256-SUR9/Mdgns9djXLwIZFodtn7Nle1YrX72iVrX130tJM=";
+              hash = "sha256-0+TFijWx0Kl6RXRiyU9VUBrRZ8ZgwkXLH/pWVkHGUHQ=";
             };
             "aarch64-linux" = {
               suffix = "aarch64-linux-gnu";
               hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
             };
             "x86_64-darwin" = {
-              suffix = "x86_64-apple-darwin-unsigned";
+              suffix = "x86_64-apple-darwin";
               hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
             };
             "aarch64-darwin" = {
-              suffix = "arm64-apple-darwin-unsigned";
+              suffix = "arm64-apple-darwin";
               hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
             };
           };
           info = platformInfo.${system} or (throw "Unsupported system: ${system}");
         in pkgs.stdenv.mkDerivation {
           pname = "bitcoin-core-ipc";
-          version = bitcoinIpcVersion;
+          version = bitcoinCoreVersion;
 
           src = pkgs.fetchurl {
-            url = "https://github.com/Sjors/bitcoin/releases/download/${bitcoinIpcVersion}/bitcoin-${bitcoinIpcVersion}-${info.suffix}.tar.gz";
+            url = "https://bitcoincore.org/bin/bitcoin-core-${bitcoinCoreVersion}/bitcoin-${bitcoinCoreVersion}-${info.suffix}.tar.gz";
             hash = info.hash;
           };
 
@@ -66,13 +66,16 @@
 
           installPhase = ''
             mkdir -p $out/bin
-            tar -xzf $src
-            # Copy all binaries from the IPC-enabled build
-            cp bitcoin-${bitcoinIpcVersion}/bin/* $out/bin/
+            # Copy only CLI/daemon binaries (skip bitcoin-qt/bitcoin-gui which need font libs)
+            for f in bitcoin-${bitcoinCoreVersion}/bin/bitcoin bitcoin-${bitcoinCoreVersion}/bin/bitcoind bitcoin-${bitcoinCoreVersion}/bin/bitcoin-cli bitcoin-${bitcoinCoreVersion}/bin/bitcoin-tx bitcoin-${bitcoinCoreVersion}/bin/bitcoin-util bitcoin-${bitcoinCoreVersion}/bin/bitcoin-wallet; do
+              [ -f "$f" ] && cp "$f" $out/bin/
+            done
+            # bitcoin-node is in libexec (IPC multiprocess binary)
+            cp bitcoin-${bitcoinCoreVersion}/libexec/bitcoin-node $out/bin/
           '';
 
           meta = with pkgs.lib; {
-            description = "Bitcoin Core with IPC/multiprocess support (from Sjors)";
+            description = "Bitcoin Core v31 with native IPC/multiprocess support";
             license = licenses.mit;
             platforms = platforms.unix;
           };

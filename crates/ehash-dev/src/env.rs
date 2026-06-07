@@ -130,6 +130,17 @@ impl DevEnvironment {
 
         // 4. Start pool and JDS (skipped in solo mode — JDC connects directly to Bitcoin Core IPC)
         if !self.config.solo_mode {
+            // Wait for bitcoind IPC socket to be ready (pool connects immediately on startup)
+            let ipc_socket = self.config.bitcoind_data_dir().join("regtest/node.sock");
+            let ipc_deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while !ipc_socket.exists() {
+                if std::time::Instant::now() > ipc_deadline {
+                    anyhow::bail!("bitcoind IPC socket not created at {} within 30s", ipc_socket.display());
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            info!("bitcoind IPC socket ready at {}", ipc_socket.display());
+
             let pool = PoolService::new(
                 self.config.pool.clone(),
                 self.config.data_dir.clone(),

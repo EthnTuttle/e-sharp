@@ -74,7 +74,7 @@ ldk-node = "0.7.0"
 [features]
 default = []
 test-utils = []
-iroh-transport = ["stratum-apps/iroh-transport"]
+# iroh-transport deferred until ported to sv2-apps v0.5.0
 
 [dependencies.stratum-apps]
 workspace = true
