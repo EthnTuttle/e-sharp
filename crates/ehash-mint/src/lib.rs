@@ -615,6 +615,10 @@ impl EhashMintDaemon {
 
         while let Some(event) = stream.next().await {
             match event {
+                cdk_common::payment::Event::PaymentSuccessful { .. } => {}
+                cdk_common::payment::Event::PaymentFailed { quote_id, reason } => {
+                    warn!(%quote_id, %reason, "Outgoing payment failed");
+                }
                 cdk_common::payment::Event::PaymentReceived(payment) => {
                     // Convert msat to sats
                     let amount_msat: u64 = payment.payment_amount.value();
