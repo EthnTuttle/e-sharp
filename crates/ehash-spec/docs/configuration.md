@@ -22,6 +22,7 @@ Sv2 Noise protocol listener for receiving share reports from JDC.
 | `listen_port` | u16 | `34266` | Sv2 Noise listener port |
 | `authority_public_key` | String | *required* | Noise protocol authority public key (hex-encoded, 32 bytes) |
 | `authority_secret_key` | String | *required* | Noise protocol authority secret key (hex-encoded, 32 bytes) |
+| `max_connections` | Option\<u32\> | `None` | Maximum concurrent Sv2 connections (unlimited if unset) |
 
 The authority keypair authenticates the Sv2 Noise channel between JDC and the mint.
 Both keys must be exactly 32 bytes when decoded from hex (64 hex characters).
@@ -120,14 +121,115 @@ Keyset lifecycle state machine parameters.
 
 ### Lifecycle Overview
 
-1. Keyset enters `ACTIVE` state; miners earn ehash tokens.
-2. When a block is found (solo) or LN payment exceeds threshold (pool), keyset
-   rotates to `MATURING` and a new keyset becomes active.
-3. After `coinbase_maturity_blocks` confirmations, keyset transitions to `MELTING`.
+1. Keyset enters `Active` state; miners earn ehash tokens.
+2. When a block is found (solo) or LN payment arrives (pool), keyset
+   rotates to `Calculating` and a new keyset becomes active.
+3. After `coinbase_maturity_blocks` confirmations (or immediately for LN
+   payments), keyset transitions to `Melting`.
 4. Miners have `melting_expiry_blocks` blocks to redeem tokens at the calculated ratio.
-5. After the melting window expires, keyset is `EXPIRED`.
+5. After the melting window expires, keyset is `Expired`. Unredeemed tokens are forfeited.
+
+If the backing block is orphaned, the keyset enters `Orphaned` state and is
+bucketed into the next confirmed keyset's payout.
 
 The payout ratio is: `(total_sats - fee) / total_ehash_issued`.
+
+## \[\[tranches\]\] Section
+
+Difficulty tranche configuration. An ordered array of bands partitioning the
+`[0.0, 1.0]` difficulty ratio space. Each share's `difficulty_ratio`
+(share_diff / network_diff) determines which tranche it falls into, and thus
+which active keyset receives the issued tokens.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `floor` | f64 | — | Minimum difficulty ratio (inclusive) for this band |
+| `ceiling` | f64 | — | Maximum difficulty ratio (exclusive) for this band |
+| `base_reward` | u64 | — | Ehash minted per unit of delta above the floor |
+| `weight` | u64 | — | Redemption weight for weighted pool allocation at melt time |
+
+Default (single tranche covering the full range):
+
+```toml
+[[tranches]]
+floor = 0.0
+ceiling = 1.0
+base_reward = 1000000
+weight = 1
+```
+
+### Multi-Tranche Example
+
+```toml
+[[tranches]]
+floor = 0.0001
+ceiling = 0.001
+base_reward = 1000000   # many tokens, low individual value
+weight = 1
+
+[[tranches]]
+floor = 0.001
+ceiling = 0.01
+base_reward = 100000
+weight = 10
+
+[[tranches]]
+floor = 0.01
+ceiling = 0.1
+base_reward = 10000
+weight = 100
+
+[[tranches]]
+floor = 0.1
+ceiling = 1.0
+base_reward = 1000      # few tokens, high individual value
+weight = 1000
+```
+
+Supply compression at higher tiers means fewer tokens are issued per unit of
+high-difficulty work, but each token redeems for proportionally more sats due to
+the higher weight.
+
+### Issuance Formula
+
+For a share with `difficulty_ratio` falling into tranche `t`:
+
+```
+delta = difficulty_ratio - t.floor
+amount = max(1, delta * t.base_reward * multiplier)
+```
+
+Where `multiplier` is `block_bonus_multiplier` (default 100) if the share found
+a block, otherwise 1.
+
+### Validation Rules
+
+- Tranches must be sorted by `floor` (ascending)
+- Bands must not overlap (`t[i].ceiling <= t[i+1].floor`)
+- Each band must have `floor < ceiling`
+- `base_reward` must be > 0
+- `weight` must be > 0
+
+## \[rate_limit\] Section
+
+HTTP and Sv2 rate limiting to prevent DoS.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `global_rpm` | u32 | `120` | Maximum HTTP requests per minute per IP |
+| `max_sv2_connections` | u32 | `64` | Maximum concurrent Sv2 connections |
+| `body_limit_bytes` | usize | `1048576` | HTTP request body size limit (1 MB) |
+
+The HTTP rate limiter uses a token-bucket algorithm via `tower-governor`.
+Requests exceeding the limit receive HTTP 429 (Too Many Requests). The body
+limit returns HTTP 413 (Payload Too Large) for oversized requests.
+
+```toml
+[rate_limit]
+global_rpm = 120
+max_sv2_connections = 64
+body_limit_bytes = 1048576
+```
 
 ## \[logging\] Section
 
@@ -182,11 +284,22 @@ min_fee = 10
 
 [keyset]
 coinbase_maturity_blocks = 100
-melting_expiry_blocks = 1209600
+melting_expiry_blocks = 2016
 ln_liquidity_threshold_sats = 1000000
 mint_fee_percent = 2.0
 default_min_melt_sats = 1000
 state_check_interval_secs = 60
+
+[[tranches]]
+floor = 0.0
+ceiling = 1.0
+base_reward = 1000000
+weight = 1
+
+[rate_limit]
+global_rpm = 120
+max_sv2_connections = 64
+body_limit_bytes = 1048576
 
 [logging]
 level = "info"

@@ -4,7 +4,7 @@ The ehash mint exposes a JSON HTTP API composed of standard Cashu NUT endpoints
 (provided by `cdk-axum`) and ehash-specific extensions. All endpoints are served
 under a single axum `Router` with `tower-http` compression and tracing middleware.
 
-Base URL default: `http://127.0.0.1:3338`
+Base URL default: `http://127.0.0.1:8092`
 
 ## Standard Cashu NUT Endpoints
 
@@ -299,8 +299,8 @@ List all keysets with their lifecycle state.
         "available_sats": 10000,
         "remaining_sats": 6250,
         "min_melt_sats": 100,
-        "entered_at": 1699900000,
-        "expires_at": 1700504000,
+        "entered_at_height": 840000,
+        "expires_at_height": 842016,
         "bucketed_keysets": ["00aaa111"]
       }
     }
@@ -325,8 +325,8 @@ Get detailed lifecycle state for a single keyset.
     "available_sats": 10000,
     "remaining_sats": 6250,
     "min_melt_sats": 100,
-    "entered_at": 1699900000,
-    "expires_at": 1700504000,
+    "entered_at_height": 840000,
+    "expires_at_height": 842016,
     "bucketed_keysets": ["00aaa111"]
   }
 }
@@ -342,13 +342,13 @@ Get detailed lifecycle state for a single keyset.
 
 **Keyset states:**
 
-| State       | Description                                                |
-|-------------|-----------------------------------------------------------|
-| `Active`    | Currently issuing tokens; shares are being accumulated     |
-| `Rotating`  | Transitioning to a new keyset; no longer issuing           |
-| `Melting`   | Funded and redeemable at fixed `ehash_to_sat_ratio`        |
-| `Expired`   | Melt window closed; unredeemed tokens are forfeit          |
-| `Orphaned`  | Block was orphaned; bucketed into next melt cycle          |
+| State         | Description                                                |
+|---------------|-----------------------------------------------------------|
+| `Active`      | Currently issuing tokens; shares are being accumulated     |
+| `Calculating` | Rotation triggered; waiting for confirmation/maturity      |
+| `Melting`     | Funded and redeemable at fixed `ehash_to_sat_ratio`        |
+| `Expired`     | Melt window closed; unredeemed tokens are forfeit          |
+| `Orphaned`    | Block was orphaned; bucketed into next melt cycle          |
 
 ### POST /v1/keysets/melt/preview
 
@@ -428,10 +428,18 @@ and a new active keyset is created.
 
 The HTTP server applies the following middleware layers (outermost first):
 
-1. **CompressionLayer** (`tower-http`) -- gzip/deflate/br response compression
+1. **GovernorLayer** (`tower-governor`) -- per-IP rate limiting using a token
+   bucket algorithm. Default: 120 requests/minute per IP. Returns HTTP 429
+   when exceeded.
+2. **RequestBodyLimitLayer** (`tower-http`) -- rejects request bodies exceeding
+   the configured limit (default 1 MB) with HTTP 413.
+3. **CompressionLayer** (`tower-http`) -- gzip/deflate/br response compression
    based on `Accept-Encoding`.
-2. **TraceLayer** (`tower-http`) -- request/response tracing emitted via the
+4. **TraceLayer** (`tower-http`) -- request/response tracing emitted via the
    `tracing` crate at `INFO` level.
+
+Rate limit parameters are configurable via the `[rate_limit]` section in
+[configuration](configuration).
 
 ## Router Composition
 

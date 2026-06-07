@@ -21,6 +21,10 @@ registration, no minimum withdrawal thresholds.
 - **Dual-mode operation**: Pool mining (normal) routes work to a standard
   pool. Solo mining (fallback) connects directly to a template provider
   when the pool is unreachable.
+- **Difficulty tranches**: Configurable bands partition the difficulty
+  spectrum. Each tranche has its own base reward and redemption weight,
+  enabling supply compression at higher tiers (fewer tokens per unit of
+  high-difficulty work, but each token redeems for proportionally more).
 
 ## Trust Model
 
@@ -112,7 +116,10 @@ The full mining-to-redemption flow:
 
 3. **Create quotes**: The mint creates pre-paid mint quotes
    ([NUT-28](token_economics)) credited to the miner's hpub. Quote amount
-   equals share difficulty multiplied by the per-difficulty token rate.
+   is calculated per the miner's [difficulty tranche](token_economics) —
+   the share's difficulty ratio determines which band it falls into, and
+   tokens are issued using that tranche's base reward and the delta above
+   its floor.
 
 4. **Mint tokens**: The miner polls for available quotes via the
    [HTTP API](http_api) and redeems them for blind-signed ehash tokens.
