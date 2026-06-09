@@ -168,6 +168,48 @@ impl KeysetStore {
         Ok(total)
     }
 
+    /// Atomically try to record a redemption. Returns Ok(true) if the liquidity
+    /// was reserved (paid_out_sats incremented), Ok(false) if insufficient liquidity.
+    /// This is the atomic check-and-decrement that prevents the TOCTOU race.
+    pub async fn try_record_redemption(
+        &self,
+        keyset_id: &KeysetId,
+        ehash_amount: u64,
+        sat_amount: u64,
+    ) -> Result<bool, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        let rows = conn
+            .execute(
+                "UPDATE ehash_keyset_melting
+                 SET paid_out_sats = paid_out_sats + ?1,
+                     redeemed_ehash = redeemed_ehash + ?2
+                 WHERE keyset_id = ?3
+                   AND (available_sats - paid_out_sats) >= ?1",
+                params![sat_amount, ehash_amount, keyset_id],
+            )
+            .map_err(StoreError::from_db)?;
+        Ok(rows > 0)
+    }
+
+    /// Roll back a previously reserved redemption (used when LN payment fails after reservation).
+    pub async fn rollback_redemption(
+        &self,
+        keyset_id: &KeysetId,
+        ehash_amount: u64,
+        sat_amount: u64,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE ehash_keyset_melting
+             SET paid_out_sats = paid_out_sats - ?1,
+                 redeemed_ehash = redeemed_ehash - ?2
+             WHERE keyset_id = ?3",
+            params![sat_amount, ehash_amount, keyset_id],
+        )
+        .map_err(StoreError::from_db)?;
+        Ok(())
+    }
+
     // -----------------------------------------------------------------------
     // Orphan bucket
     // -----------------------------------------------------------------------
@@ -1253,5 +1295,98 @@ mod tests {
             )
             .unwrap();
         assert_eq!(calc_count, 0, "calculating row should be gone after melting transition");
+    }
+
+    #[tokio::test]
+    async fn test_try_record_redemption_success() {
+        let store = in_memory_store();
+        // Create a melting keyset with 1_000_000 available_sats
+        let mut lc = KeysetLifecycle::new_active("ks_atomic".to_string(), 0);
+        lc.transition_to_calculating_ln([1u8; 32], 1_000_000).unwrap();
+        lc.transition_to_melting(0.001, 1_000_000, 1_000_000_000, 1000, vec![], 100).unwrap();
+        store.upsert(lc).await.unwrap();
+
+        // Should succeed: 500_000 <= 1_000_000
+        assert!(store.try_record_redemption(&"ks_atomic".to_string(), 500_000_000, 500_000).await.unwrap());
+
+        // Should succeed: 500_000 <= remaining 500_000
+        assert!(store.try_record_redemption(&"ks_atomic".to_string(), 500_000_000, 500_000).await.unwrap());
+
+        // Should fail: 1 > remaining 0
+        assert!(!store.try_record_redemption(&"ks_atomic".to_string(), 1000, 1).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn test_try_record_redemption_insufficient_liquidity() {
+        let store = in_memory_store();
+        let mut lc = KeysetLifecycle::new_active("ks_insuff".to_string(), 0);
+        lc.transition_to_calculating_ln([2u8; 32], 100_000).unwrap();
+        lc.transition_to_melting(0.001, 100_000, 100_000_000, 1000, vec![], 100).unwrap();
+        store.upsert(lc).await.unwrap();
+
+        // Should fail: 200_000 > 100_000
+        assert!(!store.try_record_redemption(&"ks_insuff".to_string(), 200_000_000, 200_000).await.unwrap());
+
+        // Available should be unchanged
+        let lc = store.get(&"ks_insuff".to_string()).await.unwrap();
+        assert_eq!(lc.remaining_sats(), Some(100_000));
+    }
+
+    #[tokio::test]
+    async fn test_rollback_redemption() {
+        let store = in_memory_store();
+        let mut lc = KeysetLifecycle::new_active("ks_rollback".to_string(), 0);
+        lc.transition_to_calculating_ln([3u8; 32], 1_000_000).unwrap();
+        lc.transition_to_melting(0.001, 1_000_000, 1_000_000_000, 1000, vec![], 100).unwrap();
+        store.upsert(lc).await.unwrap();
+
+        // Reserve 600_000
+        assert!(store.try_record_redemption(&"ks_rollback".to_string(), 600_000_000, 600_000).await.unwrap());
+
+        // Remaining should be 400_000
+        let lc = store.get(&"ks_rollback".to_string()).await.unwrap();
+        assert_eq!(lc.remaining_sats(), Some(400_000));
+
+        // Rollback
+        store.rollback_redemption(&"ks_rollback".to_string(), 600_000_000, 600_000).await.unwrap();
+
+        // Back to 1_000_000
+        let lc = store.get(&"ks_rollback".to_string()).await.unwrap();
+        assert_eq!(lc.remaining_sats(), Some(1_000_000));
+    }
+
+    #[tokio::test]
+    async fn test_concurrent_redemptions_respect_limit() {
+        use std::sync::Arc;
+
+        // This test proves the atomic UPDATE prevents overdraw
+        let store = Arc::new(in_memory_store());
+        let mut lc = KeysetLifecycle::new_active("ks_concurrent".to_string(), 0);
+        lc.transition_to_calculating_ln([4u8; 32], 100_000).unwrap();
+        lc.transition_to_melting(0.001, 100_000, 100_000_000, 1000, vec![], 100).unwrap();
+        store.upsert(lc).await.unwrap();
+
+        // Spawn 20 tasks each trying to redeem 10_000 sats (total 200_000 > available 100_000)
+        let mut handles = vec![];
+        for _ in 0..20 {
+            let store = Arc::clone(&store);
+            handles.push(tokio::spawn(async move {
+                store.try_record_redemption(&"ks_concurrent".to_string(), 10_000_000, 10_000).await.unwrap()
+            }));
+        }
+
+        let results: Vec<bool> = futures::future::join_all(handles)
+            .await
+            .into_iter()
+            .map(|r| r.unwrap())
+            .collect();
+
+        let success_count = results.iter().filter(|&&r| r).count();
+        // Exactly 10 should succeed (10 * 10_000 = 100_000)
+        assert_eq!(success_count, 10, "Expected exactly 10 successful redemptions, got {}", success_count);
+
+        // Remaining should be 0
+        let lc = store.get(&"ks_concurrent".to_string()).await.unwrap();
+        assert_eq!(lc.remaining_sats(), Some(0));
     }
 }

@@ -20,7 +20,7 @@ use cdk_common::payment::{
 use cdk_common::Amount;
 use futures::Stream;
 use tokio::sync::RwLock;
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::keyset::KeysetLifecycleManager;
 
@@ -277,7 +277,7 @@ impl MintPayment for EhashMeltPayment {
         // not charged as additional token fee.
         let _ = fee_sats; // computed above for informational purposes only
         Ok(PaymentQuoteResponse {
-            request_lookup_id: Some(PaymentIdentifier::CustomId(keyset_id)),
+            request_lookup_id: Some(PaymentIdentifier::CustomId(format!("{}:{}", keyset_id, ehash_amount))),
             amount: Amount::new(ehash_amount, ehash_unit()),
             fee: Amount::new(0, ehash_unit()),
             state: MeltQuoteState::Unpaid,
@@ -363,8 +363,8 @@ impl MintPayment for EhashMeltPayment {
         // Drop manager guard before acquiring other locks
         drop(manager_guard);
 
-        // If we have an LN backend and bolt11 request, pay the invoice first
-        // Only record redemption AFTER successful payment to avoid inconsistent state
+        // If we have an LN backend and bolt11 request, reserve liquidity atomically
+        // BEFORE making the LN payment to prevent the TOCTOU race condition.
         if let Some(bolt11_str) = bolt11_request {
             let ln_guard = self.ln_backend.read().await;
             if let Some(ln) = ln_guard.as_ref() {
@@ -384,13 +384,32 @@ impl MintPayment for EhashMeltPayment {
                     }
                 }
 
+                // Step 1: Atomically reserve liquidity BEFORE making the LN payment.
+                // This prevents the TOCTOU race — if two concurrent melts both try to
+                // reserve, only those that fit within remaining_sats will succeed.
+                let reserved = self.keyset_manager
+                    .read()
+                    .await
+                    .as_ref()
+                    .ok_or_else(|| PaymentError::Custom("keyset manager not initialized".to_string()))?
+                    .try_record_redemption(&keyset_id, ehash_amount, sat_amount)
+                    .await
+                    .map_err(|e| PaymentError::Custom(format!("Failed to reserve liquidity: {}", e)))?;
+
+                if !reserved {
+                    return Err(PaymentError::Custom(format!(
+                        "Insufficient liquidity: melt of {} sats exceeds remaining balance",
+                        sat_amount
+                    )));
+                }
+
                 info!(
                     bolt11 = %bolt11_str,
                     sat_amount = sat_amount,
-                    "Paying LN invoice for ehash melt"
+                    "Paying LN invoice for ehash melt (liquidity reserved)"
                 );
 
-                // Create bolt11 payment options
+                // Step 2: Make the LN payment with liquidity already reserved
                 let bolt11_options = cdk_common::payment::Bolt11OutgoingPaymentOptions {
                     bolt11,
                     melt_options: None,
@@ -402,22 +421,37 @@ impl MintPayment for EhashMeltPayment {
                 let payment_options =
                     OutgoingPaymentOptions::Bolt11(Box::new(bolt11_options));
 
-                // Make the LN payment FIRST, before recording redemption
-                let ln_response = ln
+                let ln_response = match ln
                     .make_payment(&CurrencyUnit::Sat, payment_options)
                     .await
-                    .map_err(|e| PaymentError::Custom(format!("LN payment failed: {}", e)))?;
-
-                // Only record redemption after successful payment
-                // This prevents inconsistent state where sats are decremented but payment failed
-                self.keyset_manager
-                    .read()
-                    .await
-                    .as_ref()
-                    .ok_or_else(|| PaymentError::Custom("keyset manager not initialized".to_string()))?
-                    .record_redemption(&keyset_id, ehash_amount, sat_amount)
-                    .await
-                    .map_err(|e| PaymentError::Custom(format!("Failed to record redemption: {}", e)))?;
+                {
+                    Ok(resp) => resp,
+                    Err(e) => {
+                        // Step 3: LN payment failed — roll back the reservation
+                        warn!(
+                            keyset_id = %keyset_id,
+                            sat_amount = sat_amount,
+                            error = %e,
+                            "LN payment failed, rolling back liquidity reservation"
+                        );
+                        if let Err(rollback_err) = self.keyset_manager
+                            .read()
+                            .await
+                            .as_ref()
+                            .ok_or_else(|| PaymentError::Custom("keyset manager not initialized".to_string()))
+                            .unwrap()
+                            .rollback_redemption(&keyset_id, ehash_amount, sat_amount)
+                            .await
+                        {
+                            error!(
+                                keyset_id = %keyset_id,
+                                error = %rollback_err,
+                                "CRITICAL: Failed to rollback liquidity reservation"
+                            );
+                        }
+                        return Err(PaymentError::Custom(format!("LN payment failed: {}", e)));
+                    }
+                };
 
                 info!(
                     keyset_id = %keyset_id,
@@ -425,7 +459,7 @@ impl MintPayment for EhashMeltPayment {
                     sat_amount = sat_amount,
                     status = ?ln_response.status,
                     payment_proof = ?ln_response.payment_proof,
-                    "LN payment completed and redemption recorded"
+                    "LN payment completed (liquidity was pre-reserved)"
                 );
 
                 // Return the LN payment response with ehash spent amount
@@ -650,5 +684,26 @@ mod tests {
             matches!(&result, Err(PaymentError::Custom(msg)) if msg.contains("below minimum")),
             "Expected 'below minimum' for zero-ratio keyset, got: {:?}", result
         );
+    }
+
+    #[tokio::test]
+    async fn test_internal_melt_records_redemption() {
+        let keyset_id = "ks_internal";
+        let store = melting_store(keyset_id, 0.001, 1_000_000, 1_000_000_000, 1000).await;
+        let manager = Arc::new(KeysetLifecycleManager::new(test_config(), store.clone(), crate::config::default_tranches()));
+        let payment = EhashMeltPayment::new(manager);
+        let unit = ehash_unit();
+
+        // 2_000_000 ehash * 0.001 = 2000 sats (above min 1000)
+        let result = payment.make_payment(&unit, melt_opts(keyset_id, 2_000_000)).await;
+        assert!(result.is_ok(), "Internal melt should succeed: {:?}", result);
+
+        let resp = result.unwrap();
+        assert_eq!(resp.status, MeltQuoteState::Paid);
+        assert_eq!(resp.total_spent, Amount::new(2_000_000, ehash_unit()));
+
+        // Verify remaining_sats decreased
+        let lc = store.get(&keyset_id.to_string()).await.unwrap();
+        assert_eq!(lc.remaining_sats(), Some(998_000)); // 1_000_000 - 2000
     }
 }

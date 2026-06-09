@@ -2536,6 +2536,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "ehash-lnurl-proxy"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "ehash-iroh",
+ "hex",
+ "http-body-util",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "toml",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "ehash-mint"
 version = "0.1.0"
 dependencies = [

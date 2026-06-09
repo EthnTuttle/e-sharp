@@ -185,12 +185,7 @@ async fn main() -> Result<()> {
         mint_endpoint_id,
     };
 
-    let app = Router::new()
-        .route("/.well-known/lnurlp/{name}", get(get_lnurl_pay))
-        .route("/lnurlp/callback/{name}", get(get_callback))
-        .route("/lnurlp/verify/{name}/{payment_hash}", get(get_verify))
-        .route("/health", get(get_health))
-        .with_state(state);
+    let app = build_router(state);
 
     let listener = tokio::net::TcpListener::bind(&config.listen_addr)
         .await
@@ -557,4 +552,619 @@ fn build_metadata(name: &str, domain: &str) -> String {
         ["text/plain", "ehash mint - fund miner payouts"]
     ])
     .to_string()
+}
+
+/// Build the router (extracted for testability).
+fn build_router(state: AppState) -> Router {
+    Router::new()
+        .route("/.well-known/lnurlp/{name}", get(get_lnurl_pay))
+        .route("/lnurlp/callback/{name}", get(get_callback))
+        .route("/lnurlp/verify/{name}/{payment_hash}", get(get_verify))
+        .route("/health", get(get_health))
+        .with_state(state)
+}
+
+// ─── Tests ─────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    fn test_config() -> Config {
+        Config {
+            mint_endpoint_id: "a".repeat(64),
+            domain: "test.example.com".to_string(),
+            name: "testmint".to_string(),
+            listen_addr: "127.0.0.1:0".to_string(),
+            min_sendable_msat: 1_000,
+            max_sendable_msat: 1_000_000_000,
+            comment_allowed: 140,
+        }
+    }
+
+    async fn test_state() -> AppState {
+        let config = test_config();
+        let iroh_client = IrohClient::new().await.expect("IrohClient::new in test");
+        // Use the client's own ID as mint_endpoint_id — connections will fail
+        // but validation-path tests return before reaching the connect call.
+        let mint_endpoint_id = iroh_client.id();
+        AppState {
+            config: Arc::new(config),
+            iroh_client: Arc::new(iroh_client),
+            mint_endpoint_id,
+        }
+    }
+
+    async fn response_body_json(response: axum::http::Response<Body>) -> serde_json::Value {
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    // ─── build_metadata tests ──────────────────────────────────────────────
+
+    #[test]
+    fn test_build_metadata_format() {
+        let metadata = build_metadata("alice", "example.com");
+        let parsed: serde_json::Value = serde_json::from_str(&metadata).unwrap();
+
+        // Must be a JSON array with two entries
+        let arr = parsed.as_array().unwrap();
+        assert_eq!(arr.len(), 2);
+
+        // First entry: text/identifier
+        assert_eq!(arr[0][0], "text/identifier");
+        assert_eq!(arr[0][1], "alice@example.com");
+
+        // Second entry: text/plain
+        assert_eq!(arr[1][0], "text/plain");
+        assert_eq!(arr[1][1], "ehash mint - fund miner payouts");
+    }
+
+    #[test]
+    fn test_build_metadata_deterministic() {
+        let m1 = build_metadata("mint", "ln.example.com");
+        let m2 = build_metadata("mint", "ln.example.com");
+        assert_eq!(m1, m2);
+    }
+
+    #[test]
+    fn test_build_metadata_sha256_consistency() {
+        let metadata = build_metadata("mint", "ln.example.com");
+        let hash1 = Sha256::digest(metadata.as_bytes());
+        let hash2 = Sha256::digest(metadata.as_bytes());
+        assert_eq!(hash1, hash2);
+        // SHA256 output is always 32 bytes
+        assert_eq!(hash1.len(), 32);
+    }
+
+    // ─── Config deserialization tests ──────────────────────────────────────
+
+    #[test]
+    fn test_config_deserialize_full() {
+        let toml_str = r#"
+            mint_endpoint_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            domain = "ln.test.com"
+            name = "mymint"
+            listen_addr = "0.0.0.0:3080"
+            min_sendable_msat = 1000
+            max_sendable_msat = 500000000
+            comment_allowed = 255
+        "#;
+        let config: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(config.domain, "ln.test.com");
+        assert_eq!(config.name, "mymint");
+        assert_eq!(config.listen_addr, "0.0.0.0:3080");
+        assert_eq!(config.min_sendable_msat, 1000);
+        assert_eq!(config.max_sendable_msat, 500_000_000);
+        assert_eq!(config.comment_allowed, 255);
+        assert_eq!(config.mint_endpoint_id.len(), 64);
+    }
+
+    #[test]
+    fn test_config_deserialize_missing_field() {
+        let toml_str = r#"
+            domain = "ln.test.com"
+            name = "mymint"
+        "#;
+        let result = toml::from_str::<Config>(toml_str);
+        assert!(result.is_err());
+    }
+
+    // ─── LnurlErrorResponse tests ─────────────────────────────────────────
+
+    #[test]
+    fn test_error_response_format() {
+        let err = LnurlErrorResponse::new("something went wrong");
+        assert_eq!(err.status, "ERROR");
+        assert_eq!(err.reason, "something went wrong");
+
+        let json = serde_json::to_value(&err).unwrap();
+        assert_eq!(json["status"], "ERROR");
+        assert_eq!(json["reason"], "something went wrong");
+    }
+
+    #[test]
+    fn test_error_response_from_format_string() {
+        let err = LnurlErrorResponse::new(format!("User '{}' not found", "bob"));
+        assert_eq!(err.reason, "User 'bob' not found");
+    }
+
+    // ─── JSON serialization tests ──────────────────────────────────────────
+
+    #[test]
+    fn test_lnurl_pay_response_serialization() {
+        let resp = LnurlPayResponse {
+            callback: "https://example.com/callback/mint".to_string(),
+            max_sendable: 1_000_000_000,
+            min_sendable: 1_000,
+            metadata: build_metadata("mint", "example.com"),
+            tag: "payRequest".to_string(),
+            comment_allowed: Some(140),
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["tag"], "payRequest");
+        assert_eq!(json["minSendable"], 1_000);
+        assert_eq!(json["maxSendable"], 1_000_000_000);
+        assert_eq!(json["commentAllowed"], 140);
+        assert!(json["callback"].as_str().unwrap().contains("/callback/mint"));
+    }
+
+    #[test]
+    fn test_lnurl_pay_response_no_comment() {
+        let resp = LnurlPayResponse {
+            callback: "https://example.com/callback/mint".to_string(),
+            max_sendable: 1_000_000,
+            min_sendable: 1_000,
+            metadata: "[]".to_string(),
+            tag: "payRequest".to_string(),
+            comment_allowed: None,
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        // commentAllowed should be absent when None
+        assert!(json.get("commentAllowed").is_none());
+    }
+
+    #[test]
+    fn test_callback_response_serialization() {
+        let resp = LnurlCallbackResponse {
+            pr: "lnbc10u1p...".to_string(),
+            routes: vec![],
+            success_action: Some(SuccessAction {
+                tag: "message".to_string(),
+                message: "Thanks!".to_string(),
+            }),
+            verify: Some("https://example.com/verify/mint/abc123".to_string()),
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["pr"], "lnbc10u1p...");
+        assert_eq!(json["routes"], serde_json::json!([]));
+        assert_eq!(json["successAction"]["tag"], "message");
+        assert_eq!(json["successAction"]["message"], "Thanks!");
+        assert!(json["verify"].as_str().unwrap().contains("/verify/"));
+    }
+
+    #[test]
+    fn test_callback_response_no_optionals() {
+        let resp = LnurlCallbackResponse {
+            pr: "lnbc...".to_string(),
+            routes: vec![],
+            success_action: None,
+            verify: None,
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert!(json.get("successAction").is_none());
+        assert!(json.get("verify").is_none());
+    }
+
+    #[test]
+    fn test_verify_response_settled() {
+        let resp = VerifyResponse {
+            settled: true,
+            preimage: Some("deadbeef".to_string()),
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["settled"], true);
+        assert_eq!(json["preimage"], "deadbeef");
+    }
+
+    #[test]
+    fn test_verify_response_unsettled() {
+        let resp = VerifyResponse {
+            settled: false,
+            preimage: None,
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["settled"], false);
+        assert!(json.get("preimage").is_none());
+    }
+
+    // ─── Handler tests: get_lnurl_pay ──────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_lnurl_pay_unknown_user() {
+        let state = test_state().await;
+        let app = build_router(state);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/.well-known/lnurlp/unknownuser")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let json = response_body_json(response).await;
+        assert_eq!(json["status"], "ERROR");
+        assert!(json["reason"].as_str().unwrap().contains("unknownuser"));
+    }
+
+    #[tokio::test]
+    async fn test_lnurl_pay_known_user() {
+        let state = test_state().await;
+        let app = build_router(state);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/.well-known/lnurlp/testmint")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let json = response_body_json(response).await;
+        assert_eq!(json["tag"], "payRequest");
+        assert_eq!(json["minSendable"], 1_000);
+        assert_eq!(json["maxSendable"], 1_000_000_000);
+        assert_eq!(json["commentAllowed"], 140);
+        assert!(json["callback"]
+            .as_str()
+            .unwrap()
+            .contains("test.example.com"));
+        assert!(json["callback"]
+            .as_str()
+            .unwrap()
+            .contains("/lnurlp/callback/testmint"));
+
+        // Verify metadata is valid JSON array
+        let metadata_str = json["metadata"].as_str().unwrap();
+        let metadata_val: serde_json::Value =
+            serde_json::from_str(metadata_str).unwrap();
+        assert!(metadata_val.is_array());
+    }
+
+    #[tokio::test]
+    async fn test_lnurl_pay_comment_allowed_zero() {
+        // Test that comment_allowed=0 omits the field
+        let mut config = test_config();
+        config.comment_allowed = 0;
+
+        let iroh_client = IrohClient::new().await.unwrap();
+        let mint_endpoint_id = iroh_client.id();
+        let state = AppState {
+            config: Arc::new(config),
+            iroh_client: Arc::new(iroh_client),
+            mint_endpoint_id,
+        };
+        let app = build_router(state);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/.well-known/lnurlp/testmint")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let json = response_body_json(response).await;
+        assert!(json.get("commentAllowed").is_none());
+    }
+
+    // ─── Handler tests: get_callback ───────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_callback_unknown_user() {
+        let state = test_state().await;
+        let app = build_router(state);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/lnurlp/callback/nobody?amount=10000")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let json = response_body_json(response).await;
+        assert_eq!(json["status"], "ERROR");
+        assert!(json["reason"].as_str().unwrap().contains("nobody"));
+    }
+
+    #[tokio::test]
+    async fn test_callback_amount_below_min() {
+        let state = test_state().await;
+        let app = build_router(state);
+
+        // min_sendable_msat is 1000, so 999 should fail
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/lnurlp/callback/testmint?amount=999")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let json = response_body_json(response).await;
+        assert_eq!(json["status"], "ERROR");
+        assert!(json["reason"].as_str().unwrap().contains("below minimum"));
+    }
+
+    #[tokio::test]
+    async fn test_callback_amount_at_min_boundary() {
+        let state = test_state().await;
+        let app = build_router(state);
+
+        // Exactly at minimum should pass validation (will fail at Iroh connect)
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/lnurlp/callback/testmint?amount=1000")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        // Should get past validation to the Iroh connect step
+        // (SERVICE_UNAVAILABLE because connecting to self won't work for RPC)
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn test_callback_amount_above_max() {
+        let state = test_state().await;
+        let app = build_router(state);
+
+        // max_sendable_msat is 1_000_000_000, so 1_000_000_001 should fail
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/lnurlp/callback/testmint?amount=1000000001")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let json = response_body_json(response).await;
+        assert_eq!(json["status"], "ERROR");
+        assert!(json["reason"].as_str().unwrap().contains("exceeds maximum"));
+    }
+
+    #[tokio::test]
+    async fn test_callback_amount_at_max_boundary() {
+        let state = test_state().await;
+        let app = build_router(state);
+
+        // Exactly at maximum should pass validation
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/lnurlp/callback/testmint?amount=1000000000")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        // Should get past validation to the Iroh connect step
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn test_callback_missing_amount_param() {
+        let state = test_state().await;
+        let app = build_router(state);
+
+        // No amount query parameter — axum should return 400 (failed to deserialize query)
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/lnurlp/callback/testmint")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        // axum returns 422 (Unprocessable Entity) for query deserialization failures
+        assert!(
+            response.status() == StatusCode::BAD_REQUEST
+                || response.status() == StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+
+    #[tokio::test]
+    async fn test_callback_valid_reaches_iroh() {
+        let state = test_state().await;
+        let app = build_router(state);
+
+        // A valid amount in range — should pass all validation and reach Iroh connect
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/lnurlp/callback/testmint?amount=50000")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        // Validation passed, but connecting to self via Iroh fails
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let json = response_body_json(response).await;
+        assert_eq!(json["status"], "ERROR");
+        assert!(
+            json["reason"].as_str().unwrap().contains("unreachable")
+                || json["reason"].as_str().unwrap().contains("stream")
+        );
+    }
+
+    // ─── Handler tests: get_verify ─────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_verify_unknown_user() {
+        let state = test_state().await;
+        let app = build_router(state);
+
+        let hash = "a".repeat(64); // valid 32-byte hex
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/lnurlp/verify/nobody/{}", hash))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let json = response_body_json(response).await;
+        assert_eq!(json["status"], "ERROR");
+        assert!(json["reason"].as_str().unwrap().contains("nobody"));
+    }
+
+    #[tokio::test]
+    async fn test_verify_invalid_hex() {
+        let state = test_state().await;
+        let app = build_router(state);
+
+        // "zzzz..." is not valid hex
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/lnurlp/verify/testmint/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let json = response_body_json(response).await;
+        assert_eq!(json["status"], "ERROR");
+        assert!(json["reason"].as_str().unwrap().contains("Invalid payment hash hex"));
+    }
+
+    #[tokio::test]
+    async fn test_verify_wrong_length_short() {
+        let state = test_state().await;
+        let app = build_router(state);
+
+        // Valid hex but only 16 bytes (32 hex chars) instead of 32 bytes (64 hex chars)
+        let short_hash = "ab".repeat(16); // 32 hex chars = 16 bytes
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/lnurlp/verify/testmint/{}", short_hash))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let json = response_body_json(response).await;
+        assert_eq!(json["status"], "ERROR");
+        assert!(json["reason"].as_str().unwrap().contains("32 bytes"));
+    }
+
+    #[tokio::test]
+    async fn test_verify_wrong_length_long() {
+        let state = test_state().await;
+        let app = build_router(state);
+
+        // Valid hex but 33 bytes (66 hex chars)
+        let long_hash = "ab".repeat(33); // 66 hex chars = 33 bytes
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/lnurlp/verify/testmint/{}", long_hash))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let json = response_body_json(response).await;
+        assert_eq!(json["status"], "ERROR");
+        assert!(json["reason"].as_str().unwrap().contains("32 bytes"));
+    }
+
+    #[tokio::test]
+    async fn test_verify_valid_reaches_iroh() {
+        let state = test_state().await;
+        let app = build_router(state);
+
+        // Valid 32-byte hex payment hash
+        let valid_hash = "ab".repeat(32); // 64 hex chars = 32 bytes
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/lnurlp/verify/testmint/{}", valid_hash))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        // Validation passed, Iroh connect fails
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let json = response_body_json(response).await;
+        assert_eq!(json["status"], "ERROR");
+    }
+
+    // ─── Handler tests: health ─────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_health_endpoint() {
+        let state = test_state().await;
+        let app = build_router(state);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let json = response_body_json(response).await;
+        assert_eq!(json["status"], "ok");
+        // mint_reachable will be false since we're connecting to self
+        assert_eq!(json["mint_reachable"], false);
+    }
 }

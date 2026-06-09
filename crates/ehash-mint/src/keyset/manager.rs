@@ -687,6 +687,52 @@ impl KeysetLifecycleManager {
         Ok(())
     }
 
+    /// Atomically try to reserve liquidity for a melt. Returns true if successful.
+    /// This prevents the TOCTOU race between checking remaining_sats and recording.
+    pub async fn try_record_redemption(
+        &self,
+        keyset_id: &KeysetId,
+        ehash_amount: u64,
+        sat_amount: u64,
+    ) -> Result<bool, ManagerError> {
+        let reserved = self
+            .store
+            .try_record_redemption(keyset_id, ehash_amount, sat_amount)
+            .await?;
+
+        if reserved {
+            debug!(
+                keyset_id = %keyset_id,
+                ehash_amount = ehash_amount,
+                sat_amount = sat_amount,
+                "Atomically reserved liquidity for melt"
+            );
+        }
+
+        Ok(reserved)
+    }
+
+    /// Roll back a previously reserved redemption when LN payment fails.
+    pub async fn rollback_redemption(
+        &self,
+        keyset_id: &KeysetId,
+        ehash_amount: u64,
+        sat_amount: u64,
+    ) -> Result<(), ManagerError> {
+        self.store
+            .rollback_redemption(keyset_id, ehash_amount, sat_amount)
+            .await?;
+
+        warn!(
+            keyset_id = %keyset_id,
+            ehash_amount = ehash_amount,
+            sat_amount = sat_amount,
+            "Rolled back reserved liquidity after LN payment failure"
+        );
+
+        Ok(())
+    }
+
     /// Get keyset info for melt validation.
     pub async fn get_melt_info(
         &self,

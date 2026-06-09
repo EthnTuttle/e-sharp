@@ -37,7 +37,7 @@ use ehash_sv2::{MintConnectionSetup, MSG_TYPE_MINT_CONNECTION_SETUP, EHASH_EXTEN
 use framing_sv2::framing::{HandShakeFrame, Sv2Frame};
 use noise_sv2::{Responder, ELLSWIFT_ENCODING_SIZE};
 use std::convert::TryInto;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -70,6 +70,12 @@ macro_rules! ehash_log {
 /// Certificate validity duration for Noise handshake (24 hours).
 const CERT_VALIDITY_SECS: u64 = 86400;
 
+/// Maximum concurrent connections (DoS protection).
+const MAX_CONNECTIONS: u32 = 4096;
+
+/// Handshake timeout in seconds (slowloris protection).
+const HANDSHAKE_TIMEOUT_SECS: u64 = 30;
+
 /// Sv2 Noise listener that accepts encrypted connections from JDC.
 ///
 /// This listener:
@@ -86,6 +92,8 @@ pub struct NoiseSv2Listener {
     authority_private_key: [u8; 32],
     /// Connection ID counter
     connection_id_counter: AtomicU64,
+    /// Active connection counter for DoS protection
+    active_connections: AtomicU32,
     /// Shutdown signal sender
     shutdown_tx: broadcast::Sender<()>,
     /// Running flag
@@ -110,6 +118,7 @@ impl NoiseSv2Listener {
             authority_public_key,
             authority_private_key,
             connection_id_counter: AtomicU64::new(1),
+            active_connections: AtomicU32::new(0),
             shutdown_tx,
             running: AtomicBool::new(false),
         }
@@ -181,6 +190,14 @@ impl NoiseSv2Listener {
                                 "peer_addr": peer_addr.to_string()
                             );
 
+                            // Connection limit check (DoS protection)
+                            let current = self.active_connections.fetch_add(1, Ordering::Relaxed);
+                            if current >= MAX_CONNECTIONS {
+                                self.active_connections.fetch_sub(1, Ordering::Relaxed);
+                                warn!(connection_id, current_connections = current, "Connection rejected: limit reached");
+                                continue;
+                            }
+
                             // Create a fresh responder for this connection
                             let responder = match Responder::from_authority_kp(
                                 &self.authority_public_key,
@@ -189,6 +206,7 @@ impl NoiseSv2Listener {
                             ) {
                                 Ok(r) => r,
                                 Err(e) => {
+                                    self.active_connections.fetch_sub(1, Ordering::Relaxed);
                                     error!(connection_id, "Failed to create Noise responder: {:?}", e);
                                     continue;
                                 }
@@ -201,8 +219,9 @@ impl NoiseSv2Listener {
                             let mut shutdown = self.shutdown_tx.subscribe();
 
                             // Spawn connection handler task
+                            let listener = Arc::clone(&self);
                             tokio::spawn(async move {
-                                match handle_noise_connection(
+                                let result = handle_noise_connection(
                                     connection_id,
                                     stream,
                                     responder,
@@ -211,7 +230,11 @@ impl NoiseSv2Listener {
                                     ct_tx,
                                     ldk,
                                     &mut shutdown,
-                                ).await {
+                                ).await;
+
+                                listener.active_connections.fetch_sub(1, Ordering::Relaxed);
+
+                                match result {
                                     Ok(()) => {
                                         debug!(connection_id, "Connection closed cleanly");
                                     }
@@ -275,105 +298,118 @@ async fn handle_noise_connection(
     // 1. Receive the initiator's ephemeral public key (64 bytes ElligatorSwift)
     // 2. Process it with step_1() which returns our response and transport state
     // 3. Send our response back to the initiator
+    //
+    // The handshake is wrapped in a timeout to protect against slowloris attacks.
 
-    loop {
-        let expected_len = decoder.writable_len();
+    let transport_state = {
+        let handshake_fut = async {
+            loop {
+                let expected_len = decoder.writable_len();
 
-        // Resize buffer if needed
-        if frame_buf.len() != expected_len {
-            frame_buf.resize(expected_len, 0);
-            bytes_read = 0;
-        }
-
-        // Read until we have enough bytes
-        while bytes_read < expected_len {
-            tokio::select! {
-                biased;
-
-                _ = shutdown_rx.recv() => {
-                    info!(connection_id, "Shutdown during handshake");
-                    return Ok(());
+                // Resize buffer if needed
+                if frame_buf.len() != expected_len {
+                    frame_buf.resize(expected_len, 0);
+                    bytes_read = 0;
                 }
 
-                read_result = reader.read(&mut frame_buf[bytes_read..]) => {
-                    match read_result {
-                        Ok(0) => {
-                            debug!(connection_id, "Connection closed during handshake");
-                            return Ok(());
+                // Read until we have enough bytes
+                while bytes_read < expected_len {
+                    tokio::select! {
+                        biased;
+
+                        _ = shutdown_rx.recv() => {
+                            info!(connection_id, "Shutdown during handshake");
+                            return Ok(None);
                         }
-                        Ok(n) => {
-                            bytes_read += n;
-                            debug!(connection_id, bytes_read, expected_len, "Handshake read progress");
-                        }
-                        Err(e) => {
-                            if e.kind() == std::io::ErrorKind::UnexpectedEof {
-                                debug!(connection_id, "Connection closed during handshake");
-                                return Ok(());
+
+                        read_result = reader.read(&mut frame_buf[bytes_read..]) => {
+                            match read_result {
+                                Ok(0) => {
+                                    debug!(connection_id, "Connection closed during handshake");
+                                    return Ok(None);
+                                }
+                                Ok(n) => {
+                                    bytes_read += n;
+                                    debug!(connection_id, bytes_read, expected_len, "Handshake read progress");
+                                }
+                                Err(e) => {
+                                    if e.kind() == std::io::ErrorKind::UnexpectedEof {
+                                        debug!(connection_id, "Connection closed during handshake");
+                                        return Ok(None);
+                                    }
+                                    return Err(Error::Io(e));
+                                }
                             }
-                            return Err(Error::Io(e));
                         }
                     }
                 }
+
+                // Copy to decoder and try to decode
+                decoder.writable().copy_from_slice(&frame_buf[..]);
+                bytes_read = 0;
+
+                match decoder.next_frame(&mut initiator_state) {
+                    Ok(frame) => {
+                        debug!(connection_id, "Received initiator handshake message");
+
+                        // Convert to handshake frame
+                        let handshake_frame: HandShakeFrame = frame
+                            .try_into()
+                            .map_err(|_| Error::NoiseHandshake("Invalid handshake frame".to_string()))?;
+
+                        // Extract the ElligatorSwift-encoded ephemeral public key
+                        let payload: [u8; ELLSWIFT_ENCODING_SIZE] = handshake_frame
+                            .get_payload_when_handshaking()
+                            .try_into()
+                            .map_err(|_| {
+                                Error::NoiseHandshake(format!(
+                                    "Invalid handshake payload size: expected {}, got {}",
+                                    ELLSWIFT_ENCODING_SIZE,
+                                    handshake_frame.get_payload_when_handshaking().len()
+                                ))
+                            })?;
+
+                        // Process step_1: generate response and transition to transport state
+                        let (response_frame, transport_state) = state
+                            .step_1(payload)
+                            .map_err(|e| Error::NoiseHandshake(format!("Noise step_1 failed: {:?}", e)))?;
+
+                        // Send response to initiator
+                        let response_bytes = response_frame.get_payload_when_handshaking();
+                        writer.write_all(&response_bytes).await.map_err(Error::Io)?;
+                        writer.flush().await.map_err(Error::Io)?;
+
+                        debug!(
+                            connection_id,
+                            response_len = response_bytes.len(),
+                            "Sent handshake response"
+                        );
+
+                        // Transition to transport mode
+                        return Ok(Some(transport_state));
+                    }
+                    Err(codec_sv2::Error::MissingBytes(n)) => {
+                        debug!(connection_id, missing_bytes = n, "Need more handshake bytes");
+                        // Continue reading
+                    }
+                    Err(e) => {
+                        return Err(Error::NoiseHandshake(format!(
+                            "Handshake decode error: {:?}",
+                            e
+                        )));
+                    }
+                }
             }
+        };
+
+        match tokio::time::timeout(Duration::from_secs(HANDSHAKE_TIMEOUT_SECS), handshake_fut).await {
+            Ok(Ok(Some(ts))) => ts,
+            Ok(Ok(None)) => return Ok(()),  // Clean shutdown or peer disconnected
+            Ok(Err(e)) => return Err(e),
+            Err(_) => return Err(Error::NoiseHandshake("Handshake timed out".to_string())),
         }
-
-        // Copy to decoder and try to decode
-        decoder.writable().copy_from_slice(&frame_buf[..]);
-        bytes_read = 0;
-
-        match decoder.next_frame(&mut initiator_state) {
-            Ok(frame) => {
-                debug!(connection_id, "Received initiator handshake message");
-
-                // Convert to handshake frame
-                let handshake_frame: HandShakeFrame = frame
-                    .try_into()
-                    .map_err(|_| Error::NoiseHandshake("Invalid handshake frame".to_string()))?;
-
-                // Extract the ElligatorSwift-encoded ephemeral public key
-                let payload: [u8; ELLSWIFT_ENCODING_SIZE] = handshake_frame
-                    .get_payload_when_handshaking()
-                    .try_into()
-                    .map_err(|_| {
-                        Error::NoiseHandshake(format!(
-                            "Invalid handshake payload size: expected {}, got {}",
-                            ELLSWIFT_ENCODING_SIZE,
-                            handshake_frame.get_payload_when_handshaking().len()
-                        ))
-                    })?;
-
-                // Process step_1: generate response and transition to transport state
-                let (response_frame, transport_state) = state
-                    .step_1(payload)
-                    .map_err(|e| Error::NoiseHandshake(format!("Noise step_1 failed: {:?}", e)))?;
-
-                // Send response to initiator
-                let response_bytes = response_frame.get_payload_when_handshaking();
-                writer.write_all(&response_bytes).await.map_err(Error::Io)?;
-                writer.flush().await.map_err(Error::Io)?;
-
-                debug!(
-                    connection_id,
-                    response_len = response_bytes.len(),
-                    "Sent handshake response"
-                );
-
-                // Transition to transport mode
-                state = transport_state;
-                break;
-            }
-            Err(codec_sv2::Error::MissingBytes(n)) => {
-                debug!(connection_id, missing_bytes = n, "Need more handshake bytes");
-                // Continue reading
-            }
-            Err(e) => {
-                return Err(Error::NoiseHandshake(format!(
-                    "Handshake decode error: {:?}",
-                    e
-                )));
-            }
-        }
-    }
+    };
+    state = transport_state;
 
     info!(connection_id, "Noise handshake complete, entering transport mode");
     ehash_log!("ehash.handshake.complete",
