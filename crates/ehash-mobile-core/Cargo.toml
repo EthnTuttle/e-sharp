@@ -6,6 +6,7 @@ license.workspace = true
 description = "Rust core library for the e# mobile companion app"
 
 [dependencies]
+ehash-iroh = { workspace = true }
 iroh = { version = "1.0.0-rc.1", default-features = false }
 tokio = { workspace = true }
 serde = { workspace = true }

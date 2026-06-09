@@ -11,6 +11,9 @@ publish = false
 ehash-dev = { path = "../ehash-dev" }
 ehash-cli = { path = "../ehash-cli" }
 ehash-core = { path = "../ehash-core" }
+ehash-iroh = { path = "../ehash-iroh" }
+ehash-mint = { path = "../ehash-mint", optional = true, features = ["iroh-transport"] }
+ehash-mobile-core = { path = "../ehash-mobile-core" }
 portalloc = { path = "../portalloc" }
 
 # Async runtime
@@ -32,6 +35,10 @@ anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tempfile = "3"
+
+[features]
+default = []
+iroh-transport = ["dep:ehash-mint"]
 
 [dev-dependencies]
 test-log = { version = "0.2", features = ["trace"] }
@@ -63,3 +70,19 @@ path = "tests/e2e_melt_flow.rs"
 [[test]]
 name = "e2e_jdc_reconnect"
 path = "tests/e2e_jdc_reconnect.rs"
+
+[[test]]
+name = "e2e_iroh_mobile"
+path = "tests/e2e_iroh_mobile.rs"
+
+[[test]]
+name = "e2e_iroh_connectivity"
+path = "tests/e2e_iroh_connectivity.rs"
+
+[[test]]
+name = "e2e_iroh_admission"
+path = "tests/e2e_iroh_admission.rs"
+
+[[test]]
+name = "e2e_iroh_mint_rpc"
+path = "tests/e2e_iroh_mint_rpc.rs"

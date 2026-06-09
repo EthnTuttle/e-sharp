@@ -65,3 +65,84 @@ pub struct MeltResult {
     pub sat_amount: u64,
     pub payment_preimage: Option<String>,
 }
+
+// --- From conversions: ehash_iroh types -> mobile-core types ---
+
+impl From<ehash_iroh::MiningStatus> for MiningStatus {
+    fn from(s: ehash_iroh::MiningStatus) -> Self {
+        Self {
+            is_mining: s.is_mining,
+            hashrate: s.hashrate_hps,
+            shares_submitted: s.shares_submitted,
+            uptime_secs: s.uptime_secs,
+            upstream: s.upstream,
+            mode: match s.mode {
+                ehash_iroh::MiningMode::Pool => "pool".to_string(),
+                ehash_iroh::MiningMode::Solo => "solo".to_string(),
+            },
+        }
+    }
+}
+
+impl From<ehash_iroh::TokenBalance> for TokenBalance {
+    fn from(b: ehash_iroh::TokenBalance) -> Self {
+        Self {
+            total_ehash: b.total_ehash,
+            tranches: b.tranches.into_iter().map(TrancheBalance::from).collect(),
+            estimated_sats: b.estimated_sats,
+        }
+    }
+}
+
+impl From<ehash_iroh::TrancheBalance> for TrancheBalance {
+    fn from(t: ehash_iroh::TrancheBalance) -> Self {
+        Self {
+            tranche_index: t.tranche_index,
+            ehash: t.ehash,
+            keyset_state: KeysetStateInfo::from(t.keyset_state),
+            estimated_sats: t.estimated_sats,
+        }
+    }
+}
+
+impl From<ehash_iroh::KeysetState> for KeysetStateInfo {
+    fn from(s: ehash_iroh::KeysetState) -> Self {
+        match s {
+            ehash_iroh::KeysetState::Active => Self::Active,
+            ehash_iroh::KeysetState::Calculating { started_at_height } => {
+                Self::Calculating { started_at_height }
+            }
+            ehash_iroh::KeysetState::Melting { ehash_to_sat_ratio, expires_at_height } => {
+                Self::Melting { ehash_to_sat_ratio, expires_at_height }
+            }
+            ehash_iroh::KeysetState::Expired => Self::Expired,
+        }
+    }
+}
+
+impl From<ehash_iroh::PairAck> for PairAck {
+    fn from(a: ehash_iroh::PairAck) -> Self {
+        Self {
+            daemon_name: a.daemon_name,
+            // The iroh PairAck has a ServiceHealth status; we construct a default MiningStatus
+            // since the full mining status requires a separate call.
+            status: MiningStatus {
+                is_mining: a.status.healthy,
+                hashrate: 0.0,
+                shares_submitted: 0,
+                uptime_secs: a.status.uptime_secs,
+                upstream: None,
+                mode: "pool".to_string(),
+            },
+        }
+    }
+}
+
+impl From<ehash_iroh::MeltResult> for MeltResult {
+    fn from(r: ehash_iroh::MeltResult) -> Self {
+        Self {
+            sat_amount: r.sat_amount,
+            payment_preimage: r.payment_preimage,
+        }
+    }
+}

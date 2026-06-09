@@ -68,6 +68,8 @@ pub mod cli;
 pub mod config;
 pub mod error;
 pub mod http;
+#[cfg(feature = "iroh-transport")]
+pub mod iroh_rpc;
 pub mod keyset;
 pub mod ldk;
 pub mod mint;

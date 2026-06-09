@@ -1,0 +1,292 @@
+//! Wallet background task — periodically queries the mint for state and handles melt commands.
+
+use std::path::PathBuf;
+use std::sync::mpsc::Sender;
+use std::time::Duration;
+
+use eframe::egui;
+use tokio::sync::mpsc as tokio_mpsc;
+use tracing::{debug, error, info, warn};
+
+use ehash_cli::{
+    MintClient, TokenStore, select_proofs_for_amount, stored_proof_to_melt,
+};
+use ehash_cli::melt::{calculate_meltable_balance, KeysetLifecycleInfo};
+use ehash_cli::mint::token_store_path;
+use ehash_cli::wallet::wallet_path;
+
+use crate::channels::{KeysetBalance, KeysetLifecycle, PendingMelt, SlotEvent, WalletState};
+
+/// Commands sent from the UI to the wallet background task.
+#[derive(Debug, Clone)]
+pub enum WalletCommand {
+    /// Request an immediate balance refresh.
+    RefreshBalance,
+    /// Execute a melt operation.
+    ExecuteMelt {
+        keyset_id: String,
+        amount: u64,
+        invoice: String,
+    },
+}
+
+/// Runs the wallet background task.
+///
+/// Periodically polls the mint for keyset lifecycle info and reads the local
+/// token store to build a `WalletState`. Also handles melt commands.
+pub async fn wallet_task(
+    mint_url: String,
+    event_tx: Sender<SlotEvent>,
+    mut cmd_rx: tokio_mpsc::UnboundedReceiver<WalletCommand>,
+    ctx: egui::Context,
+) {
+    let client = MintClient::new(&mint_url);
+
+    // Determine the token store path from the wallet path
+    let token_path = match wallet_path() {
+        Ok(wp) => token_store_path(&wp),
+        Err(e) => {
+            warn!("Could not determine wallet path, using fallback: {}", e);
+            let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+            PathBuf::from(home).join(".ehash").join("tokens.json")
+        }
+    };
+
+    let mut poll_interval = tokio::time::interval(Duration::from_secs(5));
+    poll_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    loop {
+        tokio::select! {
+            _ = poll_interval.tick() => {
+                let state = refresh_wallet_state(&client, &token_path).await;
+                let _ = event_tx.send(SlotEvent::WalletUpdate(state));
+                ctx.request_repaint();
+            }
+            cmd = cmd_rx.recv() => {
+                match cmd {
+                    Some(WalletCommand::RefreshBalance) => {
+                        debug!("Manual wallet refresh requested");
+                        let state = refresh_wallet_state(&client, &token_path).await;
+                        let _ = event_tx.send(SlotEvent::WalletUpdate(state));
+                        ctx.request_repaint();
+                    }
+                    Some(WalletCommand::ExecuteMelt { keyset_id, amount, invoice }) => {
+                        info!(keyset_id = %keyset_id, amount, "Executing melt");
+                        handle_melt(&client, &token_path, &event_tx, &ctx, keyset_id, amount, invoice).await;
+                    }
+                    None => {
+                        // Channel closed, exit the task
+                        info!("Wallet command channel closed, exiting wallet task");
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Fetch current wallet state from the mint and local token store.
+async fn refresh_wallet_state(client: &MintClient, token_path: &PathBuf) -> WalletState {
+    // Load local token store
+    let token_store = match TokenStore::load(token_path) {
+        Ok(ts) => ts,
+        Err(e) => {
+            debug!("Could not load token store: {}", e);
+            TokenStore::default()
+        }
+    };
+
+    let total_balance = token_store.balance();
+
+    // Try to get keyset lifecycle info from the mint
+    let keysets = match client.get_keysets_lifecycle().await {
+        Ok(lifecycle_infos) => {
+            build_keyset_balances(&token_store, &lifecycle_infos)
+        }
+        Err(e) => {
+            debug!("Could not reach mint for keyset lifecycle: {}", e);
+            // Fall back to grouping by keyset from local tokens only
+            build_keyset_balances_local(&token_store)
+        }
+    };
+
+    WalletState {
+        total_balance,
+        keysets,
+        pending_melt: None,
+    }
+}
+
+/// Build keyset balances by combining local token store with mint lifecycle data.
+fn build_keyset_balances(
+    token_store: &TokenStore,
+    lifecycle_infos: &[KeysetLifecycleInfo],
+) -> Vec<KeysetBalance> {
+    let mut balances = Vec::new();
+
+    for info in lifecycle_infos {
+        let balance = calculate_meltable_balance(token_store, &info.keyset_id);
+        let state = match info.state.to_lowercase().as_str() {
+            "active" => KeysetLifecycle::Active,
+            "calculating" => KeysetLifecycle::Calculating,
+            "melting" => KeysetLifecycle::Melting,
+            "expired" => KeysetLifecycle::Expired,
+            _ => KeysetLifecycle::Active,
+        };
+
+        // Only include keysets where we have a balance or the keyset is in an interesting state
+        if balance > 0 || state == KeysetLifecycle::Melting {
+            balances.push(KeysetBalance {
+                keyset_id: info.keyset_id.clone(),
+                balance,
+                state,
+            });
+        }
+    }
+
+    // Also include any tokens from keysets not in the lifecycle list
+    let known_ids: Vec<&str> = lifecycle_infos.iter().map(|i| i.keyset_id.as_str()).collect();
+    let mut extra_keysets = std::collections::HashMap::<String, u64>::new();
+    for proof in &token_store.proofs {
+        if !known_ids.contains(&proof.keyset_id.as_str()) {
+            *extra_keysets.entry(proof.keyset_id.clone()).or_insert(0) += proof.amount;
+        }
+    }
+    for (keyset_id, balance) in extra_keysets {
+        balances.push(KeysetBalance {
+            keyset_id,
+            balance,
+            state: KeysetLifecycle::Active, // assume active if not in lifecycle response
+        });
+    }
+
+    balances
+}
+
+/// Build keyset balances from local token store only (when mint is unreachable).
+fn build_keyset_balances_local(token_store: &TokenStore) -> Vec<KeysetBalance> {
+    let mut map = std::collections::HashMap::<String, u64>::new();
+    for proof in &token_store.proofs {
+        *map.entry(proof.keyset_id.clone()).or_insert(0) += proof.amount;
+    }
+
+    map.into_iter()
+        .map(|(keyset_id, balance)| KeysetBalance {
+            keyset_id,
+            balance,
+            state: KeysetLifecycle::Active, // unknown without mint, assume active
+        })
+        .collect()
+}
+
+/// Handle a melt command: create quote, select proofs, execute melt.
+async fn handle_melt(
+    client: &MintClient,
+    token_path: &PathBuf,
+    event_tx: &Sender<SlotEvent>,
+    ctx: &egui::Context,
+    keyset_id: String,
+    amount: u64,
+    invoice: String,
+) {
+    // Send a pending melt state to the UI immediately
+    let pending = PendingMelt {
+        keyset_id: keyset_id.clone(),
+        amount,
+        invoice: invoice.clone(),
+        estimated_sats: 0,
+    };
+    let _ = event_tx.send(SlotEvent::WalletUpdate(WalletState {
+        total_balance: 0, // will be corrected on next refresh
+        keysets: Vec::new(),
+        pending_melt: Some(pending),
+    }));
+    ctx.request_repaint();
+
+    // Step 1: Create a melt quote
+    let quote = match client.create_melt_quote(&keyset_id, amount, &invoice).await {
+        Ok(q) => q,
+        Err(e) => {
+            error!("Failed to create melt quote: {}", e);
+            send_melt_error(event_tx, ctx, &format!("Melt quote failed: {}", e));
+            return;
+        }
+    };
+
+    info!(
+        quote_id = %quote.quote,
+        amount = quote.amount,
+        fee_reserve = quote.fee_reserve,
+        "Melt quote created"
+    );
+
+    // Step 2: Load token store and select proofs
+    let mut token_store = match TokenStore::load(token_path) {
+        Ok(ts) => ts,
+        Err(e) => {
+            error!("Failed to load token store for melt: {}", e);
+            send_melt_error(event_tx, ctx, &format!("Token store error: {}", e));
+            return;
+        }
+    };
+
+    let total_needed = quote.amount + quote.fee_reserve;
+    let (proof_indices, _overage) = match select_proofs_for_amount(&token_store, &keyset_id, total_needed) {
+        Ok(result) => result,
+        Err(e) => {
+            error!("Insufficient proofs for melt: {}", e);
+            send_melt_error(event_tx, ctx, &format!("Insufficient balance: {}", e));
+            return;
+        }
+    };
+
+    // Convert selected proofs to melt format
+    let proofs_for_melt: Vec<_> = proof_indices
+        .iter()
+        .map(|&idx| stored_proof_to_melt(&token_store.proofs[idx]))
+        .collect();
+
+    // Step 3: Execute the melt
+    match client.execute_melt(&quote.quote, proofs_for_melt).await {
+        Ok(result) => {
+            info!(
+                quote_id = %result.quote,
+                amount = result.amount,
+                state = %result.state,
+                "Melt executed successfully"
+            );
+
+            // Remove spent proofs from the token store
+            let spent_secrets: Vec<String> = proof_indices
+                .iter()
+                .map(|&idx| token_store.proofs[idx].secret.clone())
+                .collect();
+            token_store.remove_proofs(&spent_secrets);
+
+            if let Err(e) = token_store.save(token_path) {
+                error!("Failed to save token store after melt: {}", e);
+            }
+
+            // Refresh and send updated state
+            let state = refresh_wallet_state(
+                client,
+                token_path,
+            ).await;
+            let _ = event_tx.send(SlotEvent::WalletUpdate(state));
+            ctx.request_repaint();
+        }
+        Err(e) => {
+            error!("Melt execution failed: {}", e);
+            send_melt_error(event_tx, ctx, &format!("Melt failed: {}", e));
+        }
+    }
+}
+
+/// Send an error state back to the UI via the wallet update channel.
+fn send_melt_error(event_tx: &Sender<SlotEvent>, ctx: &egui::Context, msg: &str) {
+    let _ = event_tx.send(SlotEvent::Error {
+        slot: 0,
+        msg: msg.to_string(),
+    });
+    ctx.request_repaint();
+}
