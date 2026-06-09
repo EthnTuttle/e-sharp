@@ -5,6 +5,7 @@ members = [
     "crates/ehash-core",
     "crates/ehash-dev",
     "crates/ehash-gui",
+    "crates/ehash-lnurl-proxy",
     "crates/ehash-mint",
     "crates/ehash-mobile-core",
     "crates/ehash-mobile-protocol",

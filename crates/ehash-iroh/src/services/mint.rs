@@ -4,6 +4,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 
 use crate::types::{
+    CheckPaymentRequest, CheckPaymentResponse, GenerateBolt11Request, GenerateBolt11Response,
     KeysetState, MeltExecuteRequest, MeltQuoteRequest, MeltQuoteResponse, MeltResult, PairAck,
     PairRequest, ServiceHealth, TokenBalance,
 };
@@ -28,4 +29,10 @@ pub trait EhashMintService: Send + Sync + 'static {
 
     /// Pair a new client.
     async fn pair(&self, req: PairRequest) -> Result<PairAck>;
+
+    /// Generate a BOLT11 invoice (for LNURL-pay proxy flow).
+    async fn generate_bolt11(&self, req: GenerateBolt11Request) -> Result<GenerateBolt11Response>;
+
+    /// Check whether a Lightning payment has settled.
+    async fn check_payment(&self, req: CheckPaymentRequest) -> Result<CheckPaymentResponse>;
 }

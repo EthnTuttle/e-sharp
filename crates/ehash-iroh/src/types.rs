@@ -161,3 +161,32 @@ pub struct MeltResult {
     pub sat_amount: u64,
     pub payment_preimage: Option<String>,
 }
+
+/// Request to generate a BOLT11 invoice (used by LNURL-pay proxy flow).
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct GenerateBolt11Request {
+    pub amount_msat: u64,
+    pub metadata_hash_hex: String,
+    pub expiry_secs: u32,
+    pub description: String,
+}
+
+/// Response containing a generated BOLT11 invoice.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct GenerateBolt11Response {
+    pub bolt11: String,
+    pub payment_hash: String,
+}
+
+/// Request to check settlement status of a Lightning payment.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct CheckPaymentRequest {
+    pub payment_hash: String,
+}
+
+/// Response with payment settlement status.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct CheckPaymentResponse {
+    pub settled: bool,
+    pub preimage: Option<String>,
+}

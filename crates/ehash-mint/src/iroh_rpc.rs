@@ -12,6 +12,7 @@ use tracing::info;
 
 use ehash_iroh::services::EhashMintService;
 use ehash_iroh::types::{
+    CheckPaymentRequest, CheckPaymentResponse, GenerateBolt11Request, GenerateBolt11Response,
     KeysetState, MeltExecuteRequest, MeltQuoteRequest, MeltQuoteResponse, MeltResult, PairAck,
     PairRequest, ServiceHealth, TokenBalance,
 };
@@ -74,6 +75,26 @@ impl EhashMintService for MintRpcHandler {
                 uptime_secs: 0,
                 version: env!("CARGO_PKG_VERSION").into(),
             },
+        })
+    }
+
+    async fn generate_bolt11(
+        &self,
+        _req: GenerateBolt11Request,
+    ) -> Result<GenerateBolt11Response> {
+        // Stub: real implementation will delegate to LDK invoice generation.
+        Ok(GenerateBolt11Response {
+            bolt11: "lnbc1stub".into(),
+            payment_hash: "0000000000000000000000000000000000000000000000000000000000000000"
+                .into(),
+        })
+    }
+
+    async fn check_payment(&self, _req: CheckPaymentRequest) -> Result<CheckPaymentResponse> {
+        // Stub: real implementation will query LDK payment state.
+        Ok(CheckPaymentResponse {
+            settled: false,
+            preimage: None,
         })
     }
 }
