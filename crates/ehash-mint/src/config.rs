@@ -81,6 +81,67 @@ impl Default for LdkConfig {
     }
 }
 
+/// LNURL-pay / Lightning Address configuration.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct LnurlConfig {
+    /// Enable LNURL-pay endpoints.
+    #[serde(default)]
+    pub enabled: bool,
+
+    /// Username part of the Lightning Address (e.g. "mint" for mint@domain).
+    #[serde(default = "default_lnurl_name")]
+    pub name: String,
+
+    /// Domain for the Lightning Address and callback URLs (e.g. "ln.virginiafreedom.tech").
+    #[serde(default = "default_lnurl_domain")]
+    pub domain: String,
+
+    /// Minimum sendable amount in millisatoshis.
+    #[serde(default = "default_lnurl_min_sendable")]
+    pub min_sendable_msat: u64,
+
+    /// Maximum sendable amount in millisatoshis.
+    #[serde(default = "default_lnurl_max_sendable")]
+    pub max_sendable_msat: u64,
+
+    /// Maximum comment length allowed (0 = no comments accepted).
+    #[serde(default = "default_lnurl_comment_allowed")]
+    pub comment_allowed: u64,
+}
+
+fn default_lnurl_name() -> String {
+    "mint".to_string()
+}
+
+fn default_lnurl_domain() -> String {
+    "ln.virginiafreedom.tech".to_string()
+}
+
+fn default_lnurl_min_sendable() -> u64 {
+    1_000 // 1 sat
+}
+
+fn default_lnurl_max_sendable() -> u64 {
+    100_000_000_000 // 100k sats
+}
+
+fn default_lnurl_comment_allowed() -> u64 {
+    255
+}
+
+impl Default for LnurlConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            name: default_lnurl_name(),
+            domain: default_lnurl_domain(),
+            min_sendable_msat: default_lnurl_min_sendable(),
+            max_sendable_msat: default_lnurl_max_sendable(),
+            comment_allowed: default_lnurl_comment_allowed(),
+        }
+    }
+}
+
 /// Main configuration structure for ehash-mint
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Settings {
@@ -100,6 +161,10 @@ pub struct Settings {
     /// LDK Lightning node configuration (optional, enables melt payouts)
     #[serde(default)]
     pub ldk: Option<LdkConfig>,
+
+    /// LNURL-pay / Lightning Address configuration (optional)
+    #[serde(default)]
+    pub lnurl: Option<LnurlConfig>,
 
     /// Keyset lifecycle configuration
     #[serde(default)]

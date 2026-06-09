@@ -22,3 +22,7 @@
 ## [2026-06-07] plan | "Shared state — GUI + Hermes phone control + health cron" → output/plan-shared-state-hermes-phone-control-2026-06-07.md (6 articles consulted, 4 decisions, 4 phases)
 
 ## [2026-06-07] plan | "Iroh unified connectivity — JDC, GUI, Mobile, Translator, Mint" → output/spec-iroh-unified-connectivity-2026-06-07.md (13 articles consulted, --format spec, 6 irpc services defined)
+
+## [2026-06-08] plan | "LNURL for the ehash mint" → output/plan-lnurl-ehash-mint-2026-06-08.md (10 articles consulted, 3 decisions, 5 phases)
+
+## [2026-06-08] plan | "LNURL Iroh proxy + E2E tests" → output/plan-lnurl-iroh-proxy-e2e-2026-06-08.md (8 articles consulted, 3 decisions, 4 phases)

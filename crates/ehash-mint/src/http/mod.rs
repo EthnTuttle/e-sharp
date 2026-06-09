@@ -5,6 +5,7 @@
 
 mod bolt12;
 mod keyset_lifecycle;
+pub mod lnurl;
 mod nut28;
 
 use crate::config::MintConfig;
@@ -30,6 +31,7 @@ pub use keyset_lifecycle::{
     KeysetLifecycleInfo, KeysetLifecycleResponse, KeysetLifecycleState, MeltInfoResponse,
     MeltPreviewRequest, MeltPreviewResponse,
 };
+pub use lnurl::LnurlState;
 pub use nut28::{
     PostMintQuotesByPubkeyRequest, PostMintQuotesByPubkeyResponse, INVALID_SIGNATURE_ERROR_CODE,
 };
@@ -46,6 +48,8 @@ pub struct HttpServer {
     keyset_manager: Option<Arc<KeysetLifecycleManager>>,
     /// BOLT12 state for offer endpoint
     bolt12_state: Option<Bolt12State>,
+    /// LNURL-pay state for Lightning Address endpoints
+    lnurl_state: Option<LnurlState>,
 }
 
 impl HttpServer {
@@ -61,6 +65,7 @@ impl HttpServer {
             quote_manager,
             keyset_manager: None,
             bolt12_state: None,
+            lnurl_state: None,
         }
     }
 
@@ -73,6 +78,12 @@ impl HttpServer {
     /// Set the BOLT12 state for the offer endpoint.
     pub fn with_bolt12_state(mut self, state: Bolt12State) -> Self {
         self.bolt12_state = Some(state);
+        self
+    }
+
+    /// Set the LNURL-pay state for Lightning Address endpoints.
+    pub fn with_lnurl_state(mut self, state: LnurlState) -> Self {
+        self.lnurl_state = Some(state);
         self
     }
 
@@ -127,6 +138,21 @@ impl HttpServer {
                 .with_state(state)
         });
 
+        // Create LNURL-pay router if state is provided
+        let lnurl_router: Option<Router> = self.lnurl_state.map(|state| {
+            Router::new()
+                .route(
+                    "/.well-known/lnurlp/{name}",
+                    get(lnurl::get_lnurlp_wellknown),
+                )
+                .route("/lnurlp/callback/{name}", get(lnurl::get_lnurlp_callback))
+                .route(
+                    "/lnurlp/verify/{name}/{payment_hash}",
+                    get(lnurl::get_lnurlp_verify),
+                )
+                .with_state(state)
+        });
+
         // Merge the routers - CDK router first, then our custom routes
         let mut app = cdk_router.merge(nut28_router);
         if let Some(keyset_router) = keyset_router {
@@ -134,6 +160,9 @@ impl HttpServer {
         }
         if let Some(bolt12_router) = bolt12_router {
             app = app.merge(bolt12_router);
+        }
+        if let Some(lnurl_router) = lnurl_router {
+            app = app.merge(lnurl_router);
         }
         let app = app
             .layer(TraceLayer::new_for_http())

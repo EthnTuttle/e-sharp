@@ -312,15 +312,46 @@ impl EhashMintDaemon {
         let (block_found_tx, block_found_rx) = async_channel::bounded::<BlockFoundEvent>(100);
         let (chain_tip_tx, chain_tip_rx) = async_channel::bounded::<ChainTipUpdateEvent>(100);
 
+        // Create LNURL-pay state if configured and LDK node is available
+        let lnurl_state = if let (Some(lnurl_config), Some(ref ldk)) = (
+            self.settings.lnurl.as_ref().filter(|c| c.enabled),
+            &ldk_node,
+        ) {
+            info!(
+                name = %lnurl_config.name,
+                domain = %lnurl_config.domain,
+                "LNURL-pay Lightning Address enabled: {}@{}",
+                lnurl_config.name,
+                lnurl_config.domain,
+            );
+            Some(crate::http::LnurlState {
+                ldk_node: std::sync::Arc::clone(ldk),
+                domain: lnurl_config.domain.clone(),
+                name: lnurl_config.name.clone(),
+                min_sendable: lnurl_config.min_sendable_msat,
+                max_sendable: lnurl_config.max_sendable_msat,
+                comment_allowed: lnurl_config.comment_allowed,
+                invoices: std::sync::Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
+            })
+        } else {
+            if self.settings.lnurl.as_ref().map(|c| c.enabled).unwrap_or(false) && ldk_node.is_none() {
+                warn!("LNURL-pay enabled but LDK node not available - Lightning Address disabled");
+            }
+            None
+        };
+
         // Start the HTTP server with keyset lifecycle endpoints and BOLT12 offer
         let bolt12_state_for_retry = bolt12_state.clone();
-        let http_server = HttpServer::new(
+        let mut http_server = HttpServer::new(
             &self.settings.mint,
             Arc::clone(cdk_mint.mint()),
             Arc::clone(&self.quote_manager),
         )
         .with_keyset_manager(Arc::clone(&self.keyset_manager))
         .with_bolt12_state(bolt12_state);
+        if let Some(lnurl_state) = lnurl_state {
+            http_server = http_server.with_lnurl_state(lnurl_state);
+        }
         let http_handle = tokio::spawn(async move {
             if let Err(e) = http_server.run().await {
                 error!("HTTP server error: {}", e);
