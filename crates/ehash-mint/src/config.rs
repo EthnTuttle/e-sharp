@@ -197,6 +197,14 @@ pub struct Sv2Config {
 
     /// Noise protocol authority secret key (hex encoded)
     pub authority_secret_key: String,
+
+    /// Maximum concurrent connections (DoS protection). Default: 4096.
+    #[serde(default = "default_max_connections")]
+    pub max_connections: u32,
+
+    /// Noise handshake timeout in seconds (slowloris protection). Default: 30.
+    #[serde(default = "default_handshake_timeout_secs")]
+    pub handshake_timeout_secs: u64,
 }
 
 impl Sv2Config {
@@ -230,6 +238,14 @@ fn default_sv2_host() -> String {
 
 fn default_sv2_port() -> u16 {
     34266
+}
+
+fn default_max_connections() -> u32 {
+    4096
+}
+
+fn default_handshake_timeout_secs() -> u64 {
+    30
 }
 
 /// Mint configuration

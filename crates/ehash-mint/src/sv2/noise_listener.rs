@@ -70,11 +70,13 @@ macro_rules! ehash_log {
 /// Certificate validity duration for Noise handshake (24 hours).
 const CERT_VALIDITY_SECS: u64 = 86400;
 
-/// Maximum concurrent connections (DoS protection).
-const MAX_CONNECTIONS: u32 = 4096;
+/// Default maximum concurrent connections (DoS protection).
+#[cfg(test)]
+const DEFAULT_MAX_CONNECTIONS: u32 = 4096;
 
-/// Handshake timeout in seconds (slowloris protection).
-const HANDSHAKE_TIMEOUT_SECS: u64 = 30;
+/// Default handshake timeout in seconds (slowloris protection).
+#[cfg(test)]
+const DEFAULT_HANDSHAKE_TIMEOUT_SECS: u64 = 30;
 
 /// Sv2 Noise listener that accepts encrypted connections from JDC.
 ///
@@ -191,8 +193,9 @@ impl NoiseSv2Listener {
                             );
 
                             // Connection limit check (DoS protection)
+                            let max_conn = self.config.max_connections;
                             let current = self.active_connections.fetch_add(1, Ordering::Relaxed);
-                            if current >= MAX_CONNECTIONS {
+                            if current >= max_conn {
                                 self.active_connections.fetch_sub(1, Ordering::Relaxed);
                                 warn!(connection_id, current_connections = current, "Connection rejected: limit reached");
                                 continue;
@@ -220,6 +223,7 @@ impl NoiseSv2Listener {
 
                             // Spawn connection handler task
                             let listener = Arc::clone(&self);
+                            let hs_timeout = self.config.handshake_timeout_secs;
                             tokio::spawn(async move {
                                 let result = handle_noise_connection(
                                     connection_id,
@@ -230,6 +234,7 @@ impl NoiseSv2Listener {
                                     ct_tx,
                                     ldk,
                                     &mut shutdown,
+                                    hs_timeout,
                                 ).await;
 
                                 listener.active_connections.fetch_sub(1, Ordering::Relaxed);
@@ -275,6 +280,7 @@ async fn handle_noise_connection(
     chain_tip_tx: Option<Sender<ChainTipUpdateEvent>>,
     ldk_node: Option<Arc<CdkLdkNode>>,
     shutdown_rx: &mut broadcast::Receiver<()>,
+    handshake_timeout_secs: u64,
 ) -> Result<()> {
     info!(connection_id, "Starting Noise handshake");
 
@@ -402,7 +408,7 @@ async fn handle_noise_connection(
             }
         };
 
-        match tokio::time::timeout(Duration::from_secs(HANDSHAKE_TIMEOUT_SECS), handshake_fut).await {
+        match tokio::time::timeout(Duration::from_secs(handshake_timeout_secs), handshake_fut).await {
             Ok(Ok(Some(ts))) => ts,
             Ok(Ok(None)) => return Ok(()),  // Clean shutdown or peer disconnected
             Ok(Err(e)) => return Err(e),
@@ -739,6 +745,8 @@ mod tests {
             listen_port: 34266,
             authority_public_key: "0".repeat(64),
             authority_secret_key: "0".repeat(64),
+            max_connections: DEFAULT_MAX_CONNECTIONS,
+            handshake_timeout_secs: DEFAULT_HANDSHAKE_TIMEOUT_SECS,
         };
 
         let pubkey = [0u8; 32];
@@ -755,6 +763,8 @@ mod tests {
             listen_port: 34266,
             authority_public_key: "0".repeat(64),
             authority_secret_key: "0".repeat(64),
+            max_connections: DEFAULT_MAX_CONNECTIONS,
+            handshake_timeout_secs: DEFAULT_HANDSHAKE_TIMEOUT_SECS,
         };
 
         let listener = NoiseSv2Listener::new(config, [0u8; 32], [0u8; 32]);
