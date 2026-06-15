@@ -89,6 +89,10 @@ enum SlotEvent {
 - **egui Storage** (RON, automatic): window positions, panel sizes, collapse state, dock layout
 - **Custom JSON** (separate file): slot definitions, connection profiles, port assignments, last-known state
 
+## Refiner's Fire: Loosely Coupled Wallet UI Crate
+
+The wallet/forge visualization ("Refiner's Fire") is extracted as a separate library crate with a data-in/events-out boundary. Hashboard hosts it but does not own it — the same crate will eventually embed in a standalone mobile app. The interface: wallet state struct in, renders into any `egui::Ui`, emits melt-request events out. Knows nothing about Iroh, daemons, or data fetching. (See: `raw/notes/2026-06-12-ll-refiners-fire-gui-design.md`, Lesson 3)
+
 ## See Also
 
 - [[rust-process-supervision]] -- process spawning and supervision layer

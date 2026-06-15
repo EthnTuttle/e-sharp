@@ -18,6 +18,8 @@
 ## [2026-06-05] research | "FinCEN money transmission Bitcoin mining pool ecash regulatory" --local → 5 agents, 4 sources ingested, 1 concept article compiled (ehash-regulatory-classification)
 ## [2026-06-06] plan | "e# mobile companion app" --format adr --local → output/adr-ehash-mobile-app-2026-06-06.md (11 articles consulted, 6 decisions, 5 phases)
 ## [2026-06-06] research | "mobile and desktop UI patterns for creating financial tranche configurations and modeling" --deep --local → 8 agents, 11 sources ingested, 3 concept articles compiled (tranche-configuration-ui-patterns, tranche-configuration-mobile-patterns, financial-modeling-interface-evolution), 1 playbook output
+## [2026-06-11] ll | "alpha readiness audit" → raw/notes/2026-06-11-ll-alpha-readiness-audit.md (2 lessons, 0 articles updated)
+## [2026-06-12] ll | "Refiner's Fire GUI design decisions" → raw/notes/2026-06-12-ll-refiners-fire-gui-design.md (4 lessons, 1 article updated)
 
 ## [2026-06-07] plan | "Shared state — GUI + Hermes phone control + health cron" → output/plan-shared-state-hermes-phone-control-2026-06-07.md (6 articles consulted, 4 decisions, 4 phases)
 
@@ -26,3 +28,7 @@
 ## [2026-06-08] plan | "LNURL for the ehash mint" → output/plan-lnurl-ehash-mint-2026-06-08.md (10 articles consulted, 3 decisions, 5 phases)
 
 ## [2026-06-08] plan | "LNURL Iroh proxy + E2E tests" → output/plan-lnurl-iroh-proxy-e2e-2026-06-08.md (8 articles consulted, 3 decisions, 4 phases)
+
+## [2026-06-13] plan | "tranche config endpoint" → output/plan-tranche-config-endpoint-2026-06-13.md (5 articles consulted, 3 decisions, 5 phases)
+
+## [2026-06-13] plan | "mainnet Hashboard stack orchestration" → output/plan-mainnet-hashboard-stack-orchestration-2026-06-13.md (10 articles consulted, 6 decisions, 6 phases)

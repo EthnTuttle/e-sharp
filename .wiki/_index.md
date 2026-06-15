@@ -12,7 +12,7 @@ This wiki is **repo-specific** to the e# project at `/home/ethan/code/e#`. It is
 
 - Sources: 92 raw documents (82 articles, 10 repos)
 - Articles: 40 compiled wiki articles (35 concepts, 3 topics, 2 references)
-- Outputs: 7 generated artifacts (assessment, 2 playbooks, 3 plans, 1 ADR)
+- Outputs: 13 generated artifacts (assessment, 2 playbooks, 8 plans, 1 ADR, 1 spec)
 - Last compiled: 2026-06-06
 
 ## Quick Navigation
