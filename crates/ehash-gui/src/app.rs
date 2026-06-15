@@ -18,9 +18,11 @@ use crate::wallet::balance::empty_wallet;
 use crate::wallet::melt::MeltForm;
 use crate::wallet::task::{wallet_task, WalletCommand};
 use crate::wallet::tranche::TrancheState;
+use crate::forge::ForgeState;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ActiveView {
+    Forge,
     Daemons,
     Wallet,
 }
@@ -38,6 +40,7 @@ pub struct EhashGui {
     pub wallet_state: WalletState,
     pub melt_form: MeltForm,
     pub tranche_state: TrancheState,
+    pub forge_state: ForgeState,
     pub last_error: Option<String>,
     pub persistence: std::sync::Arc<Persistence>,
 
@@ -151,7 +154,7 @@ impl EhashGui {
         runtime.spawn(config_watcher_task(config_path, watcher_event_tx, watcher_ctx));
 
         Self {
-            active_view: ActiveView::Daemons,
+            active_view: ActiveView::Forge,
             active_slot: 0,
             num_slots,
             selected_service: Some(ServiceId::Bitcoind),
@@ -163,6 +166,7 @@ impl EhashGui {
             wallet_state: empty_wallet(),
             melt_form: MeltForm::default(),
             tranche_state: TrancheState::default(),
+            forge_state: ForgeState::new(),
             last_error: None,
             persistence,
             event_rx,
@@ -258,7 +262,7 @@ impl eframe::App for EhashGui {
             ActiveView::Daemons => {
                 self.render_left_panel(ctx);
             }
-            ActiveView::Wallet => {}
+            ActiveView::Forge | ActiveView::Wallet => {}
         }
 
         self.render_central_panel(ctx);

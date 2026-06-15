@@ -11,11 +11,11 @@ use tracing::{debug, error, info, warn};
 use ehash_cli::{
     MintClient, TokenStore, select_proofs_for_amount, stored_proof_to_melt,
 };
-use ehash_cli::melt::{calculate_meltable_balance, KeysetLifecycleInfo};
+use ehash_cli::melt::{calculate_meltable_balance, KeysetLifecycleInfo, TrancheConfigResponse};
 use ehash_cli::mint::token_store_path;
 use ehash_cli::wallet::wallet_path;
 
-use crate::channels::{KeysetBalance, KeysetLifecycle, PendingMelt, SlotEvent, WalletState};
+use crate::channels::{KeysetBalance, KeysetLifecycle, PendingMelt, SlotEvent, TrancheConfig, TrancheDisplay, WalletState};
 
 /// Commands sent from the UI to the wallet background task.
 #[derive(Debug, Clone)]
@@ -105,8 +105,16 @@ async fn refresh_wallet_state(client: &MintClient, token_path: &PathBuf) -> Wall
         }
         Err(e) => {
             debug!("Could not reach mint for keyset lifecycle: {}", e);
-            // Fall back to grouping by keyset from local tokens only
             build_keyset_balances_local(&token_store)
+        }
+    };
+
+    // Fetch tranche config (lightweight, rarely changes)
+    let tranche_config = match client.get_tranches().await {
+        Ok(resp) => Some(convert_tranche_config(&resp)),
+        Err(e) => {
+            debug!("Could not fetch tranche config: {}", e);
+            None
         }
     };
 
@@ -114,6 +122,27 @@ async fn refresh_wallet_state(client: &MintClient, token_path: &PathBuf) -> Wall
         total_balance,
         keysets,
         pending_melt: None,
+        tranche_config,
+    }
+}
+
+/// Convert the CLI tranche response into the GUI's internal representation.
+fn convert_tranche_config(resp: &TrancheConfigResponse) -> TrancheConfig {
+    let tranches = resp
+        .tranches
+        .iter()
+        .map(|t| TrancheDisplay {
+            index: t.index,
+            tier_label: t.display.tier_label.clone(),
+            difficulty_min: t.display.difficulty_min,
+            difficulty_max: t.display.difficulty_max,
+            payout_multiplier: t.display.payout_multiplier,
+        })
+        .collect();
+
+    TrancheConfig {
+        tranches,
+        melting_expiry_blocks: resp.global.melting_expiry_blocks,
     }
 }
 
@@ -134,12 +163,12 @@ fn build_keyset_balances(
             _ => KeysetLifecycle::Active,
         };
 
-        // Only include keysets where we have a balance or the keyset is in an interesting state
         if balance > 0 || state == KeysetLifecycle::Melting {
             balances.push(KeysetBalance {
                 keyset_id: info.keyset_id.clone(),
                 balance,
                 state,
+                tranche_index: info.tranche_index,
             });
         }
     }
@@ -156,7 +185,8 @@ fn build_keyset_balances(
         balances.push(KeysetBalance {
             keyset_id,
             balance,
-            state: KeysetLifecycle::Active, // assume active if not in lifecycle response
+            state: KeysetLifecycle::Active,
+            tranche_index: 0,
         });
     }
 
@@ -174,7 +204,8 @@ fn build_keyset_balances_local(token_store: &TokenStore) -> Vec<KeysetBalance> {
         .map(|(keyset_id, balance)| KeysetBalance {
             keyset_id,
             balance,
-            state: KeysetLifecycle::Active, // unknown without mint, assume active
+            state: KeysetLifecycle::Active,
+            tranche_index: 0,
         })
         .collect()
 }
@@ -200,6 +231,7 @@ async fn handle_melt(
         total_balance: 0, // will be corrected on next refresh
         keysets: Vec::new(),
         pending_melt: Some(pending),
+        tranche_config: None,
     }));
     ctx.request_repaint();
 

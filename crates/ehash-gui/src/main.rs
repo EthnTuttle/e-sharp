@@ -1,5 +1,6 @@
 mod app;
 mod channels;
+mod forge;
 mod persistence;
 mod supervisor;
 mod transport;

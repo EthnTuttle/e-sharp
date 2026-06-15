@@ -14,6 +14,7 @@ members = [
     "crates/ehash-tests",
     "crates/ehash-iroh",
     "crates/portalloc",
+    "crates/refiner-fire",
 ]
 exclude = [
     "forks/sv2-apps/pool-apps/jd-server",
@@ -37,6 +38,7 @@ ehash-mobile-protocol = { path = "crates/ehash-mobile-protocol" }
 ehash-iroh = { path = "crates/ehash-iroh" }
 ehash-sv2 = { path = "crates/ehash-sv2" }
 portalloc = { path = "crates/portalloc" }
+refiner-fire = { path = "crates/refiner-fire" }
 
 # Stratum V2 dependencies (local path submodules)
 parsers_sv2 = { path = "forks/stratum/sv2/parsers-sv2" }

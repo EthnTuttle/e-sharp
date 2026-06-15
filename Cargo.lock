@@ -3537,6 +3537,7 @@ dependencies = [
  "notify",
  "openssh",
  "portalloc",
+ "refiner-fire",
  "serde",
  "serde_json",
  "tempfile",
@@ -7185,6 +7186,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.114",
+]
+
+[[package]]
+name = "refiner-fire"
+version = "0.1.0"
+dependencies = [
+ "eframe",
 ]
 
 [[package]]

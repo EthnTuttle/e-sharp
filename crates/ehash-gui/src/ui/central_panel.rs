@@ -7,10 +7,32 @@ impl EhashGui {
     pub fn render_central_panel(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default().show(ctx, |ui| {
             match self.active_view {
+                ActiveView::Forge => self.render_forge_view(ui),
                 ActiveView::Daemons => self.render_daemon_view(ui),
                 ActiveView::Wallet => self.render_wallet_view(ui),
             }
         });
+    }
+
+    fn render_forge_view(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            self.forge_state.render(ui, &self.wallet_state);
+        });
+        let events = self.forge_state.take_events();
+        for event in events {
+            match event {
+                refiner_fire::ForgeEvent::MeltRequested { keyset_id, amount, invoice } => {
+                    self.send_wallet_command(
+                        crate::wallet::task::WalletCommand::ExecuteMelt { keyset_id, amount, invoice },
+                    );
+                }
+                refiner_fire::ForgeEvent::RefreshRequested => {
+                    self.send_wallet_command(
+                        crate::wallet::task::WalletCommand::RefreshBalance,
+                    );
+                }
+            }
+        }
     }
 
     fn render_daemon_view(&mut self, ui: &mut egui::Ui) {

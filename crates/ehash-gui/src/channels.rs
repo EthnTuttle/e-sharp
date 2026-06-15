@@ -46,6 +46,22 @@ pub struct WalletState {
     pub total_balance: u64,
     pub keysets: Vec<KeysetBalance>,
     pub pending_melt: Option<PendingMelt>,
+    pub tranche_config: Option<TrancheConfig>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TrancheConfig {
+    pub tranches: Vec<TrancheDisplay>,
+    pub melting_expiry_blocks: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct TrancheDisplay {
+    pub index: usize,
+    pub tier_label: String,
+    pub difficulty_min: u64,
+    pub difficulty_max: u64,
+    pub payout_multiplier: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -53,6 +69,7 @@ pub struct KeysetBalance {
     pub keyset_id: String,
     pub balance: u64,
     pub state: KeysetLifecycle,
+    pub tranche_index: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

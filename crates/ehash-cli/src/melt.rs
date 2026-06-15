@@ -15,6 +15,9 @@ pub struct KeysetLifecycleInfo {
     pub keyset_id: String,
     /// Current state name (Active, Calculating, Melting, Expired, Orphaned)
     pub state: String,
+    /// Difficulty tranche index (indexes into /v1/tranches response)
+    #[serde(default)]
+    pub tranche_index: usize,
     /// Total ehash issued against this keyset
     pub total_issued_ehash: u64,
     /// Total ehash redeemed (for melting keysets)
@@ -281,6 +284,77 @@ impl MintClient {
     }
 }
 
+/// Response from GET /v1/tranches
+#[derive(Debug, Clone, Deserialize)]
+pub struct TrancheConfigResponse {
+    pub tranches: Vec<TrancheEntry>,
+    pub global: GlobalConfig,
+}
+
+/// A single tranche with raw and display representations.
+#[derive(Debug, Clone, Deserialize)]
+pub struct TrancheEntry {
+    pub index: usize,
+    pub raw: RawTrancheConfig,
+    pub display: DisplayTrancheConfig,
+}
+
+/// Raw tranche config as stored on the mint.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RawTrancheConfig {
+    pub floor: f64,
+    pub ceiling: f64,
+    pub base_reward: u64,
+    pub weight: u64,
+}
+
+/// Computed display values for UI rendering.
+#[derive(Debug, Clone, Deserialize)]
+pub struct DisplayTrancheConfig {
+    pub tier_label: String,
+    pub payout_multiplier: f64,
+    pub difficulty_min: u64,
+    pub difficulty_max: u64,
+    pub range_fraction: f64,
+}
+
+/// Global mint configuration relevant to wallets.
+#[derive(Debug, Clone, Deserialize)]
+pub struct GlobalConfig {
+    pub num_tranches: usize,
+    pub mint_fee_percent: f64,
+    pub melting_expiry_blocks: u64,
+    pub ln_liquidity_threshold_sats: u64,
+    pub min_melt_sats: u64,
+    pub coinbase_maturity_blocks: u64,
+}
+
+impl MintClient {
+    /// Get tranche configuration from the mint
+    pub async fn get_tranches(&self) -> Result<TrancheConfigResponse> {
+        let url = format!("{}/v1/tranches", self.base_url());
+        let response = self
+            .client()
+            .get(&url)
+            .send()
+            .await
+            .context("Failed to connect to mint")?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            anyhow::bail!("Mint returned error {}: {}", status, body);
+        }
+
+        let config: TrancheConfigResponse = response
+            .json()
+            .await
+            .context("Failed to parse tranche config response")?;
+
+        Ok(config)
+    }
+}
+
 /// List meltable keysets (those in Melting state)
 pub fn list_meltable_keysets(keysets: &[KeysetLifecycleInfo]) -> Vec<&KeysetLifecycleInfo> {
     keysets
@@ -420,6 +494,7 @@ mod tests {
             KeysetLifecycleInfo {
                 keyset_id: "ks1".to_string(),
                 state: "Melting".to_string(),
+                tranche_index: 0,
                 total_issued_ehash: 1000,
                 redeemed_ehash: 0,
                 melt_info: Some(MeltInfo {
@@ -435,6 +510,7 @@ mod tests {
             KeysetLifecycleInfo {
                 keyset_id: "ks2".to_string(),
                 state: "Active".to_string(),
+                tranche_index: 1,
                 total_issued_ehash: 500,
                 redeemed_ehash: 0,
                 melt_info: None,
