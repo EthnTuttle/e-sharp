@@ -7,6 +7,7 @@ mod bolt12;
 mod keyset_lifecycle;
 pub mod lnurl;
 mod nut28;
+mod tranche_config;
 
 use crate::config::MintConfig;
 use crate::error::{Error, Result};
@@ -35,6 +36,7 @@ pub use lnurl::LnurlState;
 pub use nut28::{
     PostMintQuotesByPubkeyRequest, PostMintQuotesByPubkeyResponse, INVALID_SIGNATURE_ERROR_CODE,
 };
+pub use tranche_config::{TrancheConfigResponse, TrancheEntry};
 
 /// HTTP server for the Cashu mint API.
 pub struct HttpServer {
@@ -128,6 +130,7 @@ impl HttpServer {
                     "/v1/keysets/melt/preview",
                     post(keyset_lifecycle::post_melt_preview),
                 )
+                .route("/v1/tranches", get(tranche_config::get_tranches))
                 .with_state(keyset_state)
         });
 

@@ -34,6 +34,8 @@ pub struct KeysetLifecycleInfo {
     pub keyset_id: String,
     /// Current state name
     pub state: String,
+    /// Difficulty tranche index (indexes into /v1/tranches array)
+    pub tranche_index: usize,
     /// Total ehash issued against this keyset
     pub total_issued_ehash: u64,
     /// Total ehash redeemed (for melting keysets)
@@ -107,6 +109,7 @@ pub async fn get_keysets_lifecycle(
             KeysetLifecycleInfo {
                 keyset_id: lifecycle.keyset_id.clone(),
                 state: lifecycle.state.name().to_string(),
+                tranche_index: lifecycle.tranche_index,
                 total_issued_ehash: lifecycle.total_issued_ehash,
                 redeemed_ehash,
                 melt_info,
@@ -161,6 +164,7 @@ pub async fn get_keyset_lifecycle(
             let info = KeysetLifecycleInfo {
                 keyset_id: lifecycle.keyset_id.clone(),
                 state: lifecycle.state.name().to_string(),
+                tranche_index: lifecycle.tranche_index,
                 total_issued_ehash: lifecycle.total_issued_ehash,
                 redeemed_ehash,
                 melt_info,
