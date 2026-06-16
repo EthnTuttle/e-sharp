@@ -202,36 +202,65 @@ impl SlotSupervisor {
 
         let spawn_result = match spawn_result {
             Ok(controller) => Ok(controller),
-            Err(e) if service.crate_name().is_some() => {
-                info!(
-                    "{} not found, attempting cargo build",
-                    service.display_name()
-                );
-                self.emit_state(service, ServiceState::Building);
-                match self.cargo_build(service).await {
-                    Ok(binary_path) => {
-                        self.emit_state(service, ServiceState::Starting);
-                        ProcessController::spawn(
-                            service,
-                            binary_path.to_str().unwrap(),
-                            &args,
-                            &env,
-                            None,
-                            log_file.clone(),
-                        )
-                        .await
+            Err(e) => {
+                // PATH lookup failed — check workspace target directories
+                let target_result = if let Some(target_binary) = Self::find_binary_in_target(&cmd) {
+                    info!(
+                        "{} not on PATH, found in workspace target: {}",
+                        service.display_name(),
+                        target_binary.display()
+                    );
+                    ProcessController::spawn(
+                        service,
+                        target_binary.to_str().unwrap(),
+                        &args,
+                        &env,
+                        None,
+                        log_file.clone(),
+                    )
+                    .await
+                    .ok()
+                } else {
+                    None
+                };
+
+                if let Some(controller) = target_result {
+                    Ok(controller)
+                } else if service.crate_name().is_some() {
+                    // Not in target/ either — attempt cargo build
+                    info!(
+                        "{} not found, attempting cargo build",
+                        service.display_name()
+                    );
+                    self.emit_state(service, ServiceState::Building);
+                    match self.cargo_build(service).await {
+                        Ok(binary_path) => {
+                            self.emit_state(service, ServiceState::Starting);
+                            ProcessController::spawn(
+                                service,
+                                binary_path.to_str().unwrap(),
+                                &args,
+                                &env,
+                                None,
+                                log_file.clone(),
+                            )
+                            .await
+                        }
+                        Err(build_err) => {
+                            error!(
+                                "Failed to build {}: {}",
+                                service.display_name(),
+                                build_err
+                            );
+                            Err(e.context(format!(
+                                "binary not found, and build failed: {build_err}"
+                            )))
+                        }
                     }
-                    Err(build_err) => {
-                        error!(
-                            "Failed to build {}: {}",
-                            service.display_name(),
-                            build_err
-                        );
-                        Err(e.context(format!("binary not found, and build failed: {build_err}")))
-                    }
+                } else {
+                    Err(e)
                 }
             }
-            Err(e) => Err(e),
         };
 
         match spawn_result {
@@ -720,12 +749,9 @@ format = "text"
         }
     }
 
-    async fn cargo_build(&self, service: ServiceId) -> Result<std::path::PathBuf> {
-        let crate_name = service
-            .crate_name()
-            .ok_or_else(|| anyhow::anyhow!("no crate mapping for {}", service.name()))?;
-
-        let workspace_dir = std::env::current_exe()
+    /// Locate the workspace root by walking up from the current exe or using CARGO_MANIFEST_DIR.
+    fn workspace_root() -> Option<std::path::PathBuf> {
+        std::env::current_exe()
             .ok()
             .and_then(|p| {
                 // Walk up from the binary to find Cargo.toml
@@ -748,6 +774,36 @@ format = "text"
                 let path = std::path::Path::new(manifest);
                 path.parent()?.parent().map(|p| p.to_path_buf())
             })
+    }
+
+    /// Search for a binary in the workspace target/release/ and target/debug/ directories.
+    /// Returns the path to the binary if found.
+    fn find_binary_in_target(binary_name: &str) -> Option<std::path::PathBuf> {
+        let workspace_dir = Self::workspace_root()?;
+
+        // Check target/release/ first (preferred: optimized build)
+        let release_path = workspace_dir.join("target").join("release").join(binary_name);
+        if release_path.is_file() {
+            info!("Found {} in target/release/", binary_name);
+            return Some(release_path);
+        }
+
+        // Check target/debug/ as fallback
+        let debug_path = workspace_dir.join("target").join("debug").join(binary_name);
+        if debug_path.is_file() {
+            info!("Found {} in target/debug/", binary_name);
+            return Some(debug_path);
+        }
+
+        None
+    }
+
+    async fn cargo_build(&self, service: ServiceId) -> Result<std::path::PathBuf> {
+        let crate_name = service
+            .crate_name()
+            .ok_or_else(|| anyhow::anyhow!("no crate mapping for {}", service.name()))?;
+
+        let workspace_dir = Self::workspace_root()
             .ok_or_else(|| anyhow::anyhow!("cannot locate workspace root"))?;
 
         info!("Building {} from workspace at {}", crate_name, workspace_dir.display());
