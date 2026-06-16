@@ -39,6 +39,20 @@ pub enum SlotEvent {
     },
     /// Configuration file was reloaded from disk.
     ConfigReloaded(GuiConfig),
+    /// Bitcoind sync progress for a slot (IBD gate).
+    SyncProgress {
+        slot: SlotId,
+        progress: f64,
+        blocks: u64,
+        headers: u64,
+        synced: bool,
+    },
+    /// A wallet-bearing service died and requires operator confirmation before restart.
+    RestartRequired {
+        slot: SlotId,
+        service: ServiceId,
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, Default)]

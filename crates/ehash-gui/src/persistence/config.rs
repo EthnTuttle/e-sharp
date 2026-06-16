@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::types::ServiceId;
+use crate::types::{Network, ServiceId};
 use crate::ui::connection_profile::ConnectionProfile;
 use crate::wallet::tranche::TrancheConfig;
 
@@ -65,6 +65,15 @@ pub struct SlotDefinition {
     pub transport: TransportMode,
     #[serde(default)]
     pub tranches: Vec<TrancheConfig>,
+    #[serde(default)]
+    pub network: Network,
+    /// External bitcoind RPC URL (required for mainnet, optional for regtest).
+    /// When set, the slot does NOT spawn its own bitcoind.
+    #[serde(default)]
+    pub bitcoind_rpc_url: Option<String>,
+    /// Path to .env file containing BITCOIND_RPC_* and other secrets.
+    #[serde(default)]
+    pub env_file: Option<PathBuf>,
 }
 
 impl Default for SlotDefinition {
@@ -76,6 +85,9 @@ impl Default for SlotDefinition {
             data_dir: None,
             transport: TransportMode::Local,
             tranches: Vec::new(),
+            network: Network::default(),
+            bitcoind_rpc_url: None,
+            env_file: None,
         }
     }
 }

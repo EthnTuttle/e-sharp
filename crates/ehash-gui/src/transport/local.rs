@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -18,7 +19,7 @@ impl DaemonController for LocalExecutor {
         service: ServiceId,
         cmd: &str,
         args: &[String],
-        env: &[(&str, String)],
+        env: &HashMap<String, String>,
         log_file: PathBuf,
     ) -> Result<u32> {
         let controller = ProcessController::spawn(service, cmd, args, env, None, log_file).await?;

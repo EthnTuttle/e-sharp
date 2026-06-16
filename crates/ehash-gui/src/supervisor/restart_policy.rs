@@ -11,6 +11,8 @@ pub enum RestartPolicy {
     Always { delay_ms: u64, max_retries: u32 },
     /// Only restart on non-zero exit (failure).
     OnFailure { delay_ms: u64, max_retries: u32 },
+    /// Requires operator confirmation before restart. Used for wallet-bearing services.
+    RequireConfirmation,
 }
 
 impl Default for RestartPolicy {
@@ -40,6 +42,7 @@ impl RestartTracker {
     pub fn should_restart(&self) -> Option<Duration> {
         match &self.policy {
             RestartPolicy::Never => None,
+            RestartPolicy::RequireConfirmation => None,
             RestartPolicy::Always {
                 delay_ms,
                 max_retries,

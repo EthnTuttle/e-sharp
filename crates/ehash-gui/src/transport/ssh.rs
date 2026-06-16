@@ -3,6 +3,7 @@
 //! All code is gated behind `#[cfg(feature = "ssh")]` and uses the `openssh` crate
 //! with ControlMaster multiplexing for efficient connection reuse.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -124,7 +125,7 @@ impl DaemonController for SshExecutor {
         service: ServiceId,
         cmd: &str,
         args: &[String],
-        env: &[(&str, String)],
+        env: &HashMap<String, String>,
         log_file: PathBuf,
     ) -> Result<u32> {
         let session = self.session()?;

@@ -4,6 +4,7 @@ pub mod iroh;
 #[cfg(feature = "ssh")]
 pub mod ssh;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -19,7 +20,7 @@ pub trait DaemonController: Send + Sync {
         service: ServiceId,
         cmd: &str,
         args: &[String],
-        env: &[(&str, String)],
+        env: &HashMap<String, String>,
         log_file: PathBuf,
     ) -> Result<u32>; // returns PID
 

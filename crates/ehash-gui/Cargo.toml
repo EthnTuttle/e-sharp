@@ -54,6 +54,9 @@ egui_dock = { version = "0.15", optional = true }
 # File watching (Phase 3)
 notify = { version = "7", default-features = false, features = ["macos_kqueue"] }
 
+# HTTP client (bitcoind RPC sync gate)
+reqwest = { version = "0.11", default-features = false, features = ["json", "native-tls"] }
+
 # Utilities
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

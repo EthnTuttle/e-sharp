@@ -10,24 +10,17 @@ impl EhashGui {
                 ui.separator();
 
                 if ui
+                    .selectable_label(matches!(self.active_view, ActiveView::Stack), "Stack")
+                    .clicked()
+                {
+                    self.active_view = ActiveView::Stack;
+                }
+
+                if ui
                     .selectable_label(matches!(self.active_view, ActiveView::Forge), "Forge")
                     .clicked()
                 {
                     self.active_view = ActiveView::Forge;
-                }
-
-                if ui
-                    .selectable_label(matches!(self.active_view, ActiveView::Daemons), "Daemons")
-                    .clicked()
-                {
-                    self.active_view = ActiveView::Daemons;
-                }
-
-                if ui
-                    .selectable_label(matches!(self.active_view, ActiveView::Wallet), "Wallet")
-                    .clicked()
-                {
-                    self.active_view = ActiveView::Wallet;
                 }
 
                 ui.separator();

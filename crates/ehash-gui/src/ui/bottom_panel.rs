@@ -22,12 +22,44 @@ impl EhashGui {
                     .map(|s| s.services.len())
                     .unwrap_or(0);
 
-                ui.label(format!("Services: {}/{} running", running_count, total_count));
+                let dot_color = if running_count == total_count && total_count > 0 {
+                    egui::Color32::from_rgb(76, 175, 80)
+                } else if running_count > 0 {
+                    egui::Color32::from_rgb(255, 193, 7)
+                } else {
+                    egui::Color32::from_rgb(158, 158, 158)
+                };
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(8.0, 8.0),
+                    egui::Sense::hover(),
+                );
+                ui.painter()
+                    .circle_filled(rect.center(), 4.0, dot_color);
+
+                ui.label(format!("Stack: {}/{}", running_count, total_count));
+                ui.separator();
+
+                let mint_connected = self.wallet_state.tranche_config.is_some();
+                if mint_connected {
+                    ui.label("Mint: connected");
+                } else {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(158, 158, 158),
+                        "Mint: \u{2014}",
+                    );
+                }
 
                 ui.separator();
 
+                if self.wallet_state.total_balance > 0 {
+                    ui.label(format!("Balance: {} ehash", self.wallet_state.total_balance));
+                }
+
+                // Error display (right-aligned)
                 if let Some(ref err) = self.last_error {
-                    ui.colored_label(egui::Color32::from_rgb(244, 67, 54), err);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.colored_label(egui::Color32::from_rgb(244, 67, 54), err);
+                    });
                 }
             });
         });

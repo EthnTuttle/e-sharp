@@ -1,15 +1,17 @@
+pub mod credentials;
 pub mod health;
 pub mod log_tailer;
 pub mod monitor;
 pub mod process;
 pub mod restart_policy;
 pub mod state_machine;
+pub mod sync_gate;
 
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use chrono::Utc;
 use tokio::sync::mpsc as tokio_mpsc;
 use tracing::{error, info, warn};
@@ -17,6 +19,7 @@ use tracing::{error, info, warn};
 use eframe::egui;
 
 use crate::channels::{SlotCommand, SlotEvent};
+use crate::persistence::config::SlotDefinition;
 use crate::persistence::state::{ServiceRuntimeState, SlotRuntimeState};
 use crate::persistence::Persistence;
 use crate::supervisor::health::{health_check_port, wait_healthy};
@@ -24,10 +27,11 @@ use crate::supervisor::log_tailer::{log_tailer_task, TailerCommand};
 use crate::supervisor::monitor::{read_process_stats, ProcessStats};
 use crate::supervisor::process::ProcessController;
 use crate::supervisor::restart_policy::{RestartPolicy, RestartTracker};
-use crate::types::{ServiceId, ServiceState, SlotId};
+use crate::types::{Network, ServiceId, ServiceState, SlotId};
 
 pub struct SlotSupervisor {
     slot: SlotId,
+    slot_def: SlotDefinition,
     port_base: u16,
     persistence: std::sync::Arc<Persistence>,
     processes: HashMap<ServiceId, ProcessController>,
@@ -40,18 +44,27 @@ pub struct SlotSupervisor {
 impl SlotSupervisor {
     pub fn new(
         slot: SlotId,
+        slot_def: SlotDefinition,
         port_base: u16,
         persistence: std::sync::Arc<Persistence>,
         event_tx: Sender<SlotEvent>,
         tailer_tx: tokio_mpsc::UnboundedSender<TailerCommand>,
         ctx: egui::Context,
     ) -> Self {
+        let network = slot_def.network;
+        let mut restart_trackers = HashMap::new();
+        for &service in ServiceId::ALL {
+            let policy = service.default_restart_policy(network);
+            restart_trackers.insert(service, RestartTracker::new(policy));
+        }
+
         Self {
             slot,
+            slot_def,
             port_base,
             persistence,
             processes: HashMap::new(),
-            restart_trackers: HashMap::new(),
+            restart_trackers,
             event_tx,
             tailer_tx,
             ctx,
@@ -83,21 +96,33 @@ impl SlotSupervisor {
 
             // Check restart policy
             if let Some(tracker) = self.restart_trackers.get_mut(&service) {
-                tracker.record_failure();
-                if let Some(delay) = tracker.should_restart() {
-                    info!(
-                        "{} died, scheduling restart in {:?} (attempt {})",
-                        service.display_name(),
-                        delay,
-                        tracker.consecutive_failures
-                    );
-                    to_restart.push((service, delay));
-                } else {
+                if matches!(tracker.policy, RestartPolicy::RequireConfirmation) {
                     warn!(
-                        "{} died but max retries exhausted ({} failures)",
-                        service.display_name(),
-                        tracker.consecutive_failures
+                        "{} died — operator confirmation required before restart",
+                        service.display_name()
                     );
+                    self.send_event(SlotEvent::RestartRequired {
+                        slot: self.slot,
+                        service,
+                        reason: "Process died unexpectedly".into(),
+                    });
+                } else {
+                    tracker.record_failure();
+                    if let Some(delay) = tracker.should_restart() {
+                        info!(
+                            "{} died, scheduling restart in {:?} (attempt {})",
+                            service.display_name(),
+                            delay,
+                            tracker.consecutive_failures
+                        );
+                        to_restart.push((service, delay));
+                    } else {
+                        warn!(
+                            "{} died but max retries exhausted ({} failures)",
+                            service.display_name(),
+                            tracker.consecutive_failures
+                        );
+                    }
                 }
             } else {
                 info!(
@@ -145,9 +170,71 @@ impl SlotSupervisor {
         std::fs::create_dir_all(&logs_dir)?;
         let log_file = logs_dir.join(format!("{}.log", service.name()));
 
-        let (cmd, args, env) = self.service_command(service);
+        let (cmd, args, mut env) = self.service_command(service);
 
-        match ProcessController::spawn(service, &cmd, &args, &env, None, log_file.clone()).await {
+        // Load credentials from .env file and inject as environment variables.
+        // For EhashMint, map BITCOIND_RPC_* to EHASH_MINT__BITCOIN_RPC__* vars.
+        // All other vars from the file are passed through as-is (covers
+        // EHASH_MINT__SV2__AUTHORITY_SECRET_KEY, EHASH_MINT__MINT__MINT_SEED, etc.).
+        if let Some(ref env_file_path) = self.slot_def.env_file {
+            match credentials::load_env_file(env_file_path) {
+                Ok(file_vars) => {
+                    if service == ServiceId::EhashMint {
+                        // Map BITCOIND_RPC_* -> EHASH_MINT__BITCOIN_RPC__* for the mint
+                        let mapped = credentials::map_rpc_env_vars(&file_vars);
+                        env.extend(mapped);
+                    }
+                    // Pass all vars from the .env file through (covers secrets, seeds, keys)
+                    env.extend(file_vars);
+                }
+                Err(e) => {
+                    warn!(
+                        "Failed to load env file {}: {}",
+                        env_file_path.display(),
+                        e
+                    );
+                }
+            }
+        }
+
+        let spawn_result =
+            ProcessController::spawn(service, &cmd, &args, &env, None, log_file.clone()).await;
+
+        let spawn_result = match spawn_result {
+            Ok(controller) => Ok(controller),
+            Err(e) if service.crate_name().is_some() => {
+                info!(
+                    "{} not found, attempting cargo build",
+                    service.display_name()
+                );
+                self.emit_state(service, ServiceState::Building);
+                match self.cargo_build(service).await {
+                    Ok(binary_path) => {
+                        self.emit_state(service, ServiceState::Starting);
+                        ProcessController::spawn(
+                            service,
+                            binary_path.to_str().unwrap(),
+                            &args,
+                            &env,
+                            None,
+                            log_file.clone(),
+                        )
+                        .await
+                    }
+                    Err(build_err) => {
+                        error!(
+                            "Failed to build {}: {}",
+                            service.display_name(),
+                            build_err
+                        );
+                        Err(e.context(format!("binary not found, and build failed: {build_err}")))
+                    }
+                }
+            }
+            Err(e) => Err(e),
+        };
+
+        match spawn_result {
             Ok(controller) => {
                 if let Some(port) = health_check_port(service, self.port_base) {
                     let healthy =
@@ -190,7 +277,8 @@ impl SlotSupervisor {
         self.emit_state(service, ServiceState::Stopping);
 
         if let Some(mut controller) = self.processes.remove(&service) {
-            controller.stop(Duration::from_secs(2)).await?;
+            let grace = service.stop_grace_period(self.slot_def.network);
+            controller.stop(grace).await?;
         }
 
         // Unregister log file from tailer
@@ -203,8 +291,31 @@ impl SlotSupervisor {
     }
 
     pub async fn start_all(&mut self) {
+        let skip_bitcoind = self.slot_def.bitcoind_rpc_url.is_some();
+        let needs_sync_gate = self.slot_def.network != Network::Regtest
+            && self.slot_def.env_file.is_some();
+
         for tier in ServiceId::startup_order() {
             for service in tier {
+                if skip_bitcoind && service == ServiceId::Bitcoind {
+                    info!(
+                        "Skipping local bitcoind for slot {} (external RPC configured)",
+                        self.slot
+                    );
+                    continue;
+                }
+
+                // For EhashMint on non-regtest networks, wait for bitcoind sync
+                if needs_sync_gate && service == ServiceId::EhashMint {
+                    if let Err(e) = self.await_bitcoind_sync().await {
+                        self.send_event(SlotEvent::Error {
+                            slot: self.slot,
+                            msg: format!("Sync gate failed: {}", e),
+                        });
+                        return;
+                    }
+                }
+
                 if let Err(e) = self.start_service(service).await {
                     self.send_event(SlotEvent::Error {
                         slot: self.slot,
@@ -214,6 +325,63 @@ impl SlotSupervisor {
                 }
             }
         }
+    }
+
+    /// Wait for bitcoind to complete IBD before allowing mint start.
+    async fn await_bitcoind_sync(&self) -> Result<()> {
+        let env_file_path = self
+            .slot_def
+            .env_file
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("No env_file configured for sync gate"))?;
+
+        let env_vars = credentials::load_env_file(env_file_path)
+            .context("Failed to load .env file for sync gate")?;
+
+        let scheme = env_vars
+            .get("BITCOIND_RPC_SCHEME")
+            .cloned()
+            .unwrap_or_else(|| "http".to_string());
+        let host = env_vars
+            .get("BITCOIND_RPC_HOST")
+            .cloned()
+            .unwrap_or_else(|| "127.0.0.1".to_string());
+        let port: u16 = env_vars
+            .get("BITCOIND_RPC_PORT")
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(8332);
+        let user = env_vars
+            .get("BITCOIND_RPC_USER")
+            .cloned()
+            .unwrap_or_else(|| "bitcoin".to_string());
+        let password = env_vars
+            .get("BITCOIND_RPC_PASSWORD")
+            .cloned()
+            .unwrap_or_default();
+
+        let slot = self.slot;
+        let event_tx = self.event_tx.clone();
+        let ctx = self.ctx.clone();
+
+        sync_gate::wait_for_sync(
+            &scheme,
+            &host,
+            port,
+            &user,
+            &password,
+            Duration::from_secs(10),
+            |status| {
+                let _ = event_tx.send(SlotEvent::SyncProgress {
+                    slot,
+                    progress: status.progress,
+                    blocks: status.blocks,
+                    headers: status.headers,
+                    synced: status.synced,
+                });
+                ctx.request_repaint();
+            },
+        )
+        .await
     }
 
     pub async fn stop_all(&mut self) {
@@ -333,15 +501,19 @@ impl SlotSupervisor {
         }
     }
 
-    fn service_command(&self, service: ServiceId) -> (String, Vec<String>, Vec<(&str, String)>) {
+    fn service_command(&self, service: ServiceId) -> (String, Vec<String>, HashMap<String, String>) {
         let base = self.port_base;
         let data_dir = self.persistence.slot_data_dir(self.slot);
+        let network = self.slot_def.network;
+        let external_rpc = self.slot_def.bitcoind_rpc_url.as_deref();
 
         match service {
-            ServiceId::Bitcoind => (
-                "bitcoin-node".to_string(),
-                vec![
-                    "-regtest".to_string(),
+            ServiceId::Bitcoind => {
+                let mut args = Vec::new();
+                if let Some(flag) = network.bitcoind_flag() {
+                    args.push(flag.to_string());
+                }
+                args.extend([
                     format!("-datadir={}", data_dir.join("bitcoind").display()),
                     format!("-rpcport={}", base),
                     format!("-port={}", base + 1),
@@ -351,23 +523,28 @@ impl SlotSupervisor {
                     "-rpcpassword=bitcoin".to_string(),
                     "-fallbackfee=0.00001".to_string(),
                     "-txindex=1".to_string(),
-                ],
-                vec![],
-            ),
-            ServiceId::EhashMint => (
-                "ehash-mint".to_string(),
-                vec![
-                    "--sv2-port".to_string(),
-                    (base + 9).to_string(),
-                    "--http-port".to_string(),
-                    (base + 10).to_string(),
-                    "--data-dir".to_string(),
-                    data_dir.join("mint").display().to_string(),
-                    "--bitcoind-rpc-url".to_string(),
-                    format!("http://bitcoin:bitcoin@127.0.0.1:{}", base),
-                ],
-                vec![],
-            ),
+                ]);
+                ("bitcoin-node".to_string(), args, HashMap::new())
+            }
+            ServiceId::EhashMint => {
+                let rpc_url = external_rpc
+                    .map(|u| u.to_string())
+                    .unwrap_or_else(|| format!("http://bitcoin:bitcoin@127.0.0.1:{}", base));
+                (
+                    "ehash-mint".to_string(),
+                    vec![
+                        "--sv2-port".to_string(),
+                        (base + 9).to_string(),
+                        "--http-port".to_string(),
+                        (base + 10).to_string(),
+                        "--data-dir".to_string(),
+                        data_dir.join("mint").display().to_string(),
+                        "--bitcoind-rpc-url".to_string(),
+                        rpc_url,
+                    ],
+                    HashMap::new(),
+                )
+            }
             ServiceId::Mujina => (
                 "mujina-minerd".to_string(),
                 vec![
@@ -376,7 +553,7 @@ impl SlotSupervisor {
                     "--threads".to_string(),
                     "2".to_string(),
                 ],
-                vec![],
+                HashMap::new(),
             ),
             ServiceId::Pool => (
                 "pool_sv2".to_string(),
@@ -384,7 +561,7 @@ impl SlotSupervisor {
                     "--port".to_string(),
                     (base + 5).to_string(),
                 ],
-                vec![],
+                HashMap::new(),
             ),
             ServiceId::Jds => (
                 "jd_server".to_string(),
@@ -392,7 +569,7 @@ impl SlotSupervisor {
                     "--port".to_string(),
                     (base + 6).to_string(),
                 ],
-                vec![],
+                HashMap::new(),
             ),
             ServiceId::Jdc => (
                 "ehash-jdc".to_string(),
@@ -400,7 +577,7 @@ impl SlotSupervisor {
                     "--port".to_string(),
                     (base + 7).to_string(),
                 ],
-                vec![],
+                HashMap::new(),
             ),
             ServiceId::Translator => (
                 "ehash-translator".to_string(),
@@ -408,43 +585,118 @@ impl SlotSupervisor {
                     "--port".to_string(),
                     (base + 8).to_string(),
                 ],
-                vec![],
+                HashMap::new(),
             ),
-            ServiceId::Lnd => (
-                "lnd".to_string(),
-                vec![
-                    "--bitcoin.regtest".to_string(),
-                    format!("--listen=127.0.0.1:{}", base + 13),
-                    format!("--rpclisten=127.0.0.1:{}", base + 14),
-                    format!("--restlisten=127.0.0.1:{}", base + 15),
-                    format!("--lnddir={}", data_dir.join("lnd").display()),
-                    "--bitcoin.node=bitcoind".to_string(),
-                    format!("--bitcoind.rpchost=127.0.0.1:{}", base),
-                    "--bitcoind.rpcuser=bitcoin".to_string(),
-                    "--bitcoind.rpcpass=bitcoin".to_string(),
-                    format!("--bitcoind.zmqpubrawblock=tcp://127.0.0.1:{}", base + 3),
-                    format!("--bitcoind.zmqpubrawtx=tcp://127.0.0.1:{}", base + 4),
-                ],
-                vec![],
-            ),
+            ServiceId::Lnd => {
+                let rpc_host = if let Some(url) = external_rpc {
+                    // Extract host:port from external URL (strip scheme and path)
+                    url.trim_start_matches("http://")
+                        .trim_start_matches("https://")
+                        .split('@')
+                        .last()
+                        .unwrap_or(&format!("127.0.0.1:{}", base))
+                        .split('/')
+                        .next()
+                        .unwrap_or(&format!("127.0.0.1:{}", base))
+                        .to_string()
+                } else {
+                    format!("127.0.0.1:{}", base)
+                };
+                (
+                    "lnd".to_string(),
+                    vec![
+                        network.lnd_flag().to_string(),
+                        format!("--listen=127.0.0.1:{}", base + 13),
+                        format!("--rpclisten=127.0.0.1:{}", base + 14),
+                        format!("--restlisten=127.0.0.1:{}", base + 15),
+                        format!("--lnddir={}", data_dir.join("lnd").display()),
+                        "--bitcoin.node=bitcoind".to_string(),
+                        format!("--bitcoind.rpchost={}", rpc_host),
+                        "--bitcoind.rpcuser=bitcoin".to_string(),
+                        "--bitcoind.rpcpass=bitcoin".to_string(),
+                        format!("--bitcoind.zmqpubrawblock=tcp://127.0.0.1:{}", base + 3),
+                        format!("--bitcoind.zmqpubrawtx=tcp://127.0.0.1:{}", base + 4),
+                    ],
+                    HashMap::new(),
+                )
+            }
             ServiceId::Cln => (
                 "lightningd".to_string(),
                 vec![
-                    "--network=regtest".to_string(),
+                    format!("--network={}", network.cln_network()),
                     format!("--addr=127.0.0.1:{}", base + 16),
                     format!("--lightning-dir={}", data_dir.join("cln").display()),
                     format!("--bitcoin-rpcport={}", base),
                     "--bitcoin-rpcuser=bitcoin".to_string(),
                     "--bitcoin-rpcpassword=bitcoin".to_string(),
                 ],
-                vec![],
+                HashMap::new(),
             ),
         }
+    }
+
+    async fn cargo_build(&self, service: ServiceId) -> Result<std::path::PathBuf> {
+        let crate_name = service
+            .crate_name()
+            .ok_or_else(|| anyhow::anyhow!("no crate mapping for {}", service.name()))?;
+
+        let workspace_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| {
+                // Walk up from the binary to find Cargo.toml
+                let mut dir = p.parent()?.to_path_buf();
+                loop {
+                    if dir.join("Cargo.toml").exists() {
+                        let content = std::fs::read_to_string(dir.join("Cargo.toml")).ok()?;
+                        if content.contains("[workspace]") {
+                            return Some(dir);
+                        }
+                    }
+                    if !dir.pop() {
+                        return None;
+                    }
+                }
+            })
+            .or_else(|| {
+                // Fallback: check CARGO_MANIFEST_DIR at compile time
+                let manifest = env!("CARGO_MANIFEST_DIR");
+                let path = std::path::Path::new(manifest);
+                path.parent()?.parent().map(|p| p.to_path_buf())
+            })
+            .ok_or_else(|| anyhow::anyhow!("cannot locate workspace root"))?;
+
+        info!("Building {} from workspace at {}", crate_name, workspace_dir.display());
+
+        let output = tokio::process::Command::new("cargo")
+            .args(["build", "--package", crate_name])
+            .current_dir(&workspace_dir)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .await
+            .with_context(|| format!("failed to run cargo build for {crate_name}"))?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            anyhow::bail!("cargo build failed for {crate_name}:\n{stderr}");
+        }
+
+        let binary_path = workspace_dir.join("target").join("debug").join(service.name());
+        if !binary_path.exists() {
+            anyhow::bail!(
+                "cargo build succeeded but binary not found at {}",
+                binary_path.display()
+            );
+        }
+
+        info!("Built {} successfully", service.display_name());
+        Ok(binary_path)
     }
 }
 
 pub async fn supervisor_task(
     slot: SlotId,
+    slot_def: SlotDefinition,
     port_base: u16,
     persistence: std::sync::Arc<Persistence>,
     event_tx: Sender<SlotEvent>,
@@ -459,7 +711,7 @@ pub async fn supervisor_task(
     tokio::spawn(log_tailer_task(slot, tailer_event_tx, tailer_rx, tailer_ctx));
 
     let mut supervisor =
-        SlotSupervisor::new(slot, port_base, persistence, event_tx.clone(), tailer_tx, ctx.clone());
+        SlotSupervisor::new(slot, slot_def, port_base, persistence, event_tx.clone(), tailer_tx, ctx.clone());
 
     // Adopt recovered processes from a previous session
     if let Some(services) = recovered_services {

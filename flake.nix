@@ -246,6 +246,13 @@
             # Testing
             netcat-gnu
 
+            # GUI runtime (Wayland + EGL/GL for hashboard)
+            wayland
+            libxkbcommon
+            vulkan-loader
+            libGL
+            libglvnd
+
             # Android development
             android-tools
 
@@ -269,9 +276,18 @@
             echo "║           e# (ehash) Development Environment                 ║"
             echo "╚══════════════════════════════════════════════════════════════╝"
             echo ""
-            
+
             # Add local binaries to PATH
             export PATH="$PWD/target/release:$PATH"
+
+            # GUI runtime libraries (dlopen'd by winit/glutin at runtime)
+            export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [
+              pkgs.wayland
+              pkgs.libxkbcommon
+              pkgs.vulkan-loader
+              pkgs.libGL
+              pkgs.libglvnd
+            ]}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
             # Check if binaries need to be built
             if [ ! -f "$PWD/target/release/ehash-jdc" ] || [ ! -f "$PWD/target/release/pool_sv2" ] || [ ! -f "$PWD/target/release/jd_server" ]; then

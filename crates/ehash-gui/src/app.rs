@@ -22,13 +22,21 @@ use crate::forge::ForgeState;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ActiveView {
+    Stack,
     Forge,
-    Daemons,
-    Wallet,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ForgeSubTab {
+    Ingots,
+    Compact,
+    Cashout,
+    Tranches,
 }
 
 pub struct EhashGui {
     pub active_view: ActiveView,
+    pub forge_sub_tab: ForgeSubTab,
     pub active_slot: SlotId,
     pub num_slots: usize,
     pub selected_service: Option<ServiceId>,
@@ -41,6 +49,8 @@ pub struct EhashGui {
     pub melt_form: MeltForm,
     pub tranche_state: TrancheState,
     pub forge_state: ForgeState,
+    pub sync_status: Option<(f64, u64, u64)>,
+    pub restart_required: Option<(SlotId, ServiceId, String)>,
     pub last_error: Option<String>,
     pub persistence: std::sync::Arc<Persistence>,
 
@@ -117,11 +127,17 @@ impl EhashGui {
             };
 
             let slot_port_base = port_base + (slot_idx as u16 * 17);
+            let slot_def = config
+                .slots
+                .get(slot_idx)
+                .cloned()
+                .unwrap_or_default();
             let pers_clone = persistence.clone();
             let ev_tx = event_tx.clone();
             let slot_ctx = ctx.clone();
             runtime.spawn(supervisor_task(
                 slot_idx,
+                slot_def,
                 slot_port_base,
                 pers_clone,
                 ev_tx,
@@ -153,8 +169,15 @@ impl EhashGui {
         let config_path = persistence.config_path();
         runtime.spawn(config_watcher_task(config_path, watcher_event_tx, watcher_ctx));
 
+        let initial_view = if initial_service_states.is_empty() {
+            ActiveView::Stack
+        } else {
+            ActiveView::Forge
+        };
+
         Self {
-            active_view: ActiveView::Forge,
+            active_view: initial_view,
+            forge_sub_tab: ForgeSubTab::Ingots,
             active_slot: 0,
             num_slots,
             selected_service: Some(ServiceId::Bitcoind),
@@ -167,6 +190,8 @@ impl EhashGui {
             melt_form: MeltForm::default(),
             tranche_state: TrancheState::default(),
             forge_state: ForgeState::new(),
+            sync_status: None,
+            restart_required: None,
             last_error: None,
             persistence,
             event_rx,
@@ -235,6 +260,22 @@ impl EhashGui {
                 SlotEvent::ConfigReloaded(new_config) => {
                     self.config = new_config;
                 }
+                SlotEvent::SyncProgress {
+                    slot: _,
+                    progress,
+                    blocks,
+                    headers,
+                    synced: _,
+                } => {
+                    self.sync_status = Some((progress, blocks, headers));
+                }
+                SlotEvent::RestartRequired {
+                    slot,
+                    service,
+                    reason,
+                } => {
+                    self.restart_required = Some((slot, service, reason));
+                }
             }
         }
     }
@@ -259,10 +300,10 @@ impl eframe::App for EhashGui {
         }
 
         match self.active_view {
-            ActiveView::Daemons => {
+            ActiveView::Stack => {
                 self.render_left_panel(ctx);
             }
-            ActiveView::Forge | ActiveView::Wallet => {}
+            ActiveView::Forge => {}
         }
 
         self.render_central_panel(ctx);

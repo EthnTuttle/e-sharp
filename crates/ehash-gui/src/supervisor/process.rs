@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
@@ -34,7 +35,7 @@ impl ProcessController {
         service: ServiceId,
         cmd: &str,
         args: &[String],
-        env: &[(&str, String)],
+        env: &HashMap<String, String>,
         work_dir: Option<&PathBuf>,
         log_file: PathBuf,
     ) -> Result<Self> {
