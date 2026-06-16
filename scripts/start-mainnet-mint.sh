@@ -16,54 +16,70 @@
 
 set -euo pipefail
 
-BITCOIN_DATADIR="$HOME/.local/share/bitcoin"
-COOKIE_FILE="$BITCOIN_DATADIR/.cookie"
 CONFIG_FILE="$HOME/.local/share/ehash-mint/mainnet/config.toml"
+ENV_FILE="$HOME/.local/share/ehash-mint/mainnet/.env"
 KEYRING_SERVICE="ehash-mint-mainnet"
-BITCOIN_CLI="/nix/store/wjhi0qih18rp4walq3k8qlx7ymnn9p29-bitcoin-core-ipc-31.0/bin/bitcoin-cli"
+
+# --- Load .env file ---
+if [ -f "$ENV_FILE" ]; then
+    set -a
+    source "$ENV_FILE"
+    set +a
+    echo "✓ loaded $ENV_FILE"
+else
+    echo "ERROR: $ENV_FILE not found."
+    echo "  Create it with BITCOIND_RPC_* variables. See docs/mainnet-hashboard.md"
+    exit 1
+fi
+
+: "${BITCOIND_RPC_SCHEME:=http}"
+: "${BITCOIND_RPC_HOST:=127.0.0.1}"
+: "${BITCOIND_RPC_PORT:=8332}"
+: "${BITCOIND_RPC_USER:?ERROR: BITCOIND_RPC_USER not set}"
+: "${BITCOIND_RPC_PASSWORD:?ERROR: BITCOIND_RPC_PASSWORD not set}"
+
+RPC_URL="${BITCOIND_RPC_SCHEME}://${BITCOIND_RPC_HOST}:${BITCOIND_RPC_PORT}/"
 
 # --- Preflight: bitcoind sync check ---
 
-echo "Checking bitcoind sync status..."
+echo "Checking bitcoind sync status at $RPC_URL ..."
 
-if ! systemctl --user is-active bitcoind &>/dev/null; then
-    echo "ERROR: bitcoind is not running."
-    echo "  Start with: systemctl --user start bitcoind"
+IBD_RESULT=$(python3 -c "
+import urllib.request, json, base64, ssl
+creds = base64.b64encode(b'${BITCOIND_RPC_USER}:${BITCOIND_RPC_PASSWORD}'.encode()).decode()
+payload = json.dumps({'jsonrpc':'1.0','method':'getblockchaininfo','params':[]}).encode()
+ctx = ssl.create_default_context()
+ctx.check_hostname = False
+ctx.verify_mode = ssl.CERT_NONE
+req = urllib.request.Request('${RPC_URL}', data=payload, headers={
+    'Content-Type': 'text/plain',
+    'Authorization': f'Basic {creds}'
+})
+try:
+    resp = urllib.request.urlopen(req, timeout=15, context=ctx)
+    data = json.loads(resp.read())
+    r = data['result']
+    print(f\"{r['initialblockdownload']}|{r['verificationprogress']}|{r['blocks']}|{r['headers']}\")
+except Exception as e:
+    print(f'ERROR|{e}')
+" 2>/dev/null)
+
+if [[ "$IBD_RESULT" == ERROR* ]]; then
+    echo "ERROR: Cannot reach bitcoind at $RPC_URL"
+    echo "  ${IBD_RESULT#ERROR|}"
     exit 1
 fi
 
-# Poll getblockchaininfo for IBD completion
-IBD=$($BITCOIN_CLI -datadir="$BITCOIN_DATADIR" getblockchaininfo 2>/dev/null | jq -r '.initialblockdownload')
-if [ "$IBD" = "true" ]; then
-    PROGRESS=$($BITCOIN_CLI -datadir="$BITCOIN_DATADIR" getblockchaininfo | jq -r '.verificationprogress')
-    HEADERS=$($BITCOIN_CLI -datadir="$BITCOIN_DATADIR" getblockchaininfo | jq -r '.headers')
-    BLOCKS=$($BITCOIN_CLI -datadir="$BITCOIN_DATADIR" getblockchaininfo | jq -r '.blocks')
+IFS='|' read -r IBD PROGRESS BLOCKS HEADERS <<< "$IBD_RESULT"
+
+if [ "$IBD" = "True" ]; then
     echo "ERROR: bitcoind is still syncing (IBD in progress)."
     echo "  Progress: $(echo "$PROGRESS * 100" | bc -l | head -c 6)%"
     echo "  Blocks: $BLOCKS / $HEADERS"
-    echo ""
-    echo "Wait for IBD to complete before starting the mint."
-    echo "Monitor with:"
-    echo "  watch -n 30 '$BITCOIN_CLI -datadir=$BITCOIN_DATADIR getblockchaininfo | jq \"{blocks, headers, verificationprogress}\"'"
     exit 1
 fi
 
-echo "✓ bitcoind synced"
-
-# --- Read bitcoind cookie ---
-
-if [ ! -f "$COOKIE_FILE" ]; then
-    echo "ERROR: Cookie file not found at $COOKIE_FILE"
-    echo "  Is bitcoind running with -datadir=$BITCOIN_DATADIR?"
-    exit 1
-fi
-
-# Cookie format: __cookie__:random_hex_password
-COOKIE_CONTENTS=$(cat "$COOKIE_FILE")
-RPC_USER=$(echo "$COOKIE_CONTENTS" | cut -d: -f1)
-RPC_PASSWORD=$(echo "$COOKIE_CONTENTS" | cut -d: -f2)
-
-echo "✓ bitcoind cookie read"
+echo "✓ bitcoind synced — block $BLOCKS"
 
 # --- Read secrets from keyring ---
 
@@ -94,8 +110,11 @@ echo "✓ secrets loaded from keyring"
 export EHASH_MINT__SV2__AUTHORITY_SECRET_KEY="$AUTHORITY_SECRET_KEY"
 export EHASH_MINT__SV2__AUTHORITY_PUBLIC_KEY="$AUTHORITY_PUBLIC_KEY"
 export EHASH_MINT__MINT__MINT_SEED="$MINT_SEED"
-export EHASH_MINT__BITCOIN_RPC__USER="$RPC_USER"
-export EHASH_MINT__BITCOIN_RPC__PASSWORD="$RPC_PASSWORD"
+export EHASH_MINT__BITCOIN_RPC__SCHEME="$BITCOIND_RPC_SCHEME"
+export EHASH_MINT__BITCOIN_RPC__HOST="$BITCOIND_RPC_HOST"
+export EHASH_MINT__BITCOIN_RPC__PORT="$BITCOIND_RPC_PORT"
+export EHASH_MINT__BITCOIN_RPC__USER="$BITCOIND_RPC_USER"
+export EHASH_MINT__BITCOIN_RPC__PASSWORD="$BITCOIND_RPC_PASSWORD"
 
 echo ""
 echo "Starting ehash-mint (mainnet)..."

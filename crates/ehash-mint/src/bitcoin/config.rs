@@ -13,6 +13,10 @@ pub struct BitcoinRpcConfig {
     #[serde(default = "default_port")]
     pub port: u16,
 
+    /// URL scheme: "http" or "https". Default: "http".
+    #[serde(default = "default_scheme")]
+    pub scheme: String,
+
     /// Username for Bitcoin RPC authentication.
     #[serde(default = "default_user")]
     pub user: String,
@@ -30,6 +34,10 @@ fn default_port() -> u16 {
     18443 // regtest default
 }
 
+fn default_scheme() -> String {
+    "http".to_string()
+}
+
 fn default_user() -> String {
     "bitcoin".to_string()
 }
@@ -43,6 +51,7 @@ impl Default for BitcoinRpcConfig {
         Self {
             host: default_host(),
             port: default_port(),
+            scheme: default_scheme(),
             user: default_user(),
             password: default_password(),
         }
@@ -60,6 +69,7 @@ impl BitcoinRpcConfig {
         Self {
             host: host.into(),
             port,
+            scheme: default_scheme(),
             user: user.into(),
             password: password.into(),
         }
@@ -67,7 +77,7 @@ impl BitcoinRpcConfig {
 
     /// Get the RPC URL.
     pub fn url(&self) -> String {
-        format!("http://{}:{}", self.host, self.port)
+        format!("{}://{}:{}", self.scheme, self.host, self.port)
     }
 }
 
@@ -88,5 +98,13 @@ mod tests {
     fn test_url() {
         let config = BitcoinRpcConfig::new("localhost", 8332, "user", "pass");
         assert_eq!(config.url(), "http://localhost:8332");
+
+        let https_config = BitcoinRpcConfig {
+            scheme: "https".to_string(),
+            host: "mynode.local".to_string(),
+            port: 443,
+            ..Default::default()
+        };
+        assert_eq!(https_config.url(), "https://mynode.local:443");
     }
 }

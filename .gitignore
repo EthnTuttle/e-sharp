@@ -25,3 +25,9 @@ mprocs.log
 # MkDocs
 site/
 _site/
+
+# Secrets — guard against accidental copies in-repo
+.env
+*.env
+*.secret
+*.seed

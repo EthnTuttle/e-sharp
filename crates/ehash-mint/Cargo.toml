@@ -69,6 +69,7 @@ bitcoin = { version = "0.32", default-features = false, features = ["secp-recove
 
 # Bitcoin RPC
 bitcoincore-rpc = "0.19"
+minreq = { version = "2", features = ["https"] }
 
 # Lightning (LDK)
 ldk-node = "0.7.0"
