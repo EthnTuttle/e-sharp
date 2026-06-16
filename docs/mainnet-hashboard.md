@@ -11,7 +11,7 @@ Running the ehash stack on your desktop with a local pruned bitcoind. This is th
 │                                                                    │
 │  systemd --user                                                    │
 │  ┌──────────────────────────────────────────┐                     │
-│  │ bitcoind.service (mainnet, pruned 10GB)  │                     │
+│  │ bitcoind.service (mainnet, pruned 20GB)  │                     │
 │  │   cookie auth → ~/.local/share/bitcoin/  │                     │
 │  └──────────────────┬───────────────────────┘                     │
 │                     │ RPC :8332 (cookie)                           │
@@ -75,7 +75,7 @@ journalctl --user -u bitcoind -f
 ```
 
 Config: `~/.local/share/bitcoin/bitcoin.conf`
-- Pruned: 10GB (`prune=10000`)
+- Pruned: 20GB (`prune=20000`)
 - Block filters enabled (for LDK): `blockfilterindex=1`, `peerblockfilters=1`
 - Cookie auth (no password in config)
 - ZMQ on `:28332` (blocks) and `:28333` (txs)

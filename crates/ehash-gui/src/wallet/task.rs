@@ -28,6 +28,25 @@ pub enum WalletCommand {
         amount: u64,
         invoice: String,
     },
+    /// Connect to a Lightning peer.
+    ConnectPeer {
+        node_id: String,
+        address: String,
+    },
+    /// Open a Lightning channel with a peer.
+    OpenChannel {
+        node_id: String,
+        address: String,
+        amount_sats: u64,
+    },
+    /// Close a Lightning channel.
+    CloseChannel {
+        channel_id: String,
+        counterparty_node_id: String,
+        force: bool,
+    },
+    /// Request an on-chain funding address from the LDK node.
+    GetFundingAddress,
 }
 
 /// Runs the wallet background task.
@@ -73,6 +92,22 @@ pub async fn wallet_task(
                     Some(WalletCommand::ExecuteMelt { keyset_id, amount, invoice }) => {
                         info!(keyset_id = %keyset_id, amount, "Executing melt");
                         handle_melt(&client, &token_path, &event_tx, &ctx, keyset_id, amount, invoice).await;
+                    }
+                    Some(WalletCommand::ConnectPeer { node_id, address }) => {
+                        info!(node_id = %node_id, address = %address, "Connecting to peer");
+                        handle_connect_peer(&client, &event_tx, &ctx, node_id, address).await;
+                    }
+                    Some(WalletCommand::OpenChannel { node_id, address, amount_sats }) => {
+                        info!(node_id = %node_id, amount_sats, "Opening channel");
+                        handle_open_channel(&client, &event_tx, &ctx, node_id, address, amount_sats).await;
+                    }
+                    Some(WalletCommand::CloseChannel { channel_id, counterparty_node_id, force }) => {
+                        info!(channel_id = %channel_id, force, "Closing channel");
+                        handle_close_channel(&client, &event_tx, &ctx, channel_id, counterparty_node_id, force).await;
+                    }
+                    Some(WalletCommand::GetFundingAddress) => {
+                        debug!("Requesting funding address");
+                        handle_get_funding_address(&client, &event_tx, &ctx).await;
                     }
                     None => {
                         // Channel closed, exit the task
@@ -214,23 +249,25 @@ async fn fetch_node_info(client: &MintClient) -> Option<NodeInfo> {
 async fn fetch_ldk_info(web_port: u16) -> (Option<String>, Vec<ChannelInfo>, u64, u64) {
     let base = format!("http://127.0.0.1:{}", web_port);
 
-    // Try /v1/node/info
-    let node_id = match reqwest::Client::new()
-        .get(format!("{}/v1/node/info", base))
+    // Try /v1/ldk/info for node identity and on-chain balance
+    let (node_id, onchain_balance) = match reqwest::Client::new()
+        .get(format!("{}/v1/ldk/info", base))
         .timeout(Duration::from_secs(2))
         .send()
         .await
     {
         Ok(resp) => {
             let body: serde_json::Value = resp.json().await.unwrap_or_default();
-            body["node_id"].as_str().map(|s| s.to_string())
+            let nid = body["node_id"].as_str().map(|s| s.to_string());
+            let balance = body["onchain_balance_sats"].as_u64().unwrap_or(0);
+            (nid, balance)
         }
-        Err(_) => None,
+        Err(_) => (None, 0),
     };
 
-    // Try /v1/channels
+    // Try /v1/ldk/channels for channel list
     let (channels, ln_balance) = match reqwest::Client::new()
-        .get(format!("{}/v1/channels", base))
+        .get(format!("{}/v1/ldk/channels", base))
         .timeout(Duration::from_secs(2))
         .send()
         .await
@@ -254,20 +291,6 @@ async fn fetch_ldk_info(web_port: u16) -> (Option<String>, Vec<ChannelInfo>, u64
             (chans, total_local)
         }
         Err(_) => (vec![], 0),
-    };
-
-    // Try /v1/wallet/balance
-    let onchain_balance = match reqwest::Client::new()
-        .get(format!("{}/v1/wallet/balance", base))
-        .timeout(Duration::from_secs(2))
-        .send()
-        .await
-    {
-        Ok(resp) => {
-            let body: serde_json::Value = resp.json().await.unwrap_or_default();
-            body["confirmed_sats"].as_u64().unwrap_or(0)
-        }
-        Err(_) => 0,
     };
 
     (node_id, channels, onchain_balance, ln_balance)
@@ -448,5 +471,186 @@ fn send_melt_error(event_tx: &Sender<SlotEvent>, ctx: &egui::Context, msg: &str)
         slot: 0,
         msg: msg.to_string(),
     });
+    ctx.request_repaint();
+}
+
+/// Derive the LDK management API base URL from the MintClient's base URL.
+fn ldk_base_url(client: &MintClient) -> String {
+    let base_url = client.base_url();
+    let http_port = base_url
+        .rsplit(':')
+        .next()
+        .and_then(|p| p.trim_end_matches('/').parse::<u16>().ok())
+        .unwrap_or(8092);
+    let ldk_web_port = http_port + 2;
+    format!("http://127.0.0.1:{}", ldk_web_port)
+}
+
+/// Handle a connect-peer command via the LDK management API.
+async fn handle_connect_peer(
+    client: &MintClient,
+    event_tx: &Sender<SlotEvent>,
+    ctx: &egui::Context,
+    node_id: String,
+    address: String,
+) {
+    let base = ldk_base_url(client);
+    let body = serde_json::json!({
+        "node_id": node_id,
+        "address": address,
+    });
+
+    let result = reqwest::Client::new()
+        .post(format!("{}/v1/ldk/peer/connect", base))
+        .json(&body)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await;
+
+    let (success, message) = match result {
+        Ok(resp) => {
+            let status = resp.status();
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            if status.is_success() {
+                (true, format!("Connected to peer {}", &node_id[..8.min(node_id.len())]))
+            } else {
+                let err = body["error"].as_str().unwrap_or("Unknown error");
+                (false, format!("Peer connect failed: {}", err))
+            }
+        }
+        Err(e) => (false, format!("Request failed: {}", e)),
+    };
+
+    let _ = event_tx.send(SlotEvent::LnOperationResult { success, message });
+    ctx.request_repaint();
+}
+
+/// Handle an open-channel command via the LDK management API.
+async fn handle_open_channel(
+    client: &MintClient,
+    event_tx: &Sender<SlotEvent>,
+    ctx: &egui::Context,
+    node_id: String,
+    address: String,
+    amount_sats: u64,
+) {
+    let base = ldk_base_url(client);
+    let body = serde_json::json!({
+        "node_id": node_id,
+        "address": address,
+        "amount_sats": amount_sats,
+    });
+
+    let result = reqwest::Client::new()
+        .post(format!("{}/v1/ldk/channel/open", base))
+        .json(&body)
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await;
+
+    let (success, message) = match result {
+        Ok(resp) => {
+            let status = resp.status();
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            if status.is_success() {
+                let chan_id = body["channel_id"].as_str().unwrap_or("pending");
+                (true, format!("Channel opened ({}), funding {} sats", chan_id, amount_sats))
+            } else {
+                let err = body["error"].as_str().unwrap_or("Unknown error");
+                (false, format!("Open channel failed: {}", err))
+            }
+        }
+        Err(e) => (false, format!("Request failed: {}", e)),
+    };
+
+    let _ = event_tx.send(SlotEvent::LnOperationResult { success, message });
+    ctx.request_repaint();
+}
+
+/// Handle a close-channel command via the LDK management API.
+async fn handle_close_channel(
+    client: &MintClient,
+    event_tx: &Sender<SlotEvent>,
+    ctx: &egui::Context,
+    channel_id: String,
+    counterparty_node_id: String,
+    force: bool,
+) {
+    let base = ldk_base_url(client);
+    let body = serde_json::json!({
+        "channel_id": channel_id,
+        "counterparty_node_id": counterparty_node_id,
+        "force": force,
+    });
+
+    let result = reqwest::Client::new()
+        .post(format!("{}/v1/ldk/channel/close", base))
+        .json(&body)
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await;
+
+    let (success, message) = match result {
+        Ok(resp) => {
+            let status = resp.status();
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            if status.is_success() {
+                let kind = if force { "Force-closed" } else { "Closed" };
+                (true, format!("{} channel {}", kind, &channel_id[..8.min(channel_id.len())]))
+            } else {
+                let err = body["error"].as_str().unwrap_or("Unknown error");
+                (false, format!("Close channel failed: {}", err))
+            }
+        }
+        Err(e) => (false, format!("Request failed: {}", e)),
+    };
+
+    let _ = event_tx.send(SlotEvent::LnOperationResult { success, message });
+    ctx.request_repaint();
+}
+
+/// Handle a get-funding-address command via the LDK management API.
+async fn handle_get_funding_address(
+    client: &MintClient,
+    event_tx: &Sender<SlotEvent>,
+    ctx: &egui::Context,
+) {
+    let base = ldk_base_url(client);
+
+    let result = reqwest::Client::new()
+        .get(format!("{}/v1/ldk/onchain/address", base))
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await;
+
+    match result {
+        Ok(resp) => {
+            let status = resp.status();
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            if status.is_success() {
+                if let Some(address) = body["address"].as_str() {
+                    let _ = event_tx.send(SlotEvent::FundingAddress(address.to_string()));
+                } else {
+                    let _ = event_tx.send(SlotEvent::LnOperationResult {
+                        success: false,
+                        message: "No address in response".to_string(),
+                    });
+                }
+            } else {
+                let err = body["error"].as_str().unwrap_or("Unknown error");
+                let _ = event_tx.send(SlotEvent::LnOperationResult {
+                    success: false,
+                    message: format!("Get funding address failed: {}", err),
+                });
+            }
+        }
+        Err(e) => {
+            let _ = event_tx.send(SlotEvent::LnOperationResult {
+                success: false,
+                message: format!("Request failed: {}", e),
+            });
+        }
+    }
+
     ctx.request_repaint();
 }

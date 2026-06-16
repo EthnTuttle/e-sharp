@@ -225,9 +225,11 @@ impl NoiseSv2Listener {
                             let listener = Arc::clone(&self);
                             let hs_timeout = self.config.handshake_timeout_secs;
                             tokio::spawn(async move {
+                                let (reader, writer) = stream.into_split();
                                 let result = handle_noise_connection(
                                     connection_id,
-                                    stream,
+                                    reader,
+                                    writer,
                                     responder,
                                     share_tx,
                                     bf_tx,
@@ -271,9 +273,10 @@ impl NoiseSv2Listener {
 /// 3. Enters transport mode and reads encrypted Sv2 frames
 /// 4. Decodes ShareReport/BlockFoundReport/ChainTipUpdate messages
 /// 5. Sends them to the appropriate processing channels
-async fn handle_noise_connection(
+pub(crate) async fn handle_noise_connection<R, W>(
     connection_id: u64,
-    stream: TcpStream,
+    mut reader: R,
+    mut writer: W,
     responder: Box<Responder>,
     share_tx: Sender<ShareReportEvent>,
     block_found_tx: Option<Sender<BlockFoundEvent>>,
@@ -281,11 +284,12 @@ async fn handle_noise_connection(
     ldk_node: Option<Arc<CdkLdkNode>>,
     shutdown_rx: &mut broadcast::Receiver<()>,
     handshake_timeout_secs: u64,
-) -> Result<()> {
+) -> Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin + Send,
+    W: tokio::io::AsyncWrite + Unpin + Send,
+{
     info!(connection_id, "Starting Noise handshake");
-
-    // Split the stream for concurrent read/write during handshake
-    let (mut reader, mut writer) = stream.into_split();
 
     // Initialize decoder for handshake phase
     let mut decoder = StandardNoiseDecoder::<EhashMessage<'static>>::new();

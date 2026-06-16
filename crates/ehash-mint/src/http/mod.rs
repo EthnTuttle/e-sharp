@@ -5,6 +5,7 @@
 
 mod bolt12;
 mod keyset_lifecycle;
+mod ldk_management;
 pub mod lnurl;
 mod nut28;
 mod tranche_config;
@@ -32,6 +33,7 @@ pub use keyset_lifecycle::{
     KeysetLifecycleInfo, KeysetLifecycleResponse, KeysetLifecycleState, MeltInfoResponse,
     MeltPreviewRequest, MeltPreviewResponse,
 };
+pub use ldk_management::LdkManagementState;
 pub use lnurl::LnurlState;
 pub use nut28::{
     PostMintQuotesByPubkeyRequest, PostMintQuotesByPubkeyResponse, INVALID_SIGNATURE_ERROR_CODE,
@@ -52,6 +54,8 @@ pub struct HttpServer {
     bolt12_state: Option<Bolt12State>,
     /// LNURL-pay state for Lightning Address endpoints
     lnurl_state: Option<LnurlState>,
+    /// LDK management state for channel/peer management endpoints
+    ldk_management_state: Option<LdkManagementState>,
 }
 
 impl HttpServer {
@@ -68,6 +72,7 @@ impl HttpServer {
             keyset_manager: None,
             bolt12_state: None,
             lnurl_state: None,
+            ldk_management_state: None,
         }
     }
 
@@ -86,6 +91,12 @@ impl HttpServer {
     /// Set the LNURL-pay state for Lightning Address endpoints.
     pub fn with_lnurl_state(mut self, state: LnurlState) -> Self {
         self.lnurl_state = Some(state);
+        self
+    }
+
+    /// Set the LDK management state for channel/peer management endpoints.
+    pub fn with_ldk_management_state(mut self, state: LdkManagementState) -> Self {
+        self.ldk_management_state = Some(state);
         self
     }
 
@@ -166,6 +177,9 @@ impl HttpServer {
         }
         if let Some(lnurl_router) = lnurl_router {
             app = app.merge(lnurl_router);
+        }
+        if let Some(state) = self.ldk_management_state {
+            app = app.merge(ldk_management::ldk_management_routes(state));
         }
         let app = app
             .layer(TraceLayer::new_for_http())

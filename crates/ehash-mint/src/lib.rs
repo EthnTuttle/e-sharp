@@ -358,6 +358,14 @@ impl EhashMintDaemon {
             }
         });
 
+        // Clone channels for use by the Iroh SV2 handler (if enabled).
+        #[cfg(feature = "iroh-transport")]
+        let share_tx_iroh = share_tx.clone();
+        #[cfg(feature = "iroh-transport")]
+        let block_found_tx_iroh = block_found_tx.clone();
+        #[cfg(feature = "iroh-transport")]
+        let chain_tip_tx_iroh = chain_tip_tx.clone();
+
         // Start the Noise Sv2 listener with event channels
         let listener = self.noise_listener.clone();
         let ldk_for_listener = ldk_node.clone();
@@ -423,6 +431,46 @@ impl EhashMintDaemon {
             });
         }
 
+        // Start Iroh RPC endpoint if feature is enabled
+        #[cfg(feature = "iroh-transport")]
+        let iroh_handle = {
+            let config_dir = self.settings.database.path.parent()
+                .unwrap_or(std::path::Path::new("."))
+                .to_path_buf();
+            match iroh_rpc::start_iroh_endpoint(&config_dir).await {
+                Ok(endpoint) => {
+                    let handler = Arc::new(iroh_rpc::MintRpcHandler);
+
+                    // Build SV2 handler so Iroh connections can enter the Noise
+                    // pipeline alongside TCP connections.
+                    let authority_public_key = self.settings.sv2
+                        .authority_public_key_bytes()
+                        .expect("Invalid authority public key");
+                    let authority_secret_key = self.settings.sv2
+                        .authority_secret_key_bytes()
+                        .expect("Invalid authority secret key");
+
+                    let sv2_handler = Some(iroh_rpc::Sv2IrohHandler {
+                        authority_public_key,
+                        authority_secret_key,
+                        share_tx: share_tx_iroh.clone(),
+                        block_found_tx: Some(block_found_tx_iroh.clone()),
+                        chain_tip_tx: Some(chain_tip_tx_iroh.clone()),
+                        ldk_node: ldk_node.clone(),
+                        handshake_timeout_secs: self.settings.sv2.handshake_timeout_secs,
+                    });
+
+                    Some(tokio::spawn(iroh_rpc::run_iroh_accept_loop(endpoint, handler, sv2_handler)))
+                }
+                Err(e) => {
+                    warn!(error = %e, "Failed to start Iroh endpoint - remote RPC disabled");
+                    None
+                }
+            }
+        };
+        #[cfg(not(feature = "iroh-transport"))]
+        let iroh_handle: Option<tokio::task::JoinHandle<()>> = None;
+
         // Start periodic cleanup and maintenance task
         let cleanup_manager = self.quote_manager.clone();
         let maintenance_manager = self.keyset_manager.clone();
@@ -475,14 +523,23 @@ impl EhashMintDaemon {
             _ = chain_tip_handle => {
                 warn!("Chain tip processor stopped unexpectedly");
             }
-            _ = async { 
-                if let Some(handle) = bolt12_handle { 
-                    handle.await.ok(); 
-                } else { 
+            _ = async {
+                if let Some(handle) = bolt12_handle {
+                    handle.await.ok();
+                } else {
                     std::future::pending::<()>().await;
                 }
             } => {
                 warn!("BOLT12 payment processor stopped unexpectedly");
+            }
+            _ = async {
+                if let Some(handle) = iroh_handle {
+                    handle.await.ok();
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                warn!("Iroh RPC endpoint stopped unexpectedly");
             }
         }
 

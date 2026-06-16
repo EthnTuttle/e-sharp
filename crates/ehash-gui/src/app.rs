@@ -52,6 +52,8 @@ pub struct EhashGui {
     pub sync_status: Option<(f64, u64, u64)>,
     pub restart_required: Option<(SlotId, ServiceId, String)>,
     pub last_error: Option<String>,
+    pub ln_operation_result: Option<(bool, String)>,
+    pub funding_address: Option<String>,
     pub persistence: std::sync::Arc<Persistence>,
 
     event_rx: Receiver<SlotEvent>,
@@ -193,6 +195,8 @@ impl EhashGui {
             sync_status: None,
             restart_required: None,
             last_error: None,
+            ln_operation_result: None,
+            funding_address: None,
             persistence,
             event_rx,
             cmd_txs,
@@ -275,6 +279,12 @@ impl EhashGui {
                     reason,
                 } => {
                     self.restart_required = Some((slot, service, reason));
+                }
+                SlotEvent::LnOperationResult { success, message } => {
+                    self.ln_operation_result = Some((success, message));
+                }
+                SlotEvent::FundingAddress(address) => {
+                    self.funding_address = Some(address);
                 }
             }
         }

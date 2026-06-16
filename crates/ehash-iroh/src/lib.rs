@@ -8,6 +8,7 @@ pub mod admission;
 pub mod alpn;
 pub mod client;
 pub mod config;
+pub mod duplex;
 pub mod endpoint;
 pub mod identity;
 pub mod services;
@@ -20,5 +21,11 @@ pub use client::IrohClient;
 pub use config::{IrohAdmissionConfig, IrohConfig};
 pub use endpoint::IrohEndpoint;
 pub use identity::{load_or_generate_key, EndpointId};
+pub use duplex::{IrohDuplex, IrohReader, IrohWriter};
 pub use services::{EhashJdcService, EhashMintService, EhashTranslatorService};
 pub use types::*;
+
+/// Re-export iroh connection/stream types needed by daemon accept loops.
+pub mod conn {
+    pub use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
+}

@@ -3,20 +3,54 @@
 //! When the `iroh-transport` feature is enabled, this module provides a
 //! `MintRpcHandler` that implements the `EhashMintService` trait over Iroh,
 //! allowing mobile/remote clients to interact with the mint via P2P RPC.
+//!
+//! The accept loop listens for incoming Iroh connections, dispatches RPC
+//! requests over bidirectional QUIC streams using a JSON-newline protocol.
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use anyhow::Result;
+use async_channel::Sender;
 use async_trait::async_trait;
-use tracing::info;
+use noise_sv2::Responder;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::sync::broadcast;
+use tracing::{debug, info, warn};
 
+use ehash_iroh::alpn::{ALPN_EHASH_RPC_V1, ALPN_EHASH_SV2_V1};
+use ehash_iroh::duplex::IrohDuplex;
 use ehash_iroh::services::EhashMintService;
 use ehash_iroh::types::{
     CheckPaymentRequest, CheckPaymentResponse, GenerateBolt11Request, GenerateBolt11Response,
     KeysetState, MeltExecuteRequest, MeltQuoteRequest, MeltQuoteResponse, MeltResult, PairAck,
     PairRequest, ServiceHealth, TokenBalance,
 };
+use ehash_iroh::conn::{Connection, SendStream, RecvStream, VarInt};
 use ehash_iroh::{IrohConfig, IrohEndpoint};
+
+use crate::sv2::listener::{BlockFoundEvent, ChainTipUpdateEvent, ShareReportEvent};
+
+/// Validity period for Noise certificates generated for Iroh SV2 connections.
+const CERT_VALIDITY_SECS: u64 = 86400;
+
+/// Handler context for processing SV2 connections received over Iroh.
+///
+/// Holds the authority keys and event channels needed to run the Noise
+/// handshake and forward share/block/chain-tip events into the mint's
+/// processing pipeline.
+#[derive(Clone)]
+pub struct Sv2IrohHandler {
+    pub authority_public_key: [u8; 32],
+    pub authority_secret_key: [u8; 32],
+    pub share_tx: Sender<ShareReportEvent>,
+    pub block_found_tx: Option<Sender<BlockFoundEvent>>,
+    pub chain_tip_tx: Option<Sender<ChainTipUpdateEvent>>,
+    pub ldk_node: Option<Arc<cdk_ldk_node::CdkLdkNode>>,
+    pub handshake_timeout_secs: u64,
+}
 
 /// RPC handler implementing `EhashMintService` for the mint daemon.
 ///
@@ -102,9 +136,9 @@ impl EhashMintService for MintRpcHandler {
 /// Start the Iroh RPC endpoint for the mint.
 ///
 /// Loads or generates an identity key from `config_dir`, binds the endpoint,
-/// and logs the NodeId for pairing. The actual accept loop integration will
-/// be added in a future iteration.
-pub async fn start_iroh_endpoint(config_dir: &Path) -> Result<()> {
+/// and logs the NodeId for pairing. Returns the `IrohEndpoint` so the caller
+/// can spawn the accept loop via [`run_iroh_accept_loop`].
+pub async fn start_iroh_endpoint(config_dir: &Path) -> Result<IrohEndpoint> {
     let config = IrohConfig::default();
     let endpoint = IrohEndpoint::bind(config_dir, &config).await?;
 
@@ -113,9 +147,286 @@ pub async fn start_iroh_endpoint(config_dir: &Path) -> Result<()> {
         "Iroh RPC endpoint started for ehash-mint"
     );
 
-    // TODO: Wire up accept loop with MintRpcHandler dispatch.
-    // For now, the endpoint is created and the NodeId is logged so that
-    // mobile clients can discover this mint for pairing.
+    Ok(endpoint)
+}
+
+/// Run the Iroh accept loop, dispatching incoming connections to the RPC handler.
+///
+/// This function runs forever and is meant to be spawned as a tokio task:
+/// ```ignore
+/// tokio::spawn(run_iroh_accept_loop(endpoint, handler, sv2_handler));
+/// ```
+///
+/// It consumes the `IrohEndpoint`, splits it into the underlying `iroh::Endpoint`
+/// and `AdmissionPolicy`, and loops accepting incoming connections. Each connection
+/// is dispatched based on its negotiated ALPN protocol.
+///
+/// If `sv2_handler` is `Some`, SV2 connections are handled via Noise handshake
+/// and forwarded to the mint's share processing pipeline. Otherwise they are
+/// rejected with a close frame.
+pub async fn run_iroh_accept_loop(
+    endpoint: IrohEndpoint,
+    handler: Arc<MintRpcHandler>,
+    sv2_handler: Option<Sv2IrohHandler>,
+) {
+    static IROH_SV2_CONN_ID: AtomicU64 = AtomicU64::new(1_000_000);
+
+    let (ep, _admission) = endpoint.into_parts();
+
+    info!("Iroh accept loop started");
+
+    loop {
+        let incoming = match ep.accept().await {
+            Some(incoming) => incoming,
+            None => {
+                info!("Iroh endpoint closed, exiting accept loop");
+                break;
+            }
+        };
+
+        // Accept the connection (complete the QUIC handshake).
+        let mut accepting = match incoming.accept() {
+            Ok(accepting) => accepting,
+            Err(err) => {
+                warn!("Failed to accept incoming connection: {err:#}");
+                continue;
+            }
+        };
+
+        // Determine the ALPN before completing the full handshake.
+        let alpn = match accepting.alpn().await {
+            Ok(alpn) => alpn,
+            Err(err) => {
+                warn!("Failed to read ALPN from connection: {err:#}");
+                continue;
+            }
+        };
+
+        // Complete the handshake to get a full Connection.
+        let conn: Connection = match accepting.await {
+            Ok(conn) => conn,
+            Err(err) => {
+                warn!("Connection handshake failed: {err:#}");
+                continue;
+            }
+        };
+
+        let remote_id = conn.remote_id();
+        debug!(remote = %remote_id, alpn = %String::from_utf8_lossy(&alpn), "Accepted connection");
+
+        // NOTE: In PairThenAllowlist mode we currently allow all connections.
+        // The proxy needs to connect without pre-registration. We will tighten
+        // admission policy in a future iteration once pairing flow is complete.
+
+        if alpn == ALPN_EHASH_RPC_V1 {
+            let handler = Arc::clone(&handler);
+            tokio::spawn(async move {
+                if let Err(err) = handle_rpc_connection(conn, handler).await {
+                    debug!(remote = %remote_id, "RPC connection ended: {err:#}");
+                }
+            });
+        } else if alpn == ALPN_EHASH_SV2_V1 {
+            if let Some(ref sv2) = sv2_handler {
+                let sv2 = sv2.clone();
+                let connection_id = IROH_SV2_CONN_ID.fetch_add(1, Ordering::Relaxed);
+                info!(remote = %remote_id, connection_id, "SV2 connection over Iroh");
+                tokio::spawn(async move {
+                    if let Err(e) = handle_sv2_iroh_connection(conn, connection_id, sv2).await {
+                        debug!(connection_id, "Iroh SV2 connection ended: {e:#}");
+                    }
+                });
+            } else {
+                info!(remote = %remote_id, "SV2 over Iroh not configured, rejecting");
+                conn.close(VarInt::from_u32(1), b"sv2 not configured");
+            }
+        } else {
+            warn!(
+                remote = %remote_id,
+                alpn = %String::from_utf8_lossy(&alpn),
+                "Unknown ALPN protocol, closing connection"
+            );
+            conn.close(VarInt::from_u32(2), b"unknown alpn");
+        }
+    }
+}
+
+/// Handle an RPC connection by accepting bidirectional streams and dispatching
+/// JSON-newline requests to the appropriate handler method.
+async fn handle_rpc_connection(conn: Connection, handler: Arc<MintRpcHandler>) -> Result<()> {
+    loop {
+        let (send, recv) = conn.accept_bi().await?;
+        let handler = Arc::clone(&handler);
+
+        tokio::spawn(async move {
+            if let Err(err) = handle_rpc_stream(send, recv, handler).await {
+                debug!("RPC stream error: {err:#}");
+            }
+        });
+    }
+}
+
+/// Handle a single RPC request/response on a bidirectional stream.
+///
+/// Protocol: client sends a single JSON line, server responds with a single JSON line.
+/// Format: `{"method": "<name>", "params": <value>}\n`
+/// Response: the result fields directly as JSON, or `{"error": "<message>"}\n`
+async fn handle_rpc_stream(
+    mut send: SendStream,
+    recv: RecvStream,
+    handler: Arc<MintRpcHandler>,
+) -> Result<()> {
+    let mut reader = BufReader::new(recv);
+    let mut line = String::new();
+    reader.read_line(&mut line).await?;
+
+    if line.is_empty() {
+        // Client closed without sending anything.
+        return Ok(());
+    }
+
+    let response = dispatch_rpc_request(&line, &handler).await;
+
+    let mut response_bytes = serde_json::to_vec(&response)?;
+    response_bytes.push(b'\n');
+    send.write_all(&response_bytes).await?;
+    send.finish()?;
+
+    Ok(())
+}
+
+/// Parse a JSON-newline RPC request and dispatch to the appropriate handler method.
+///
+/// Returns a JSON value to be sent back as the response.
+async fn dispatch_rpc_request(
+    line: &str,
+    handler: &MintRpcHandler,
+) -> serde_json::Value {
+    // Parse the request envelope.
+    let envelope: serde_json::Value = match serde_json::from_str(line) {
+        Ok(v) => v,
+        Err(err) => {
+            return serde_json::json!({"error": format!("invalid JSON: {err}")});
+        }
+    };
+
+    let method = match envelope.get("method").and_then(|m| m.as_str()) {
+        Some(m) => m,
+        None => {
+            return serde_json::json!({"error": "missing or invalid 'method' field"});
+        }
+    };
+
+    let params = envelope.get("params").cloned().unwrap_or(serde_json::Value::Null);
+
+    match method {
+        "generate_bolt11" => {
+            match serde_json::from_value::<GenerateBolt11Request>(params) {
+                Ok(req) => match handler.generate_bolt11(req).await {
+                    Ok(resp) => serde_json::to_value(resp).unwrap_or_else(|e| {
+                        serde_json::json!({"error": format!("serialization error: {e}")})
+                    }),
+                    Err(err) => serde_json::json!({"error": format!("{err:#}")}),
+                },
+                Err(err) => serde_json::json!({"error": format!("invalid params: {err}")}),
+            }
+        }
+        "check_payment" => {
+            match serde_json::from_value::<CheckPaymentRequest>(params) {
+                Ok(req) => match handler.check_payment(req).await {
+                    Ok(resp) => serde_json::to_value(resp).unwrap_or_else(|e| {
+                        serde_json::json!({"error": format!("serialization error: {e}")})
+                    }),
+                    Err(err) => serde_json::json!({"error": format!("{err:#}")}),
+                },
+                Err(err) => serde_json::json!({"error": format!("invalid params: {err}")}),
+            }
+        }
+        "health_check" => {
+            match handler.health_check().await {
+                Ok(resp) => serde_json::to_value(resp).unwrap_or_else(|e| {
+                    serde_json::json!({"error": format!("serialization error: {e}")})
+                }),
+                Err(err) => serde_json::json!({"error": format!("{err:#}")}),
+            }
+        }
+        "get_balance" => {
+            match handler.get_balance().await {
+                Ok(resp) => serde_json::to_value(resp).unwrap_or_else(|e| {
+                    serde_json::json!({"error": format!("serialization error: {e}")})
+                }),
+                Err(err) => serde_json::json!({"error": format!("{err:#}")}),
+            }
+        }
+        "get_keyset_states" => {
+            match handler.get_keyset_states().await {
+                Ok(resp) => serde_json::to_value(resp).unwrap_or_else(|e| {
+                    serde_json::json!({"error": format!("serialization error: {e}")})
+                }),
+                Err(err) => serde_json::json!({"error": format!("{err:#}")}),
+            }
+        }
+        "pair" => {
+            match serde_json::from_value::<PairRequest>(params) {
+                Ok(req) => match handler.pair(req).await {
+                    Ok(resp) => serde_json::to_value(resp).unwrap_or_else(|e| {
+                        serde_json::json!({"error": format!("serialization error: {e}")})
+                    }),
+                    Err(err) => serde_json::json!({"error": format!("{err:#}")}),
+                },
+                Err(err) => serde_json::json!({"error": format!("invalid params: {err}")}),
+            }
+        }
+        other => {
+            serde_json::json!({"error": format!("unknown method: {other}")})
+        }
+    }
+}
+
+/// Handle an SV2 connection received over Iroh.
+///
+/// Accepts a bidirectional QUIC stream, wraps it in `IrohDuplex`, performs
+/// the Noise NX handshake, and enters the standard SV2 transport loop.
+async fn handle_sv2_iroh_connection(
+    conn: Connection,
+    connection_id: u64,
+    sv2: Sv2IrohHandler,
+) -> Result<()> {
+    // Accept a bidirectional stream from the miner/JDC.
+    let (send, recv) = conn.accept_bi().await?;
+
+    // Wrap in IrohDuplex and split into AsyncRead + AsyncWrite halves.
+    let duplex = IrohDuplex::new(send, recv);
+    let (reader, writer) = duplex.into_split();
+
+    // Create a fresh Noise responder from the authority keypair.
+    let responder = Responder::from_authority_kp(
+        &sv2.authority_public_key,
+        &sv2.authority_secret_key,
+        Duration::from_secs(CERT_VALIDITY_SECS),
+    )
+    .map_err(|e| anyhow::anyhow!("Failed to create Noise responder: {:?}", e))?;
+
+    // Create a shutdown broadcast channel. The sender is held locally; when this
+    // task exits the sender drops and the receiver resolves. For Iroh connections
+    // we rely on QUIC connection close / EOF to terminate the read loop rather
+    // than an external shutdown signal.
+    let (_shutdown_tx, mut shutdown_rx) = broadcast::channel::<()>(1);
+
+    // Delegate to the generic Noise connection handler shared with the TCP path.
+    crate::sv2::noise_listener::handle_noise_connection(
+        connection_id,
+        reader,
+        writer,
+        responder,
+        sv2.share_tx,
+        sv2.block_found_tx,
+        sv2.chain_tip_tx,
+        sv2.ldk_node,
+        &mut shutdown_rx,
+        sv2.handshake_timeout_secs,
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     Ok(())
 }

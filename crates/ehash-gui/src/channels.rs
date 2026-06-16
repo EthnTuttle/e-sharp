@@ -53,6 +53,13 @@ pub enum SlotEvent {
         service: ServiceId,
         reason: String,
     },
+    /// Result of a Lightning channel management operation (connect, open, close).
+    LnOperationResult {
+        success: bool,
+        message: String,
+    },
+    /// A new on-chain funding address was received from the LDK node.
+    FundingAddress(String),
 }
 
 #[derive(Debug, Clone, Default)]
