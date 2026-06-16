@@ -47,12 +47,6 @@ impl EhashGui {
                 self.forge_sub_tab = ForgeSubTab::Cashout;
             }
             if ui
-                .selectable_label(self.forge_sub_tab == ForgeSubTab::Tranches, "Tranches")
-                .clicked()
-            {
-                self.forge_sub_tab = ForgeSubTab::Tranches;
-            }
-            if ui
                 .selectable_label(self.forge_sub_tab == ForgeSubTab::Node, "Node")
                 .clicked()
             {
@@ -71,9 +65,6 @@ impl EhashGui {
             }
             ForgeSubTab::Cashout => {
                 self.render_cashout_view(ui);
-            }
-            ForgeSubTab::Tranches => {
-                self.render_tranches_view(ui);
             }
             ForgeSubTab::Node => {
                 self.render_node_view(ui);
@@ -94,14 +85,9 @@ impl EhashGui {
                 ui.label("2. Configure your tranches");
                 ui.label("3. Mining shares will appear here automatically");
                 ui.add_space(16.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Start Stack").clicked() {
-                        self.active_view = ActiveView::Stack;
-                    }
-                    if ui.button("Configure Tranches").clicked() {
-                        self.forge_sub_tab = ForgeSubTab::Tranches;
-                    }
-                });
+                if ui.button("Start Stack").clicked() {
+                    self.active_view = ActiveView::Stack;
+                }
             });
         } else {
             egui::ScrollArea::vertical().show(ui, |ui| {
@@ -168,18 +154,6 @@ impl EhashGui {
         ui.label("Convert ehash tokens to Bitcoin via Lightning");
         ui.add_space(8.0);
         self.render_melt_form(ui);
-    }
-
-    fn render_tranches_view(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Tranches");
-        ui.add_space(4.0);
-        ui.label(
-            "Tranches define difficulty bands for mining shares. \
-             Higher-difficulty shares earn more ehash per unit of work. \
-             If unsure, 'Standard 4-tier' works for most setups."
-        );
-        ui.add_space(8.0);
-        self.render_tranche_panel(ui);
     }
 
     fn render_stack_view(&mut self, ui: &mut egui::Ui) {

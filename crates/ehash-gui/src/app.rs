@@ -31,7 +31,6 @@ pub enum ForgeSubTab {
     Ingots,
     Compact,
     Cashout,
-    Tranches,
     Node,
 }
 
