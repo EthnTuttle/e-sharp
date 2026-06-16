@@ -501,6 +501,90 @@ impl SlotSupervisor {
         }
     }
 
+    fn generate_mint_config(&self, base: u16, mint_data_dir: &std::path::Path) -> String {
+        let network = self.slot_def.network;
+        let ldk_network = match network {
+            crate::types::Network::Mainnet => "bitcoin",
+            crate::types::Network::Testnet => "testnet",
+            crate::types::Network::Signet => "signet",
+            crate::types::Network::Regtest => "regtest",
+        };
+
+        // For regtest with no external RPC, inline the credentials
+        // For mainnet with env_file, use placeholders (overridden by env vars at spawn)
+        let rpc_section = if self.slot_def.env_file.is_some() {
+            // Credentials come from env vars (EHASH_MINT__BITCOIN_RPC__*)
+            "[bitcoin_rpc]\nhost = \"127.0.0.1\"\nport = 8332\nscheme = \"http\"\nuser = \"placeholder\"\npassword = \"placeholder\"\n".to_string()
+        } else {
+            format!(
+                "[bitcoin_rpc]\nhost = \"127.0.0.1\"\nport = {}\nscheme = \"http\"\nuser = \"bitcoin\"\npassword = \"bitcoin\"\n",
+                base
+            )
+        };
+
+        // Sv2 keys: placeholders overridden by env vars for mainnet,
+        // dev keys for regtest
+        let (pub_key, sec_key) = if network == crate::types::Network::Regtest {
+            (
+                "9a6e5a6e5a6e5a6e5a6e5a6e5a6e5a6e5a6e5a6e5a6e5a6e5a6e5a6e5a6e5a6e".to_string(),
+                "1b7e1b7e1b7e1b7e1b7e1b7e1b7e1b7e1b7e1b7e1b7e1b7e1b7e1b7e1b7e1b7e".to_string(),
+            )
+        } else {
+            // Overridden by EHASH_MINT__SV2__AUTHORITY_PUBLIC_KEY etc.
+            (
+                "0000000000000000000000000000000000000000000000000000000000000000".to_string(),
+                "0000000000000000000000000000000000000000000000000000000000000000".to_string(),
+            )
+        };
+
+        format!(
+            r#"[sv2]
+listen_host = "0.0.0.0"
+listen_port = {}
+authority_public_key = "{}"
+authority_secret_key = "{}"
+
+[mint]
+listen_host = "127.0.0.1"
+listen_port = {}
+name = "ehash Mint"
+description = "Mining share ecash"
+base_reward = 1000000
+block_bonus_multiplier = 100
+quote_expiry_secs = 86400
+
+[database]
+type = "sqlite"
+path = "{}"
+
+{}
+
+[ldk]
+enabled = {}
+network = "{}"
+storage_dir = "{}"
+listen_host = "0.0.0.0"
+listen_port = {}
+fee_percent = 0.0
+min_fee = 0
+
+[logging]
+level = "info"
+format = "text"
+"#,
+            base + 9,
+            pub_key,
+            sec_key,
+            base + 10,
+            mint_data_dir.join("ehash-mint.db").display(),
+            rpc_section,
+            network != crate::types::Network::Regtest,
+            ldk_network,
+            mint_data_dir.join("ldk-data").display(),
+            base + 11,
+        )
+    }
+
     fn service_command(&self, service: ServiceId) -> (String, Vec<String>, HashMap<String, String>) {
         let base = self.port_base;
         let data_dir = self.persistence.slot_data_dir(self.slot);
@@ -527,20 +611,19 @@ impl SlotSupervisor {
                 ("bitcoin-node".to_string(), args, HashMap::new())
             }
             ServiceId::EhashMint => {
-                let rpc_url = external_rpc
-                    .map(|u| u.to_string())
-                    .unwrap_or_else(|| format!("http://bitcoin:bitcoin@127.0.0.1:{}", base));
+                let mint_data_dir = data_dir.join("mint");
+                let config_path = mint_data_dir.join("config.toml");
+
+                // Generate a config file for this slot
+                let _ = std::fs::create_dir_all(&mint_data_dir);
+                let config_content = self.generate_mint_config(base, &mint_data_dir);
+                let _ = std::fs::write(&config_path, config_content);
+
                 (
                     "ehash-mint".to_string(),
                     vec![
-                        "--sv2-port".to_string(),
-                        (base + 9).to_string(),
-                        "--http-port".to_string(),
-                        (base + 10).to_string(),
-                        "--data-dir".to_string(),
-                        data_dir.join("mint").display().to_string(),
-                        "--bitcoind-rpc-url".to_string(),
-                        rpc_url,
+                        "--config".to_string(),
+                        config_path.display().to_string(),
                     ],
                     HashMap::new(),
                 )
