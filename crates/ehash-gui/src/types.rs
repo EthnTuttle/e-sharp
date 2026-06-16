@@ -13,6 +13,15 @@ pub enum Network {
 }
 
 impl Network {
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            Network::Regtest => "Regtest",
+            Network::Testnet => "Testnet",
+            Network::Signet => "Signet",
+            Network::Mainnet => "Mainnet",
+        }
+    }
+
     /// Returns the bitcoind CLI flag for this network (empty for mainnet).
     pub fn bitcoind_flag(&self) -> Option<&'static str> {
         match self {

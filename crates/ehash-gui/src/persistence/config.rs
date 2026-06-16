@@ -74,6 +74,15 @@ pub struct SlotDefinition {
     /// Path to .env file containing BITCOIND_RPC_* and other secrets.
     #[serde(default)]
     pub env_file: Option<PathBuf>,
+    /// Upstream SV2 pool address (host:port) for JDC to connect to.
+    #[serde(default)]
+    pub upstream_pool_url: Option<String>,
+    /// Upstream pool's Noise authority public key (hex).
+    #[serde(default)]
+    pub upstream_pool_pubkey: Option<String>,
+    /// Mining username (SV1 user field — hpub or pool account name).
+    #[serde(default)]
+    pub mining_username: Option<String>,
 }
 
 impl Default for SlotDefinition {
@@ -88,6 +97,9 @@ impl Default for SlotDefinition {
             network: Network::default(),
             bitcoind_rpc_url: None,
             env_file: None,
+            upstream_pool_url: None,
+            upstream_pool_pubkey: None,
+            mining_username: None,
         }
     }
 }
