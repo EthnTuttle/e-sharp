@@ -157,6 +157,29 @@ impl EhashGui {
     }
 
     fn render_stack_view(&mut self, ui: &mut egui::Ui) {
+        // Show service config summary above logs
+        if let Some(service) = self.selected_service {
+            if service == crate::types::ServiceId::EhashMint {
+                let config_path = self.persistence.slot_data_dir(self.active_slot)
+                    .join("mint").join("config.toml");
+                if config_path.exists() {
+                    egui::CollapsingHeader::new("Mint Config")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            ui.label(format!("Config: {}", config_path.display()));
+                            if let Ok(content) = std::fs::read_to_string(&config_path) {
+                                egui::ScrollArea::vertical()
+                                    .max_height(200.0)
+                                    .show(ui, |ui| {
+                                        ui.code(&content);
+                                    });
+                            }
+                        });
+                    ui.separator();
+                }
+            }
+        }
+
         // Show restart-required banner for wallet-bearing services
         let mut clear_restart = false;
         let mut restart_service = None;

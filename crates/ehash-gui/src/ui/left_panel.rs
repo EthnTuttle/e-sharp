@@ -120,6 +120,18 @@ impl EhashGui {
                                         service: *service,
                                     });
                                 }
+                                if matches!(state, ServiceState::Running) {
+                                    if ui.small_button("Restart").clicked() {
+                                        self.send_command(SlotCommand::StopService {
+                                            slot: self.active_slot,
+                                            service: *service,
+                                        });
+                                        self.send_command(SlotCommand::StartService {
+                                            slot: self.active_slot,
+                                            service: *service,
+                                        });
+                                    }
+                                }
                             });
                         }
                     }
