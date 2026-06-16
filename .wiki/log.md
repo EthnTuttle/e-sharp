@@ -32,3 +32,5 @@
 ## [2026-06-13] plan | "tranche config endpoint" → output/plan-tranche-config-endpoint-2026-06-13.md (5 articles consulted, 3 decisions, 5 phases)
 
 ## [2026-06-13] plan | "mainnet Hashboard stack orchestration" → output/plan-mainnet-hashboard-stack-orchestration-2026-06-13.md (10 articles consulted, 6 decisions, 6 phases)
+
+## [2026-06-15] spec | "ehash PoL implementation for mint and client" → output/spec-ehash-pol-implementation-2026-06-15.md (12 articles consulted, Nostr publication, AuditBundle model, CLI verification)
