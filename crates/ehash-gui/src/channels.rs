@@ -61,6 +61,32 @@ pub struct WalletState {
     pub keysets: Vec<KeysetBalance>,
     pub pending_melt: Option<PendingMelt>,
     pub tranche_config: Option<TrancheConfig>,
+    pub node_info: Option<NodeInfo>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NodeInfo {
+    pub mint_name: String,
+    pub mint_version: String,
+    pub sv2_port: u16,
+    pub http_port: u16,
+    pub authority_pubkey: String,
+    pub bolt12_offer: Option<String>,
+    pub ldk_node_id: Option<String>,
+    pub ldk_listen_port: Option<u16>,
+    pub ldk_channels: Vec<ChannelInfo>,
+    pub ldk_onchain_balance_sats: u64,
+    pub ldk_ln_balance_sats: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChannelInfo {
+    pub channel_id: String,
+    pub peer_node_id: String,
+    pub capacity_sats: u64,
+    pub local_balance_sats: u64,
+    pub remote_balance_sats: u64,
+    pub is_usable: bool,
 }
 
 #[derive(Debug, Clone)]

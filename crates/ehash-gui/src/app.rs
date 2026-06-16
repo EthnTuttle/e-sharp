@@ -32,6 +32,7 @@ pub enum ForgeSubTab {
     Compact,
     Cashout,
     Tranches,
+    Node,
 }
 
 pub struct EhashGui {

@@ -52,6 +52,12 @@ impl EhashGui {
             {
                 self.forge_sub_tab = ForgeSubTab::Tranches;
             }
+            if ui
+                .selectable_label(self.forge_sub_tab == ForgeSubTab::Node, "Node")
+                .clicked()
+            {
+                self.forge_sub_tab = ForgeSubTab::Node;
+            }
         });
         ui.separator();
 
@@ -68,6 +74,9 @@ impl EhashGui {
             }
             ForgeSubTab::Tranches => {
                 self.render_tranches_view(ui);
+            }
+            ForgeSubTab::Node => {
+                self.render_node_view(ui);
             }
         }
     }
@@ -243,5 +252,209 @@ impl EhashGui {
                 }
             });
         }
+    }
+
+    fn render_node_view(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if let Some(ref info) = self.wallet_state.node_info {
+                // --- Mint Info ---
+                ui.heading("Mint");
+                egui::Grid::new("mint_info_grid")
+                    .num_columns(2)
+                    .spacing([20.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.strong("Name:");
+                        ui.label(&info.mint_name);
+                        ui.end_row();
+
+                        if !info.mint_version.is_empty() {
+                            ui.strong("Version:");
+                            ui.label(&info.mint_version);
+                            ui.end_row();
+                        }
+
+                        ui.strong("HTTP API:");
+                        ui.label(format!("127.0.0.1:{}", info.http_port));
+                        ui.end_row();
+
+                        ui.strong("Sv2 Noise:");
+                        ui.label(format!("0.0.0.0:{}", info.sv2_port));
+                        ui.end_row();
+
+                        if !info.authority_pubkey.is_empty() {
+                            ui.strong("Authority pubkey:");
+                            let short = if info.authority_pubkey.len() > 16 {
+                                format!("{}...{}", &info.authority_pubkey[..8], &info.authority_pubkey[info.authority_pubkey.len()-8..])
+                            } else {
+                                info.authority_pubkey.clone()
+                            };
+                            if ui.label(&short).on_hover_text("Click to copy full key").clicked() {
+                                ui.ctx().copy_text(info.authority_pubkey.clone());
+                            }
+                            ui.end_row();
+                        }
+                    });
+
+                // --- BOLT12 Offer ---
+                ui.add_space(12.0);
+                ui.heading("BOLT12 Offer");
+                if let Some(ref offer) = info.bolt12_offer {
+                    ui.label("Inbound payments to this offer trigger keyset rotation:");
+                    ui.add_space(4.0);
+                    let short_offer = if offer.len() > 60 {
+                        format!("{}...", &offer[..60])
+                    } else {
+                        offer.clone()
+                    };
+                    if ui.code(&short_offer).on_hover_text("Click to copy full offer").clicked() {
+                        ui.ctx().copy_text(offer.clone());
+                    }
+                } else {
+                    ui.label("No BOLT12 offer available (LDK not enabled or not started).");
+                }
+
+                // --- Keyset Lifecycle ---
+                ui.add_space(12.0);
+                ui.heading("Keysets");
+                if self.wallet_state.keysets.is_empty() {
+                    ui.label("No keysets yet.");
+                } else {
+                    egui::Grid::new("node_keyset_grid")
+                        .striped(true)
+                        .num_columns(4)
+                        .show(ui, |ui| {
+                            ui.strong("ID");
+                            ui.strong("State");
+                            ui.strong("Balance");
+                            ui.strong("Tranche");
+                            ui.end_row();
+
+                            for ks in &self.wallet_state.keysets {
+                                let short_id = if ks.keyset_id.len() > 12 {
+                                    format!("{}...", &ks.keyset_id[..12])
+                                } else {
+                                    ks.keyset_id.clone()
+                                };
+                                ui.label(&short_id).on_hover_text(&ks.keyset_id);
+                                let state_label = match ks.state {
+                                    crate::channels::KeysetLifecycle::Active => "Active",
+                                    crate::channels::KeysetLifecycle::Calculating => "Calculating",
+                                    crate::channels::KeysetLifecycle::Melting => "Melting",
+                                    crate::channels::KeysetLifecycle::Expired => "Expired",
+                                };
+                                ui.label(state_label);
+                                ui.label(format!("{}", ks.balance));
+                                ui.label(format!("T{}", ks.tranche_index));
+                                ui.end_row();
+                            }
+                        });
+                }
+
+                // --- LDK / Lightning ---
+                ui.add_space(12.0);
+                ui.heading("Lightning (LDK)");
+                if let Some(ref node_id) = info.ldk_node_id {
+                    egui::Grid::new("ldk_info_grid")
+                        .num_columns(2)
+                        .spacing([20.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.strong("Node ID:");
+                            let short_node = format!("{}...{}", &node_id[..8], &node_id[node_id.len()-8..]);
+                            if ui.label(&short_node).on_hover_text("Click to copy").clicked() {
+                                ui.ctx().copy_text(node_id.clone());
+                            }
+                            ui.end_row();
+
+                            if let Some(port) = info.ldk_listen_port {
+                                ui.strong("P2P Listen:");
+                                ui.label(format!("0.0.0.0:{}", port));
+                                ui.end_row();
+                            }
+
+                            ui.strong("On-chain:");
+                            ui.label(format!("{} sats", info.ldk_onchain_balance_sats));
+                            ui.end_row();
+
+                            ui.strong("LN balance:");
+                            ui.label(format!("{} sats", info.ldk_ln_balance_sats));
+                            ui.end_row();
+                        });
+
+                    // Channels
+                    ui.add_space(8.0);
+                    ui.strong(format!("Channels ({})", info.ldk_channels.len()));
+                    if info.ldk_channels.is_empty() {
+                        ui.label("No channels open. Open a channel to enable melt payouts.");
+                    } else {
+                        egui::Grid::new("channels_grid")
+                            .striped(true)
+                            .num_columns(5)
+                            .show(ui, |ui| {
+                                ui.strong("Peer");
+                                ui.strong("Capacity");
+                                ui.strong("Local");
+                                ui.strong("Remote");
+                                ui.strong("Status");
+                                ui.end_row();
+
+                                for ch in &info.ldk_channels {
+                                    let short_peer = if ch.peer_node_id.len() > 12 {
+                                        format!("{}...", &ch.peer_node_id[..12])
+                                    } else {
+                                        ch.peer_node_id.clone()
+                                    };
+                                    ui.label(&short_peer).on_hover_text(&ch.peer_node_id);
+                                    ui.label(format!("{}", ch.capacity_sats));
+                                    ui.label(format!("{}", ch.local_balance_sats));
+                                    ui.label(format!("{}", ch.remote_balance_sats));
+                                    ui.label(if ch.is_usable { "Active" } else { "Inactive" });
+                                    ui.end_row();
+                                }
+                            });
+                    }
+                } else {
+                    ui.label("LDK not running. Enable [ldk] in config for Lightning payouts.");
+                }
+
+                // --- Connection Info (for JDC) ---
+                ui.add_space(12.0);
+                ui.heading("JDC Connection");
+                ui.label("Configure your JDC with these values:");
+                ui.add_space(4.0);
+                egui::Grid::new("jdc_conn_grid")
+                    .num_columns(2)
+                    .spacing([20.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.strong("address:");
+                        ui.label("127.0.0.1");
+                        ui.end_row();
+
+                        ui.strong("port:");
+                        ui.label(format!("{}", info.sv2_port));
+                        ui.end_row();
+
+                        ui.strong("authority_pubkey:");
+                        let pk = if info.authority_pubkey.is_empty() {
+                            "(not yet configured)".to_string()
+                        } else if info.authority_pubkey.len() > 16 {
+                            format!("{}...{}", &info.authority_pubkey[..8], &info.authority_pubkey[info.authority_pubkey.len()-8..])
+                        } else {
+                            info.authority_pubkey.clone()
+                        };
+                        if ui.label(&pk).on_hover_text("Click to copy").clicked() {
+                            ui.ctx().copy_text(info.authority_pubkey.clone());
+                        }
+                        ui.end_row();
+                    });
+            } else {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(40.0);
+                    ui.heading("Connecting to mint...");
+                    ui.label("Waiting for the mint HTTP API to respond.");
+                    ui.add_space(8.0);
+                    ui.label("If the mint isn't running, switch to the Stack tab and start it.");
+                });
+            }
+        });
     }
 }

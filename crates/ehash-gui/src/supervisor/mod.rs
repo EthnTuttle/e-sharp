@@ -565,6 +565,7 @@ network = "{}"
 storage_dir = "{}"
 listen_host = "0.0.0.0"
 listen_port = {}
+web_port = {}
 fee_percent = 0.0
 min_fee = 0
 
@@ -582,6 +583,7 @@ format = "text"
             ldk_network,
             mint_data_dir.join("ldk-data").display(),
             base + 11,
+            base + 12,
         )
     }
 

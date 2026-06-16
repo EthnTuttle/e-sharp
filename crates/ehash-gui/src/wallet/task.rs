@@ -15,7 +15,7 @@ use ehash_cli::melt::{calculate_meltable_balance, KeysetLifecycleInfo, TrancheCo
 use ehash_cli::mint::token_store_path;
 use ehash_cli::wallet::wallet_path;
 
-use crate::channels::{KeysetBalance, KeysetLifecycle, PendingMelt, SlotEvent, TrancheConfig, TrancheDisplay, WalletState};
+use crate::channels::{ChannelInfo, KeysetBalance, KeysetLifecycle, NodeInfo, PendingMelt, SlotEvent, TrancheConfig, TrancheDisplay, WalletState};
 
 /// Commands sent from the UI to the wallet background task.
 #[derive(Debug, Clone)]
@@ -118,11 +118,15 @@ async fn refresh_wallet_state(client: &MintClient, token_path: &PathBuf) -> Wall
         }
     };
 
+    // Fetch node info (mint info + BOLT12 offer + LDK status)
+    let node_info = fetch_node_info(client).await;
+
     WalletState {
         total_balance,
         keysets,
         pending_melt: None,
         tranche_config,
+        node_info,
     }
 }
 
@@ -144,6 +148,129 @@ fn convert_tranche_config(resp: &TrancheConfigResponse) -> TrancheConfig {
         tranches,
         melting_expiry_blocks: resp.global.melting_expiry_blocks,
     }
+}
+
+/// Fetch node info from the mint's HTTP API.
+async fn fetch_node_info(client: &MintClient) -> Option<NodeInfo> {
+    let base_url = client.base_url();
+
+    // Fetch /v1/info for basic mint info
+    let info: serde_json::Value = match reqwest::Client::new()
+        .get(format!("{}/v1/info", base_url))
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+    {
+        Ok(resp) => resp.json().await.unwrap_or_default(),
+        Err(_) => return None,
+    };
+
+    let mint_name = info["name"].as_str().unwrap_or("Unknown").to_string();
+    let mint_version = info["version"].as_str().unwrap_or("").to_string();
+
+    // Fetch BOLT12 offer
+    let bolt12_offer = match reqwest::Client::new()
+        .get(format!("{}/v1/info/bolt12-offer", base_url))
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await
+    {
+        Ok(resp) => {
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            body["offer"].as_str().map(|s| s.to_string())
+        }
+        Err(_) => None,
+    };
+
+    // Extract ports from the base URL
+    let http_port = base_url
+        .rsplit(':')
+        .next()
+        .and_then(|p| p.trim_end_matches('/').parse::<u16>().ok())
+        .unwrap_or(8092);
+    let sv2_port = http_port.wrapping_sub(1);
+
+    // Try to get LDK info from the web port (http_port + 2 by convention)
+    let ldk_web_port = http_port + 2;
+    let (ldk_node_id, ldk_channels, ldk_onchain_balance, ldk_ln_balance) =
+        fetch_ldk_info(ldk_web_port).await;
+
+    Some(NodeInfo {
+        mint_name,
+        mint_version,
+        sv2_port,
+        http_port,
+        authority_pubkey: info["pubkey"].as_str().unwrap_or("").to_string(),
+        bolt12_offer,
+        ldk_node_id,
+        ldk_listen_port: Some(http_port + 1),
+        ldk_channels,
+        ldk_onchain_balance_sats: ldk_onchain_balance,
+        ldk_ln_balance_sats: ldk_ln_balance,
+    })
+}
+
+/// Attempt to fetch LDK node info from the web management port.
+async fn fetch_ldk_info(web_port: u16) -> (Option<String>, Vec<ChannelInfo>, u64, u64) {
+    let base = format!("http://127.0.0.1:{}", web_port);
+
+    // Try /v1/node/info
+    let node_id = match reqwest::Client::new()
+        .get(format!("{}/v1/node/info", base))
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await
+    {
+        Ok(resp) => {
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            body["node_id"].as_str().map(|s| s.to_string())
+        }
+        Err(_) => None,
+    };
+
+    // Try /v1/channels
+    let (channels, ln_balance) = match reqwest::Client::new()
+        .get(format!("{}/v1/channels", base))
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await
+    {
+        Ok(resp) => {
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            let chans: Vec<ChannelInfo> = body
+                .as_array()
+                .unwrap_or(&vec![])
+                .iter()
+                .map(|ch| ChannelInfo {
+                    channel_id: ch["channel_id"].as_str().unwrap_or("").to_string(),
+                    peer_node_id: ch["peer_node_id"].as_str().unwrap_or("").to_string(),
+                    capacity_sats: ch["capacity_sats"].as_u64().unwrap_or(0),
+                    local_balance_sats: ch["local_balance_sats"].as_u64().unwrap_or(0),
+                    remote_balance_sats: ch["remote_balance_sats"].as_u64().unwrap_or(0),
+                    is_usable: ch["is_usable"].as_bool().unwrap_or(false),
+                })
+                .collect();
+            let total_local: u64 = chans.iter().map(|c| c.local_balance_sats).sum();
+            (chans, total_local)
+        }
+        Err(_) => (vec![], 0),
+    };
+
+    // Try /v1/wallet/balance
+    let onchain_balance = match reqwest::Client::new()
+        .get(format!("{}/v1/wallet/balance", base))
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await
+    {
+        Ok(resp) => {
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            body["confirmed_sats"].as_u64().unwrap_or(0)
+        }
+        Err(_) => 0,
+    };
+
+    (node_id, channels, onchain_balance, ln_balance)
 }
 
 /// Build keyset balances by combining local token store with mint lifecycle data.
@@ -232,6 +359,7 @@ async fn handle_melt(
         keysets: Vec::new(),
         pending_melt: Some(pending),
         tranche_config: None,
+        node_info: None,
     }));
     ctx.request_repaint();
 

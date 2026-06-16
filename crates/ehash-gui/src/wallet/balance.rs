@@ -6,6 +6,7 @@ pub fn empty_wallet() -> WalletState {
         keysets: Vec::new(),
         pending_melt: None,
         tranche_config: None,
+        node_info: None,
     }
 }
 
@@ -28,5 +29,6 @@ pub fn mock_wallet() -> WalletState {
         ],
         pending_melt: None,
         tranche_config: None,
+        node_info: None,
     }
 }
