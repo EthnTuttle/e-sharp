@@ -116,7 +116,7 @@ pub async fn log_tailer_task(
                             break;
                         }
                         Ok(Ok(_n)) => {
-                            let trimmed = line.trim_end().to_string();
+                            let trimmed = strip_ansi(line.trim_end());
                             if !trimmed.is_empty() {
                                 let _ = event_tx.send(Event::LogLine {
                                     service,
@@ -148,4 +148,23 @@ pub async fn log_tailer_task(
 
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
+}
+
+/// Strip ANSI escape sequences from a string.
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            // Skip until we hit a letter (end of escape sequence)
+            for c2 in chars.by_ref() {
+                if c2.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
