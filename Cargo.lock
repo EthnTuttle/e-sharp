@@ -964,7 +964,7 @@ dependencies = [
 
 [[package]]
 name = "cashu"
-version = "0.17.0-rc.3"
+version = "0.16.0"
 dependencies = [
  "bitcoin",
  "cbor-diag",
@@ -1025,7 +1025,7 @@ dependencies = [
 
 [[package]]
 name = "cdk"
-version = "0.17.0-rc.3"
+version = "0.16.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -1059,7 +1059,7 @@ dependencies = [
 
 [[package]]
 name = "cdk-axum"
-version = "0.17.0-rc.3"
+version = "0.16.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1078,7 +1078,7 @@ dependencies = [
 
 [[package]]
 name = "cdk-common"
-version = "0.17.0-rc.3"
+version = "0.16.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1110,7 +1110,7 @@ dependencies = [
 
 [[package]]
 name = "cdk-http-client"
-version = "0.17.0-rc.3"
+version = "0.16.0"
 dependencies = [
  "futures",
  "futures-channel",
@@ -1130,7 +1130,7 @@ dependencies = [
 
 [[package]]
 name = "cdk-ldk-node"
-version = "0.17.0-rc.3"
+version = "0.16.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1156,7 +1156,7 @@ dependencies = [
 
 [[package]]
 name = "cdk-signatory"
-version = "0.17.0-rc.3"
+version = "0.16.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1181,7 +1181,7 @@ dependencies = [
 
 [[package]]
 name = "cdk-sql-common"
-version = "0.17.0-rc.3"
+version = "0.16.0"
 dependencies = [
  "async-trait",
  "bitcoin",
@@ -1198,7 +1198,7 @@ dependencies = [
 
 [[package]]
 name = "cdk-sqlite"
-version = "0.17.0-rc.3"
+version = "0.16.0"
 dependencies = [
  "async-trait",
  "bitcoin",
@@ -1285,9 +1285,9 @@ checksum = "2050f2168c2dfe7f578f168cbdfec38cea3e70fd4cc3c97406319a227d840b17"
 dependencies = [
  "binary_sv2 5.0.1 (registry+https://github.com/rust-lang/crates.io-index)",
  "bitcoin",
- "mining_sv2 10.0.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "mining_sv2 10.0.0",
  "primitive-types",
- "template_distribution_sv2 5.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "template_distribution_sv2 5.1.0",
  "tracing",
 ]
 
@@ -1483,7 +1483,7 @@ dependencies = [
 
 [[package]]
 name = "common_messages_sv2"
-version = "7.2.0"
+version = "7.1.0"
 dependencies = [
  "binary_sv2 5.0.1",
  "quickcheck",
@@ -2491,7 +2491,7 @@ name = "ehash-core"
 version = "0.1.0"
 dependencies = [
  "bech32",
- "parsers_sv2 0.4.0",
+ "parsers_sv2 0.3.0",
  "tracing",
 ]
 
@@ -2638,7 +2638,7 @@ dependencies = [
  "binary_sv2 5.0.1",
  "framing_sv2 6.0.1",
  "hex",
- "parsers_sv2 0.4.0",
+ "parsers_sv2 0.3.0",
 ]
 
 [[package]]
@@ -3510,13 +3510,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ece351b3dd7d7337616b32462ed2192632cd0f28a775306f8bfbd644645bbc77"
 dependencies = [
  "binary_sv2 5.0.1 (registry+https://github.com/rust-lang/crates.io-index)",
- "common_messages_sv2 7.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "common_messages_sv2 7.2.0",
  "extensions_sv2 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "framing_sv2 6.0.1 (registry+https://github.com/rust-lang/crates.io-index)",
- "job_declaration_sv2 8.0.0 (registry+https://github.com/rust-lang/crates.io-index)",
- "mining_sv2 10.0.0 (registry+https://github.com/rust-lang/crates.io-index)",
- "parsers_sv2 0.4.0 (registry+https://github.com/rust-lang/crates.io-index)",
- "template_distribution_sv2 5.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "job_declaration_sv2 8.0.0",
+ "mining_sv2 10.0.0",
+ "parsers_sv2 0.4.0",
+ "template_distribution_sv2 5.1.0",
  "trait-variant",
 ]
 
@@ -3976,7 +3976,7 @@ dependencies = [
  "libc",
  "percent-encoding",
  "pin-project-lite",
- "socket2 0.6.1",
+ "socket2 0.5.10",
  "tokio",
  "tower-service",
  "tracing",
@@ -4000,7 +4000,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core 0.58.0",
 ]
 
 [[package]]
@@ -4532,7 +4532,7 @@ dependencies = [
 
 [[package]]
 name = "job_declaration_sv2"
-version = "8.0.0"
+version = "7.0.0"
 dependencies = [
  "binary_sv2 5.0.1",
 ]
@@ -5103,7 +5103,7 @@ checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 
 [[package]]
 name = "mining_sv2"
-version = "10.0.0"
+version = "9.0.0"
 dependencies = [
  "binary_sv2 5.0.1",
  "quickcheck",
@@ -5546,7 +5546,7 @@ dependencies = [
  "pin-project-lite",
  "rustc-hash 2.1.1",
  "rustls 0.23.36",
- "socket2 0.6.1",
+ "socket2 0.5.10",
  "thiserror 2.0.17",
  "tokio",
  "tokio-stream",
@@ -5589,7 +5589,7 @@ checksum = "b3c1520eacd33fd6b009e2e70116b05508ade51db5e0d315ff8bf6b702148c2b"
 dependencies = [
  "cfg_aliases",
  "libc",
- "socket2 0.6.1",
+ "socket2 0.5.10",
  "tracing",
  "windows-sys 0.61.2",
 ]
@@ -6273,16 +6273,16 @@ dependencies = [
 
 [[package]]
 name = "parsers_sv2"
-version = "0.4.0"
+version = "0.3.0"
 dependencies = [
  "binary_sv2 5.0.1",
  "codec_sv2 5.0.0",
- "common_messages_sv2 7.2.0",
+ "common_messages_sv2 7.1.0",
  "extensions_sv2 0.1.0",
  "framing_sv2 6.0.1",
- "job_declaration_sv2 8.0.0",
- "mining_sv2 10.0.0",
- "template_distribution_sv2 5.1.0",
+ "job_declaration_sv2 7.0.0",
+ "mining_sv2 9.0.0",
+ "template_distribution_sv2 5.0.0",
 ]
 
 [[package]]
@@ -6292,12 +6292,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e55f8826427373189222842066b5cfde043ac4de4a7b2798aead79536f5d5b8"
 dependencies = [
  "binary_sv2 5.0.1 (registry+https://github.com/rust-lang/crates.io-index)",
- "common_messages_sv2 7.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "common_messages_sv2 7.2.0",
  "extensions_sv2 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "framing_sv2 6.0.1 (registry+https://github.com/rust-lang/crates.io-index)",
- "job_declaration_sv2 8.0.0 (registry+https://github.com/rust-lang/crates.io-index)",
- "mining_sv2 10.0.0 (registry+https://github.com/rust-lang/crates.io-index)",
- "template_distribution_sv2 5.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "job_declaration_sv2 8.0.0",
+ "mining_sv2 10.0.0",
+ "template_distribution_sv2 5.1.0",
 ]
 
 [[package]]
@@ -6945,7 +6945,7 @@ dependencies = [
  "quinn-udp",
  "rustc-hash 2.1.1",
  "rustls 0.23.36",
- "socket2 0.6.1",
+ "socket2 0.5.10",
  "thiserror 2.0.17",
  "tokio",
  "tracing",
@@ -6982,7 +6982,7 @@ dependencies = [
  "cfg_aliases",
  "libc",
  "once_cell",
- "socket2 0.6.1",
+ "socket2 0.5.10",
  "tracing",
  "windows-sys 0.60.2",
 ]
@@ -8303,17 +8303,17 @@ dependencies = [
  "buffer_sv2 3.0.1 (registry+https://github.com/rust-lang/crates.io-index)",
  "channels_sv2",
  "codec_sv2 5.0.0 (registry+https://github.com/rust-lang/crates.io-index)",
- "common_messages_sv2 7.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "common_messages_sv2 7.2.0",
  "extensions_sv2 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "framing_sv2 6.0.1 (registry+https://github.com/rust-lang/crates.io-index)",
  "handlers_sv2",
- "job_declaration_sv2 8.0.0 (registry+https://github.com/rust-lang/crates.io-index)",
- "mining_sv2 10.0.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "job_declaration_sv2 8.0.0",
+ "mining_sv2 10.0.0",
  "noise_sv2 1.4.2 (registry+https://github.com/rust-lang/crates.io-index)",
- "parsers_sv2 0.4.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "parsers_sv2 0.4.0",
  "stratum_translation",
  "sv1_api",
- "template_distribution_sv2 5.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "template_distribution_sv2 5.1.0",
 ]
 
 [[package]]
@@ -8325,7 +8325,7 @@ dependencies = [
  "binary_sv2 5.0.1 (registry+https://github.com/rust-lang/crates.io-index)",
  "bitcoin",
  "channels_sv2",
- "mining_sv2 10.0.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "mining_sv2 10.0.0",
  "sv1_api",
  "tracing",
 ]
@@ -8534,7 +8534,7 @@ dependencies = [
 
 [[package]]
 name = "template_distribution_sv2"
-version = "5.1.0"
+version = "5.0.0"
 dependencies = [
  "binary_sv2 5.0.1",
  "quickcheck",
@@ -10928,12 +10928,12 @@ dependencies = [
 
 [[patch.unused]]
 name = "channels_sv2"
-version = "6.0.0"
+version = "5.0.0"
 
 [[patch.unused]]
 name = "handlers_sv2"
-version = "0.4.0"
+version = "0.3.0"
 
 [[patch.unused]]
 name = "stratum-core"
-version = "0.4.0"
+version = "0.3.0"

@@ -16,6 +16,11 @@ result-*
 # Dev environment
 .ehash-dev/
 .ehash-dev
+.claude/
+.opencode/
+libexec/
+tests.log
+tests.log.bak
 
 # OS
 .DS_Store
@@ -25,6 +30,9 @@ mprocs.log
 # MkDocs
 site/
 _site/
+
+# Wiki working files
+.wiki/
 
 # Secrets — guard against accidental copies in-repo
 .env
