@@ -32,6 +32,7 @@ impl DaemonMetrics {
             match service {
                 ServiceId::Bitcoind => Self::parse_bitcoind_line(&mut metrics, line),
                 ServiceId::EhashMint => Self::parse_mint_line(&mut metrics, line),
+                ServiceId::Jdc => Self::parse_jdc_line(&mut metrics, line),
                 ServiceId::Translator => Self::parse_translator_line(&mut metrics, line),
                 ServiceId::IrohTunnel => Self::parse_iroh_tunnel_line(&mut metrics, line),
             }
@@ -140,6 +141,21 @@ impl DaemonMetrics {
                 if let Ok(v) = n.parse::<u64>() {
                     m.shares_accepted = Some(v);
                 }
+            }
+        }
+    }
+
+    fn parse_jdc_line(m: &mut Self, line: &str) {
+        if m.upstream_connected.is_none() {
+            if line.contains("Connected to upstream") || line.contains("Pool connection established") {
+                m.upstream_connected = Some(true);
+            } else if line.contains("upstream connection failed") || line.contains("fallback triggered") {
+                m.upstream_connected = Some(false);
+            }
+        }
+        if m.connected_miners.is_none() {
+            if line.contains("New downstream connection") {
+                m.connected_miners = Some(1);
             }
         }
     }
@@ -262,6 +278,13 @@ impl EhashGui {
             }
             ServiceId::Translator => {
                 metrics_grid(ui, "translator_hud", &[
+                    ("Downstream Miners", metrics.connected_miners.map(|n| format!("{}", n))),
+                    ("Shares Submitted", metrics.shares_accepted.map(|n| format!("{}", n))),
+                    ("Upstream", metrics.upstream_connected.map(|c| if c { "Connected".into() } else { "Disconnected".into() })),
+                ]);
+            }
+            ServiceId::Jdc => {
+                metrics_grid(ui, "jdc_hud", &[
                     ("Downstream Miners", metrics.connected_miners.map(|n| format!("{}", n))),
                     ("Shares Submitted", metrics.shares_accepted.map(|n| format!("{}", n))),
                     ("Upstream", metrics.upstream_connected.map(|c| if c { "Connected".into() } else { "Disconnected".into() })),

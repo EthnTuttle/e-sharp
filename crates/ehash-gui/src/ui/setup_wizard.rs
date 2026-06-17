@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use eframe::egui;
 
+use crate::channels::{JdcConfig, JdcMode, JdcTpType, JdcUpstream};
 use crate::supervisor::discovery::{BinaryInfo, DiscoverySource};
 use crate::supervisor::rpc_check::BitcoindStatus;
 use crate::supervisor::systemd::UnitFileState;
@@ -16,6 +17,7 @@ pub enum WizardAction {
     WriteAndLaunch {
         role: Role,
         operator_config: Option<crate::channels::OperatorMintConfig>,
+        jdc_config: Option<JdcConfig>,
         translator_binary: PathBuf,
         tunnel_binary: Option<PathBuf>,
         remote_node_id: String,
@@ -97,10 +99,12 @@ pub struct SetupWizard {
 
     // Step 2: Binary discovery
     pub mint_binary: AsyncStatus<BinaryInfo>,
+    pub jdc_binary: AsyncStatus<BinaryInfo>,
     pub translator_binary: AsyncStatus<BinaryInfo>,
     pub tunnel_binary: AsyncStatus<BinaryInfo>,
     pub is_nixos: bool,
     pub manual_mint_path: String,
+    pub manual_jdc_path: String,
     pub manual_translator_path: String,
     pub manual_tunnel_path: String,
 
@@ -131,6 +135,16 @@ pub struct SetupWizard {
     // Database
     pub db_path: String,
 
+    // JDC Configuration (Operator only)
+    pub jdc_listen_port: String,
+    pub jdc_authority_secret_key: String,
+    pub jdc_authority_public_key: String,
+    pub jdc_mode: JdcMode,
+    pub jdc_tp_address: String,
+    pub jdc_tp_type_selection: u8, // 0 = Sv2Tp, 1 = BitcoinCoreIpc
+    pub jdc_tp_network: String,
+    pub jdc_upstreams: Vec<JdcUpstreamEntry>,
+
     // Step 5: Launch
     pub launch_status: Vec<(String, AsyncStatus<()>)>,
 
@@ -147,10 +161,12 @@ impl SetupWizard {
             actions: Vec::new(),
 
             mint_binary: AsyncStatus::Idle,
+            jdc_binary: AsyncStatus::Idle,
             translator_binary: AsyncStatus::Idle,
             tunnel_binary: AsyncStatus::Idle,
             is_nixos: crate::supervisor::discovery::is_nixos(),
             manual_mint_path: String::new(),
+            manual_jdc_path: String::new(),
             manual_translator_path: String::new(),
             manual_tunnel_path: String::new(),
 
@@ -174,6 +190,15 @@ impl SetupWizard {
             mint_base_reward: "1000000".to_string(),
             mint_block_bonus_multiplier: "100".to_string(),
             db_path: "~/.local/share/ehash-mint/ehash-mint.db".to_string(),
+
+            jdc_listen_port: "34265".to_string(),
+            jdc_authority_secret_key: String::new(),
+            jdc_authority_public_key: String::new(),
+            jdc_mode: JdcMode::FullTemplate,
+            jdc_tp_address: "127.0.0.1:8442".to_string(),
+            jdc_tp_type_selection: 0,
+            jdc_tp_network: "bitcoin".to_string(),
+            jdc_upstreams: vec![JdcUpstreamEntry::default()],
 
             launch_status: Vec::new(),
 
@@ -384,6 +409,12 @@ impl SetupWizard {
         self.render_binary_row(ui, "ehash-mint", BinarySlot::Mint);
         ui.add_space(8.0);
 
+        // Operator: also needs JDC
+        if self.role == Some(Role::Operator) {
+            self.render_binary_row(ui, "ehash-jdc", BinarySlot::Jdc);
+            ui.add_space(8.0);
+        }
+
         // Miner-only binaries
         if self.role == Some(Role::Miner) {
             self.render_binary_row(ui, "ehash-translator", BinarySlot::Translator);
@@ -395,6 +426,7 @@ impl SetupWizard {
     fn render_binary_row(&mut self, ui: &mut egui::Ui, name: &str, slot: BinarySlot) {
         let is_success = match slot {
             BinarySlot::Mint => self.mint_binary.is_success(),
+            BinarySlot::Jdc => self.jdc_binary.is_success(),
             BinarySlot::Translator => self.translator_binary.is_success(),
             BinarySlot::Tunnel => self.tunnel_binary.is_success(),
         };
@@ -406,6 +438,21 @@ impl SetupWizard {
 
                 match slot {
                     BinarySlot::Mint => match &self.mint_binary {
+                        AsyncStatus::Idle => {
+                            ui.colored_label(egui::Color32::GRAY, "Not searched yet");
+                        }
+                        AsyncStatus::InProgress => {
+                            ui.spinner();
+                            ui.label("Searching...");
+                        }
+                        AsyncStatus::Success(info) => {
+                            render_binary_found(ui, info);
+                        }
+                        AsyncStatus::Failed(err) => {
+                            render_binary_not_found(ui, err);
+                        }
+                    },
+                    BinarySlot::Jdc => match &self.jdc_binary {
                         AsyncStatus::Idle => {
                             ui.colored_label(egui::Color32::GRAY, "Not searched yet");
                         }
@@ -460,6 +507,7 @@ impl SetupWizard {
                     ui.label("Manual path:");
                     let manual_path = match slot {
                         BinarySlot::Mint => &mut self.manual_mint_path,
+                        BinarySlot::Jdc => &mut self.manual_jdc_path,
                         BinarySlot::Translator => &mut self.manual_translator_path,
                         BinarySlot::Tunnel => &mut self.manual_tunnel_path,
                     };
@@ -732,6 +780,198 @@ impl SetupWizard {
                         ui.end_row();
                     });
             });
+
+        if self.role == Some(Role::Operator) {
+            ui.add_space(24.0);
+            ui.separator();
+            ui.add_space(12.0);
+            ui.heading("JDC Configuration");
+            ui.add_space(8.0);
+            ui.label("Configure the Job Declarator Client that connects miners to this mint.");
+            ui.add_space(16.0);
+
+            // --- JDC Mode ---
+            egui::CollapsingHeader::new("JDC Mode")
+                .default_open(true)
+                .show(ui, |ui| {
+                    ui.add_space(4.0);
+                    for mode in &[JdcMode::FullTemplate, JdcMode::CoinbaseOnly, JdcMode::SoloMining, JdcMode::PoolMining] {
+                        ui.radio_value(&mut self.jdc_mode, mode.clone(), mode.description());
+                    }
+                });
+
+            ui.add_space(12.0);
+
+            // --- JDC Keys ---
+            egui::CollapsingHeader::new("JDC Authority Keys")
+                .default_open(true)
+                .show(ui, |ui| {
+                    ui.add_space(4.0);
+                    if self.jdc_authority_secret_key.is_empty() {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(255, 200, 50),
+                            "No JDC keys generated yet.",
+                        );
+                        ui.add_space(4.0);
+                    }
+
+                    if ui.button("Generate JDC Keypair").clicked() {
+                        let (secret, public) = generate_noise_keypair();
+                        self.jdc_authority_secret_key = secret;
+                        self.jdc_authority_public_key = public;
+                    }
+
+                    ui.add_space(8.0);
+                    egui::Grid::new("jdc_keys_grid")
+                        .num_columns(2)
+                        .spacing([12.0, 6.0])
+                        .show(ui, |ui| {
+                            ui.label("Listen port:");
+                            ui.text_edit_singleline(&mut self.jdc_listen_port);
+                            ui.end_row();
+
+                            ui.label("Secret key:");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.jdc_authority_secret_key)
+                                    .desired_width(450.0)
+                                    .password(true),
+                            );
+                            ui.end_row();
+
+                            ui.label("Public key:");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.jdc_authority_public_key)
+                                    .desired_width(450.0),
+                            );
+                            ui.end_row();
+                        });
+                });
+
+            ui.add_space(12.0);
+
+            // --- Template Provider ---
+            egui::CollapsingHeader::new("Template Provider")
+                .default_open(true)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut self.jdc_tp_type_selection, 0, "SV2 Template Provider");
+                        ui.radio_value(&mut self.jdc_tp_type_selection, 1, "Bitcoin Core IPC");
+                    });
+                    ui.add_space(8.0);
+                    egui::Grid::new("jdc_tp_grid")
+                        .num_columns(2)
+                        .spacing([12.0, 6.0])
+                        .show(ui, |ui| {
+                            if self.jdc_tp_type_selection == 0 {
+                                ui.label("TP address:");
+                                ui.text_edit_singleline(&mut self.jdc_tp_address);
+                                ui.end_row();
+                            } else {
+                                ui.label("Network:");
+                                ui.text_edit_singleline(&mut self.jdc_tp_network);
+                                ui.end_row();
+                            }
+                        });
+                });
+
+            ui.add_space(12.0);
+
+            // --- Upstreams ---
+            if self.jdc_mode != JdcMode::SoloMining {
+                egui::CollapsingHeader::new("Upstream Pools")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        ui.label("Configure pool/JDS servers the JDC connects to for mining work.");
+                        ui.add_space(8.0);
+
+                        let mut remove_idx = None;
+                        for (i, upstream) in self.jdc_upstreams.iter_mut().enumerate() {
+                            ui.group(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.strong(format!("Upstream #{}", i + 1));
+                                    if ui.small_button("Remove").clicked() {
+                                        remove_idx = Some(i);
+                                    }
+                                });
+                                egui::Grid::new(format!("jdc_upstream_{}", i))
+                                    .num_columns(2)
+                                    .spacing([12.0, 4.0])
+                                    .show(ui, |ui| {
+                                        ui.label("Pool address:");
+                                        ui.text_edit_singleline(&mut upstream.pool_address);
+                                        ui.end_row();
+
+                                        ui.label("Pool port:");
+                                        ui.text_edit_singleline(&mut upstream.pool_port);
+                                        ui.end_row();
+
+                                        ui.label("JDS address:");
+                                        ui.text_edit_singleline(&mut upstream.jds_address);
+                                        ui.end_row();
+
+                                        ui.label("JDS port:");
+                                        ui.text_edit_singleline(&mut upstream.jds_port);
+                                        ui.end_row();
+
+                                        ui.label("Authority pubkey:");
+                                        ui.text_edit_singleline(&mut upstream.authority_pubkey);
+                                        ui.end_row();
+
+                                        ui.label("User identity:");
+                                        ui.text_edit_singleline(&mut upstream.user_identity);
+                                        ui.end_row();
+                                    });
+                            });
+                            ui.add_space(4.0);
+                        }
+                        if let Some(idx) = remove_idx {
+                            self.jdc_upstreams.remove(idx);
+                        }
+
+                        if ui.button("+ Add Upstream").clicked() {
+                            self.jdc_upstreams.push(JdcUpstreamEntry::default());
+                        }
+                    });
+
+                ui.add_space(12.0);
+            }
+
+            // --- ehash-mint connection (derived) ---
+            egui::CollapsingHeader::new("ehash-mint Connection (auto-derived)")
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(100, 180, 255),
+                        "These values are derived from the mint configuration above.",
+                    );
+                    ui.add_space(4.0);
+                    egui::Grid::new("jdc_mint_grid")
+                        .num_columns(2)
+                        .spacing([12.0, 6.0])
+                        .show(ui, |ui| {
+                            ui.label("Mint address:");
+                            ui.label(&self.sv2_listen_host);
+                            ui.end_row();
+
+                            ui.label("Mint port:");
+                            ui.label(&self.sv2_listen_port);
+                            ui.end_row();
+
+                            ui.label("Mint authority pubkey:");
+                            let pk_display = if self.sv2_authority_public_key.len() > 16 {
+                                format!(
+                                    "{}...{}",
+                                    &self.sv2_authority_public_key[..8],
+                                    &self.sv2_authority_public_key[self.sv2_authority_public_key.len()-8..]
+                                )
+                            } else {
+                                self.sv2_authority_public_key.clone()
+                            };
+                            ui.label(pk_display);
+                            ui.end_row();
+                        });
+                });
+        }
     }
 
     fn render_launch(&mut self, ui: &mut egui::Ui) {
@@ -747,7 +987,10 @@ impl SetupWizard {
                 // Populate launch_status based on role
                 let services = match &self.role {
                     Some(Role::Operator) => {
-                        vec!["ehash-mint.service".to_string()]
+                        vec![
+                            "ehash-mint.service".to_string(),
+                            "ehash-jdc.service".to_string(),
+                        ]
                     }
                     Some(Role::Miner) => {
                         vec![
@@ -809,9 +1052,50 @@ impl SetupWizard {
                     None
                 };
 
+                let jdc_config = if self.role == Some(Role::Operator) {
+                    let jdc_path = match &self.jdc_binary {
+                        AsyncStatus::Success(info) => info.path.clone(),
+                        _ => PathBuf::from(&self.manual_jdc_path),
+                    };
+                    let tp_type = if self.jdc_tp_type_selection == 0 {
+                        JdcTpType::Sv2Tp { address: self.jdc_tp_address.clone() }
+                    } else {
+                        JdcTpType::BitcoinCoreIpc { network: self.jdc_tp_network.clone() }
+                    };
+                    let upstreams = self.jdc_upstreams.iter().map(|u| JdcUpstream {
+                        authority_pubkey: u.authority_pubkey.clone(),
+                        pool_address: u.pool_address.clone(),
+                        pool_port: u.pool_port.parse().unwrap_or(3333),
+                        jds_address: u.jds_address.clone(),
+                        jds_port: u.jds_port.parse().unwrap_or(3334),
+                        user_identity: u.user_identity.clone(),
+                    }).collect();
+                    // Derive mint connection from operator config
+                    let mint_address = if self.sv2_listen_host == "0.0.0.0" {
+                        "127.0.0.1".to_string()
+                    } else {
+                        self.sv2_listen_host.clone()
+                    };
+                    Some(JdcConfig {
+                        jdc_binary: jdc_path,
+                        listening_address: format!("0.0.0.0:{}", self.jdc_listen_port),
+                        authority_public_key: self.jdc_authority_public_key.clone(),
+                        authority_secret_key: self.jdc_authority_secret_key.clone(),
+                        mode: self.jdc_mode.clone(),
+                        tp_type,
+                        mint_address,
+                        mint_port: self.sv2_listen_port.parse().unwrap_or(34266),
+                        mint_authority_pubkey: self.sv2_authority_public_key.clone(),
+                        upstreams,
+                    })
+                } else {
+                    None
+                };
+
                 self.actions.push(WizardAction::WriteAndLaunch {
                     role: self.role.clone().unwrap_or(Role::Operator),
                     operator_config,
+                    jdc_config,
                     translator_binary: translator_path,
                     tunnel_binary: tunnel_path,
                     remote_node_id: self.remote_node_id.clone(),
@@ -928,7 +1212,8 @@ impl SetupWizard {
                         self.tunnel_binary.is_success() || !self.manual_tunnel_path.is_empty();
                     mint_ok && translator_ok && tunnel_ok
                 } else {
-                    mint_ok
+                    let jdc_ok = self.jdc_binary.is_success() || !self.manual_jdc_path.is_empty();
+                    mint_ok && jdc_ok
                 }
             }
             WizardStep::Connection => match &self.role {
@@ -970,6 +1255,7 @@ impl SetupWizard {
             let names = match &self.role {
                 Some(Role::Operator) => vec![
                     "ehash-mint".to_string(),
+                    "ehash-jdc".to_string(),
                 ],
                 Some(Role::Miner) => vec![
                     "ehash-mint".to_string(),
@@ -980,6 +1266,9 @@ impl SetupWizard {
             };
             if !names.is_empty() {
                 self.mint_binary = AsyncStatus::InProgress;
+                if self.role == Some(Role::Operator) {
+                    self.jdc_binary = AsyncStatus::InProgress;
+                }
                 if self.role == Some(Role::Miner) {
                     self.translator_binary = AsyncStatus::InProgress;
                     self.tunnel_binary = AsyncStatus::InProgress;
@@ -1120,8 +1409,33 @@ fn render_binary_not_found(ui: &mut egui::Ui, err: &str) {
     ui.label(err);
 }
 
+/// Editable upstream entry for the JDC wizard form.
+#[derive(Debug, Clone)]
+pub struct JdcUpstreamEntry {
+    pub authority_pubkey: String,
+    pub pool_address: String,
+    pub pool_port: String,
+    pub jds_address: String,
+    pub jds_port: String,
+    pub user_identity: String,
+}
+
+impl Default for JdcUpstreamEntry {
+    fn default() -> Self {
+        Self {
+            authority_pubkey: String::new(),
+            pool_address: "127.0.0.1".to_string(),
+            pool_port: "3333".to_string(),
+            jds_address: "127.0.0.1".to_string(),
+            jds_port: "3334".to_string(),
+            user_identity: String::new(),
+        }
+    }
+}
+
 enum BinarySlot {
     Mint,
+    Jdc,
     Translator,
     Tunnel,
 }
