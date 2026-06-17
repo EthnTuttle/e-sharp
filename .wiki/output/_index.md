@@ -2,13 +2,14 @@
 
 > Generated artifacts (playbooks, reports, summaries).
 
-Last updated: 2026-06-17
+Last updated: 2026-06-17 (assess)
 
 ## Contents
 
 | File | Summary | Tags | Updated |
 |------|---------|------|---------|
-| [assess-ehash-2026-06-05.md](assess-ehash-2026-06-05.md) | Full gap analysis: repo vs wiki vs market. 8 alignments, 8 research gaps, 10 opportunities, 11 market gaps | assessment, gap-analysis, competitive | 2026-06-05 |
+| [assess-ehash-2026-06-17.md](assess-ehash-2026-06-17.md) | Full gap analysis: repo vs wiki vs market. 10 alignments, 8 research gaps, 10 opportunities, 11 market gaps. Supersedes Jun 5 assessment. | assessment, gap-analysis, competitive | 2026-06-17 |
+| [assess-ehash-2026-06-05.md](assess-ehash-2026-06-05.md) | Previous gap analysis (superseded by 2026-06-17 version) | assessment, gap-analysis, competitive | 2026-06-05 |
 | [playbook-ehash-gui-daemon-manager-2026-06-02.md](playbook-ehash-gui-daemon-manager-2026-06-02.md) | Implementation playbook: egui daemon manager with SSH/Iroh, 4 slots, JSON persistence | playbook, egui, gui, orchestration | 2026-06-02 |
 | [plan-ehash-rustdoc-spec-2026-06-02.md](plan-ehash-rustdoc-spec-2026-06-02.md) | Spec plan: document ehash as a hostable rustdoc specification | plan, spec, rustdoc | 2026-06-02 |
 | [plan-iroh-transport-ehash-2026-06-02.md](plan-iroh-transport-ehash-2026-06-02.md) | Integration plan: cherry-pick iroh QUIC transport from average-gary/sv2-apps into ehash (6 phases) | plan, iroh, transport, sv2 | 2026-06-02 |
@@ -27,3 +28,4 @@ Last updated: 2026-06-17
 | [plan-gui-features-review-roadmap-2026-06-17.md](plan-gui-features-review-roadmap-2026-06-17.md) | Plan: Hashboard GUI comprehensive review — current state audit (what's done vs planned), 6-phase roadmap for miner-side Iroh experience | plan, gui, hashboard, review, roadmap, iroh | 2026-06-17 |
 | [plan-setup-wizard-2026-06-17.md](plan-setup-wizard-2026-06-17.md) | Plan: Setup wizard for first-run daemon configuration — 5-step guided setup when ehash-mint/translator not detected, binary discovery, unit generation, credential setup | plan, gui, wizard, setup, systemd, onboarding | 2026-06-17 |
 | [playbook-fork-submodule-maintenance-2026-06-17.md](playbook-fork-submodule-maintenance-2026-06-17.md) | Playbook: maintaining forked submodules with LLM tooling — classification, detection automation, four-phase rebase workflow, verification pipeline | playbook, fork-management, llm, rebase, automation | 2026-06-17 |
+| [plan-iroh-sv2-transport-translator-jdc-2026-06-17.md](plan-iroh-sv2-transport-translator-jdc-2026-06-17.md) | Plan: cherry-pick Gary's iroh transport into stratum-apps fork, wire JDC accept + Translator connect for SV2-over-Iroh NAT traversal. 5 phases, iroh 1.0.0 stable. | plan, iroh, sv2, transport, translator, jdc | 2026-06-17 |

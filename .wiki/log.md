@@ -46,3 +46,7 @@
 ## [2026-06-17] plan | "setup wizard for first-run daemon config" → output/plan-setup-wizard-2026-06-17.md (10 articles consulted, 5 decisions, 6 phases)
 
 ## [2026-06-17] research | "maintaining multiple forked dependencies vendored via git submodules with LLM tooling" --local → 5 agents, 8 sources ingested, 5 articles compiled (4 concepts, 1 topic), 1 playbook output
+
+## [2026-06-17] assess | e# repo --local → 10 alignments, 8 research gaps, 10 opportunities, 11 market gaps. Competitors: Hashpool (shared lineage), OCEAN (transparency), DMND (Sv2 pool), Braidpool/P2Pool v2 (decentralized). Key emerging: Iroh 1.0.0 stable, NUT-20/29, BOLT12 maturity, LDK async payments. Report: output/assess-ehash-2026-06-17.md
+
+## [2026-06-17] plan | "Iroh SV2 transport Translator↔JDC" → output/plan-iroh-sv2-transport-translator-jdc-2026-06-17.md (6 sources consulted, 4 decisions, 5 phases)
