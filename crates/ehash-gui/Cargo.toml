@@ -47,6 +47,10 @@ notify = { version = "7", default-features = false, features = ["macos_kqueue"] 
 # HTTP client (bitcoind RPC sync gate)
 reqwest = { version = "0.11", default-features = false, features = ["json", "native-tls"] }
 
+# Crypto
+secp256k1 = { workspace = true }
+hex = "0.4"
+
 # Utilities
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

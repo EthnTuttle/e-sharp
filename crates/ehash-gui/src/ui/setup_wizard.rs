@@ -117,9 +117,22 @@ pub struct SetupWizard {
     pub remote_relay_url: String,
     pub remote_connection_status: AsyncStatus<()>,
 
-    // Step 4: Config preview
-    pub unit_files_preview: Vec<(String, String)>,
-    pub env_file_preview: String,
+    // Step 4: Configuration
+    // SV2
+    pub sv2_listen_host: String,
+    pub sv2_listen_port: String,
+    pub sv2_authority_secret_key: String,
+    pub sv2_authority_public_key: String,
+    pub sv2_max_connections: String,
+    // Mint HTTP
+    pub mint_listen_host: String,
+    pub mint_listen_port: String,
+    pub mint_name: String,
+    pub mint_description: String,
+    pub mint_base_reward: String,
+    pub mint_block_bonus_multiplier: String,
+    // Database
+    pub db_path: String,
 
     // Step 5: Launch
     pub launch_status: Vec<(String, AsyncStatus<()>)>,
@@ -152,8 +165,18 @@ impl SetupWizard {
             remote_relay_url: String::new(),
             remote_connection_status: AsyncStatus::Idle,
 
-            unit_files_preview: Vec::new(),
-            env_file_preview: String::new(),
+            sv2_listen_host: "0.0.0.0".to_string(),
+            sv2_listen_port: "34266".to_string(),
+            sv2_authority_secret_key: String::new(),
+            sv2_authority_public_key: String::new(),
+            sv2_max_connections: "4096".to_string(),
+            mint_listen_host: "127.0.0.1".to_string(),
+            mint_listen_port: "8092".to_string(),
+            mint_name: "Ehash Mint".to_string(),
+            mint_description: "Mining share ecash - proof of work, proof of payment".to_string(),
+            mint_base_reward: "1000000".to_string(),
+            mint_block_bonus_multiplier: "100".to_string(),
+            db_path: "~/.local/share/ehash-mint/ehash-mint.db".to_string(),
 
             launch_status: Vec::new(),
 
@@ -591,44 +614,126 @@ impl SetupWizard {
     }
 
     fn render_config(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Configuration Preview");
+        ui.heading("Mint Configuration");
         ui.add_space(8.0);
-        ui.label("Review the generated systemd unit files and environment configuration.");
+        ui.label("Configure ehash-mint settings. Defaults are pre-filled.");
         ui.add_space(16.0);
 
-        if self.unit_files_preview.is_empty() {
-            ui.colored_label(egui::Color32::GRAY, "No unit files generated yet.");
-            ui.add_space(8.0);
-            ui.label("Unit files will be generated based on your configuration choices.");
-        } else {
-            for (filename, content) in &self.unit_files_preview {
-                egui::CollapsingHeader::new(filename)
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        egui::ScrollArea::vertical()
-                            .max_height(200.0)
-                            .show(ui, |ui| {
-                                ui.code(content);
-                            });
-                    });
-                ui.add_space(4.0);
-            }
-        }
-
-        ui.add_space(16.0);
-
-        egui::CollapsingHeader::new("Environment File")
+        // --- Authority Keys ---
+        egui::CollapsingHeader::new("Authority Keys (SV2 Noise)")
             .default_open(true)
             .show(ui, |ui| {
-                if self.env_file_preview.is_empty() {
-                    ui.colored_label(egui::Color32::GRAY, "No environment file content yet.");
-                } else {
-                    egui::ScrollArea::vertical()
-                        .max_height(150.0)
-                        .show(ui, |ui| {
-                            ui.code(&self.env_file_preview);
-                        });
+                ui.add_space(4.0);
+                if self.sv2_authority_secret_key.is_empty() {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(255, 200, 50),
+                        "No keys generated yet — click below to create a new keypair.",
+                    );
+                    ui.add_space(4.0);
                 }
+
+                if ui.button("Generate New Keypair").clicked() {
+                    let (secret, public) = generate_noise_keypair();
+                    self.sv2_authority_secret_key = secret;
+                    self.sv2_authority_public_key = public;
+                }
+
+                ui.add_space(8.0);
+                egui::Grid::new("keys_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label("Secret key:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.sv2_authority_secret_key)
+                                .desired_width(450.0)
+                                .password(true),
+                        );
+                        ui.end_row();
+
+                        ui.label("Public key:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.sv2_authority_public_key)
+                                .desired_width(450.0),
+                        );
+                        ui.end_row();
+                    });
+            });
+
+        ui.add_space(12.0);
+
+        // --- SV2 Listener ---
+        egui::CollapsingHeader::new("SV2 Listener")
+            .default_open(true)
+            .show(ui, |ui| {
+                egui::Grid::new("sv2_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label("Listen host:");
+                        ui.text_edit_singleline(&mut self.sv2_listen_host);
+                        ui.end_row();
+
+                        ui.label("Listen port:");
+                        ui.text_edit_singleline(&mut self.sv2_listen_port);
+                        ui.end_row();
+
+                        ui.label("Max connections:");
+                        ui.text_edit_singleline(&mut self.sv2_max_connections);
+                        ui.end_row();
+                    });
+            });
+
+        ui.add_space(12.0);
+
+        // --- Mint HTTP ---
+        egui::CollapsingHeader::new("Mint HTTP API")
+            .default_open(true)
+            .show(ui, |ui| {
+                egui::Grid::new("mint_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label("Listen host:");
+                        ui.text_edit_singleline(&mut self.mint_listen_host);
+                        ui.end_row();
+
+                        ui.label("Listen port:");
+                        ui.text_edit_singleline(&mut self.mint_listen_port);
+                        ui.end_row();
+
+                        ui.label("Name:");
+                        ui.text_edit_singleline(&mut self.mint_name);
+                        ui.end_row();
+
+                        ui.label("Description:");
+                        ui.text_edit_singleline(&mut self.mint_description);
+                        ui.end_row();
+
+                        ui.label("Base reward:");
+                        ui.text_edit_singleline(&mut self.mint_base_reward);
+                        ui.end_row();
+
+                        ui.label("Block bonus multiplier:");
+                        ui.text_edit_singleline(&mut self.mint_block_bonus_multiplier);
+                        ui.end_row();
+                    });
+            });
+
+        ui.add_space(12.0);
+
+        // --- Database ---
+        egui::CollapsingHeader::new("Database")
+            .default_open(false)
+            .show(ui, |ui| {
+                egui::Grid::new("db_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label("Path:");
+                        ui.text_edit_singleline(&mut self.db_path);
+                        ui.end_row();
+                    });
             });
     }
 
@@ -817,18 +922,20 @@ impl SetupWizard {
                 }
                 None => false,
             },
-            WizardStep::Config => true, // Preview is informational
+            WizardStep::Config => self.validate_config().is_none(),
             WizardStep::Launch => false, // Terminal step
         }
     }
 
-    fn advance_hint(&self) -> &'static str {
+    fn advance_hint(&self) -> String {
         match self.step {
-            WizardStep::Welcome => "Select a role to continue",
-            WizardStep::Binaries => "All required binaries must be located",
-            WizardStep::Connection => "Test your connection before continuing",
-            WizardStep::Config => "",
-            WizardStep::Launch => "",
+            WizardStep::Welcome => "Select a role to continue".to_string(),
+            WizardStep::Binaries => "All required binaries must be located".to_string(),
+            WizardStep::Connection => "Test your connection before continuing".to_string(),
+            WizardStep::Config => {
+                self.validate_config().unwrap_or_default()
+            }
+            WizardStep::Launch => String::new(),
         }
     }
 
@@ -883,9 +990,102 @@ impl SetupWizard {
             WizardStep::Launch => WizardStep::Config,
         };
     }
+
+    /// Validate config fields. Returns None if valid, Some(error_message) if not.
+    fn validate_config(&self) -> Option<String> {
+        if self.role != Some(Role::Operator) {
+            return None;
+        }
+
+        // Authority keys
+        if self.sv2_authority_secret_key.is_empty() {
+            return Some("Generate or provide authority keys".to_string());
+        }
+        if self.sv2_authority_secret_key.len() != 64
+            || hex::decode(&self.sv2_authority_secret_key).is_err()
+        {
+            return Some("Secret key must be 64 hex characters (32 bytes)".to_string());
+        }
+        if self.sv2_authority_public_key.len() != 64
+            || hex::decode(&self.sv2_authority_public_key).is_err()
+        {
+            return Some("Public key must be 64 hex characters (32 bytes)".to_string());
+        }
+
+        // SV2 port
+        if self.sv2_listen_port.parse::<u16>().is_err() {
+            return Some("SV2 port must be 1-65535".to_string());
+        }
+
+        // Max connections
+        if self
+            .sv2_max_connections
+            .parse::<u32>()
+            .map_or(true, |v| v == 0)
+        {
+            return Some("Max connections must be a positive number".to_string());
+        }
+
+        // Mint port
+        if self.mint_listen_port.parse::<u16>().is_err() {
+            return Some("Mint HTTP port must be 1-65535".to_string());
+        }
+
+        // Name
+        if self.mint_name.trim().is_empty() {
+            return Some("Mint name cannot be empty".to_string());
+        }
+
+        // Base reward
+        if self
+            .mint_base_reward
+            .parse::<u64>()
+            .map_or(true, |v| v == 0)
+        {
+            return Some("Base reward must be a positive number".to_string());
+        }
+
+        // Block bonus
+        if self
+            .mint_block_bonus_multiplier
+            .parse::<u64>()
+            .map_or(true, |v| v == 0)
+        {
+            return Some("Block bonus multiplier must be a positive number".to_string());
+        }
+
+        // DB path
+        if self.db_path.trim().is_empty() {
+            return Some("Database path cannot be empty".to_string());
+        }
+
+        None
+    }
 }
 
 // --- Helpers ---
+
+/// Generate a secp256k1 keypair for SV2 Noise authority.
+/// Returns (secret_key_hex, public_key_hex) where public is x-only (32 bytes).
+fn generate_noise_keypair() -> (String, String) {
+    use secp256k1::{Secp256k1, SecretKey, XOnlyPublicKey};
+    use std::io::Read;
+
+    let secp = Secp256k1::new();
+
+    let mut buf = [0u8; 32];
+    let mut f = std::fs::File::open("/dev/urandom").expect("open /dev/urandom");
+    f.read_exact(&mut buf).expect("read /dev/urandom");
+
+    let sk = SecretKey::from_slice(&buf).expect("valid secret key");
+    let keypair = secp256k1::Keypair::from_secret_key(&secp, &sk);
+    let (xonly, _parity) = XOnlyPublicKey::from_keypair(&keypair);
+
+    let secret_hex = hex::encode(sk.secret_bytes());
+    let public_hex = hex::encode(xonly.serialize());
+
+    (secret_hex, public_hex)
+}
 
 fn render_binary_found(ui: &mut egui::Ui, info: &BinaryInfo) {
     ui.colored_label(egui::Color32::from_rgb(100, 200, 100), "Found");
