@@ -336,7 +336,7 @@ impl SetupWizard {
                     ui.strong(egui::RichText::new("Operator").size(16.0));
                     ui.add_space(8.0);
                     ui.label("Run the full ehash mint and pool.");
-                    ui.label("Runs: bitcoind + ehash-mint + translator");
+                    ui.label("Runs: bitcoind + ehash-mint");
                     ui.add_space(4.0);
                     ui.label(
                         egui::RichText::new("Best for: pool operators with a Bitcoin node")
@@ -371,16 +371,14 @@ impl SetupWizard {
             ui.add_space(12.0);
         }
 
-        // ehash-mint binary
+        // ehash-mint binary (both roles need it)
         self.render_binary_row(ui, "ehash-mint", BinarySlot::Mint);
         ui.add_space(8.0);
 
-        // translator binary
-        self.render_binary_row(ui, "ehash-translator", BinarySlot::Translator);
-        ui.add_space(8.0);
-
-        // iroh-tunnel binary (only for miners or if operator wants remote)
+        // Miner-only binaries
         if self.role == Some(Role::Miner) {
+            self.render_binary_row(ui, "ehash-translator", BinarySlot::Translator);
+            ui.add_space(8.0);
             self.render_binary_row(ui, "iroh-tunnel", BinarySlot::Tunnel);
         }
     }
@@ -674,10 +672,7 @@ impl SetupWizard {
                 // Populate launch_status based on role
                 let services = match &self.role {
                     Some(Role::Operator) => {
-                        vec![
-                            "ehash-mint.service".to_string(),
-                            "ehash-translator.service".to_string(),
-                        ]
+                        vec!["ehash-mint.service".to_string()]
                     }
                     Some(Role::Miner) => {
                         vec![
@@ -831,16 +826,16 @@ impl SetupWizard {
         match self.step {
             WizardStep::Welcome => self.role.is_some(),
             WizardStep::Binaries => {
-                // At minimum, the required binaries must be found or have a manual path
                 let mint_ok = self.mint_binary.is_success() || !self.manual_mint_path.is_empty();
-                let translator_ok =
-                    self.translator_binary.is_success() || !self.manual_translator_path.is_empty();
-                let tunnel_ok = if self.role == Some(Role::Miner) {
-                    self.tunnel_binary.is_success() || !self.manual_tunnel_path.is_empty()
+                if self.role == Some(Role::Miner) {
+                    let translator_ok = self.translator_binary.is_success()
+                        || !self.manual_translator_path.is_empty();
+                    let tunnel_ok =
+                        self.tunnel_binary.is_success() || !self.manual_tunnel_path.is_empty();
+                    mint_ok && translator_ok && tunnel_ok
                 } else {
-                    true
-                };
-                mint_ok && translator_ok && tunnel_ok
+                    mint_ok
+                }
             }
             WizardStep::Connection => match &self.role {
                 Some(Role::Operator) => self.bitcoind_status.is_success(),
@@ -879,7 +874,6 @@ impl SetupWizard {
             let names = match &self.role {
                 Some(Role::Operator) => vec![
                     "ehash-mint".to_string(),
-                    "ehash-translator".to_string(),
                 ],
                 Some(Role::Miner) => vec![
                     "ehash-mint".to_string(),
@@ -889,10 +883,9 @@ impl SetupWizard {
                 None => vec![],
             };
             if !names.is_empty() {
-                // Mark binaries as in-progress
                 self.mint_binary = AsyncStatus::InProgress;
-                self.translator_binary = AsyncStatus::InProgress;
                 if self.role == Some(Role::Miner) {
+                    self.translator_binary = AsyncStatus::InProgress;
                     self.tunnel_binary = AsyncStatus::InProgress;
                 }
                 self.actions.push(WizardAction::DiscoverBinaries(names));

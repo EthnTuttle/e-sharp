@@ -36,8 +36,6 @@ pub struct EnvFileConfig {
 /// Generate units for an Operator role (runs mint + translator, optionally tunnel).
 pub fn generate_operator_units(
     mint_binary: &Path,
-    translator_binary: &Path,
-    tunnel_binary: Option<&Path>,
     bitcoind_rpc_url: &str,
     cookie_path: Option<&Path>,
     authority_key: &str,
@@ -45,7 +43,6 @@ pub fn generate_operator_units(
     let env_dir = dirs_env_dir();
     let env_path = env_dir.join("ehash-mint.env");
 
-    // Build env file contents.
     let mut env_lines = Vec::new();
     env_lines.push(format!("EHASH_MINT__BITCOIN_RPC__URL={}", bitcoind_rpc_url));
     if let Some(cookie) = cookie_path {
@@ -71,32 +68,10 @@ pub fn generate_operator_units(
         unit_name: "ehash-mint.service".into(),
         description: "ehash-mint SV2 pool daemon".into(),
         exec_start: mint_binary.display().to_string(),
-        environment_file: Some(env_path.clone()),
+        environment_file: Some(env_path),
         after: vec!["bitcoind.service".into()],
         restart_policy: RestartPolicy::OnFailure { restart_sec: 5 },
     });
-
-    // ehash-translator.service
-    units.push(UnitConfig {
-        unit_name: "ehash-translator.service".into(),
-        description: "ehash SV2 translator proxy".into(),
-        exec_start: translator_binary.display().to_string(),
-        environment_file: Some(env_path),
-        after: vec!["ehash-mint.service".into()],
-        restart_policy: RestartPolicy::OnFailure { restart_sec: 5 },
-    });
-
-    // Optional iroh-tunnel.service
-    if let Some(tunnel_bin) = tunnel_binary {
-        units.push(UnitConfig {
-            unit_name: "iroh-tunnel.service".into(),
-            description: "Iroh tunnel for remote miner connections".into(),
-            exec_start: tunnel_bin.display().to_string(),
-            environment_file: None,
-            after: vec!["network-online.target".into()],
-            restart_policy: RestartPolicy::OnFailure { restart_sec: 5 },
-        });
-    }
 
     GeneratedUnits {
         units,

@@ -322,8 +322,6 @@ pub async fn supervisor_task(
                                 let authority_key = unit_gen::generate_authority_key();
                                 unit_gen::generate_operator_units(
                                     &mint_path,
-                                    &translator_binary,
-                                    tunnel_binary.as_deref(),
                                     &bitcoind_rpc_url,
                                     cookie_path.as_deref(),
                                     &authority_key,
