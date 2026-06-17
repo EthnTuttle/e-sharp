@@ -6,6 +6,7 @@ pub mod process;
 pub mod restart_policy;
 pub mod state_machine;
 pub mod sync_gate;
+pub mod systemd;
 
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
@@ -25,16 +26,21 @@ use crate::persistence::Persistence;
 use crate::supervisor::health::{health_check_port, wait_healthy};
 use crate::supervisor::log_tailer::{log_tailer_task, TailerCommand};
 use crate::supervisor::monitor::{read_process_stats, ProcessStats};
-use crate::supervisor::process::ProcessController;
 use crate::supervisor::restart_policy::{RestartPolicy, RestartTracker};
 use crate::types::{Network, ServiceId, ServiceState, SlotId};
+
+/// Minimal tracking struct for a running service managed by systemd.
+/// No Child handle needed — systemd owns the process lifecycle.
+struct ActiveService {
+    pid: u32,
+}
 
 pub struct SlotSupervisor {
     slot: SlotId,
     slot_def: SlotDefinition,
     port_base: u16,
     persistence: std::sync::Arc<Persistence>,
-    processes: HashMap<ServiceId, ProcessController>,
+    active_services: HashMap<ServiceId, ActiveService>,
     restart_trackers: HashMap<ServiceId, RestartTracker>,
     event_tx: Sender<SlotEvent>,
     tailer_tx: tokio_mpsc::UnboundedSender<TailerCommand>,
@@ -63,7 +69,7 @@ impl SlotSupervisor {
             slot_def,
             port_base,
             persistence,
-            processes: HashMap::new(),
+            active_services: HashMap::new(),
             restart_trackers,
             event_tx,
             tailer_tx,
@@ -77,74 +83,67 @@ impl SlotSupervisor {
             .insert(service, RestartTracker::new(policy));
     }
 
-    /// Check all processes for death and trigger auto-restart if policy allows.
-    /// Returns a list of (service, delay) for services that need restarting.
-    pub fn check_deaths(&mut self) -> Vec<(ServiceId, Duration)> {
-        let mut to_restart = Vec::new();
+    /// Check all services for death via systemd.
+    /// For RequireConfirmation services (Restart=no in unit file), emit RestartRequired.
+    /// For other services, systemd handles restart automatically (Restart=on-failure),
+    /// so we just detect the death and update UI state.
+    pub async fn check_deaths(&mut self) {
+        let services: Vec<ServiceId> = self.active_services.keys().copied().collect();
 
-        let dead_services: Vec<ServiceId> = self
-            .processes
-            .iter()
-            .filter(|(_, controller)| !controller.is_alive())
-            .map(|(service, _)| *service)
-            .collect();
+        for service in services {
+            if !systemd::is_active(self.slot, service).await {
+                // Service is no longer active
+                self.active_services.remove(&service);
+                self.emit_state(service, ServiceState::Failed("Process died".into()));
 
-        for service in dead_services {
-            // Remove the dead process
-            self.processes.remove(&service);
-            self.emit_state(service, ServiceState::Failed("Process died".into()));
-
-            // Check restart policy
-            if let Some(tracker) = self.restart_trackers.get_mut(&service) {
-                if matches!(tracker.policy, RestartPolicy::RequireConfirmation) {
-                    warn!(
-                        "{} died — operator confirmation required before restart",
-                        service.display_name()
-                    );
-                    self.send_event(SlotEvent::RestartRequired {
-                        slot: self.slot,
-                        service,
-                        reason: "Process died unexpectedly".into(),
-                    });
-                } else {
-                    tracker.record_failure();
-                    if let Some(delay) = tracker.should_restart() {
-                        info!(
-                            "{} died, scheduling restart in {:?} (attempt {})",
-                            service.display_name(),
-                            delay,
-                            tracker.consecutive_failures
-                        );
-                        to_restart.push((service, delay));
-                    } else {
+                if let Some(tracker) = self.restart_trackers.get_mut(&service) {
+                    if matches!(tracker.policy, RestartPolicy::RequireConfirmation) {
                         warn!(
-                            "{} died but max retries exhausted ({} failures)",
-                            service.display_name(),
-                            tracker.consecutive_failures
+                            "{} died — operator confirmation required before restart",
+                            service.display_name()
                         );
+                        self.send_event(SlotEvent::RestartRequired {
+                            slot: self.slot,
+                            service,
+                            reason: "Process died unexpectedly".into(),
+                        });
+                    } else {
+                        // systemd handles Restart=on-failure automatically.
+                        // Check if it came back up after a moment.
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        if systemd::is_active(self.slot, service).await {
+                            if let Some(pid) = systemd::main_pid(self.slot, service).await {
+                                self.active_services
+                                    .insert(service, ActiveService { pid });
+                                self.emit_state(service, ServiceState::Running);
+                                info!(
+                                    "{} restarted automatically by systemd (PID {})",
+                                    service.display_name(),
+                                    pid
+                                );
+                            }
+                        } else {
+                            tracker.record_failure();
+                            warn!(
+                                "{} died and systemd did not restart it ({} failures)",
+                                service.display_name(),
+                                tracker.consecutive_failures
+                            );
+                        }
                     }
                 }
-            } else {
-                info!(
-                    "{} died with no restart policy, leaving stopped",
-                    service.display_name()
-                );
+
+                self.save_runtime_state();
             }
-
-            self.save_runtime_state();
         }
-
-        to_restart
     }
 
-    /// Collect resource stats for all running processes.
+    /// Collect resource stats for all running services.
     pub fn collect_resource_stats(&self) -> Vec<(ServiceId, ProcessStats)> {
         let mut results = Vec::new();
-        for (service, controller) in &self.processes {
-            if let Some(pid) = controller.pid() {
-                if let Some(stats) = read_process_stats(pid) {
-                    results.push((*service, stats));
-                }
+        for (service, active) in &self.active_services {
+            if let Some(stats) = read_process_stats(active.pid) {
+                results.push((*service, stats));
             }
         }
         results
@@ -163,28 +162,73 @@ impl SlotSupervisor {
         });
     }
 
+    /// Resolve the full path to the binary for ExecStart.
+    /// Checks PATH, workspace target dirs, and optionally builds via cargo.
+    async fn resolve_binary(&mut self, service: ServiceId, cmd: &str) -> Result<String> {
+        // First check if the binary is on PATH
+        if let Ok(output) = tokio::process::Command::new("which")
+            .arg(cmd)
+            .output()
+            .await
+        {
+            if output.status.success() {
+                let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                return Ok(path);
+            }
+        }
+
+        // Check workspace target directories
+        if let Some(target_binary) = Self::find_binary_in_target(cmd) {
+            info!(
+                "{} not on PATH, found in workspace target: {}",
+                service.display_name(),
+                target_binary.display()
+            );
+            return Ok(target_binary.to_string_lossy().to_string());
+        }
+
+        // Attempt cargo build as last resort
+        if service.crate_name().is_some() {
+            info!(
+                "{} not found, attempting cargo build",
+                service.display_name()
+            );
+            self.emit_state(service, ServiceState::Building);
+            match self.cargo_build(service).await {
+                Ok(binary_path) => {
+                    return Ok(binary_path.to_string_lossy().to_string());
+                }
+                Err(build_err) => {
+                    error!(
+                        "Failed to build {}: {}",
+                        service.display_name(),
+                        build_err
+                    );
+                    anyhow::bail!(
+                        "binary '{}' not found, and build failed: {}",
+                        cmd,
+                        build_err
+                    );
+                }
+            }
+        }
+
+        anyhow::bail!("binary '{}' not found for {}", cmd, service.display_name())
+    }
+
     pub async fn start_service(&mut self, service: ServiceId) -> Result<()> {
         self.emit_state(service, ServiceState::Starting);
-
-        let logs_dir = self.persistence.slot_logs_dir(self.slot);
-        std::fs::create_dir_all(&logs_dir)?;
-        let log_file = logs_dir.join(format!("{}.log", service.name()));
 
         let (cmd, args, mut env) = self.service_command(service);
 
         // Load credentials from .env file and inject as environment variables.
-        // For EhashMint, map BITCOIND_RPC_* to EHASH_MINT__BITCOIN_RPC__* vars.
-        // All other vars from the file are passed through as-is (covers
-        // EHASH_MINT__SV2__AUTHORITY_SECRET_KEY, EHASH_MINT__MINT__MINT_SEED, etc.).
         if let Some(ref env_file_path) = self.slot_def.env_file {
             match credentials::load_env_file(env_file_path) {
                 Ok(file_vars) => {
                     if service == ServiceId::EhashMint {
-                        // Map BITCOIND_RPC_* -> EHASH_MINT__BITCOIN_RPC__* for the mint
                         let mapped = credentials::map_rpc_env_vars(&file_vars);
                         env.extend(mapped);
                     }
-                    // Pass all vars from the .env file through (covers secrets, seeds, keys)
                     env.extend(file_vars);
                 }
                 Err(e) => {
@@ -197,107 +241,80 @@ impl SlotSupervisor {
             }
         }
 
-        let spawn_result =
-            ProcessController::spawn(service, &cmd, &args, &env, None, log_file.clone()).await;
-
-        let spawn_result = match spawn_result {
-            Ok(controller) => Ok(controller),
+        // Resolve the full binary path for ExecStart
+        let binary_path = match self.resolve_binary(service, &cmd).await {
+            Ok(path) => path,
             Err(e) => {
-                // PATH lookup failed — check workspace target directories
-                let target_result = if let Some(target_binary) = Self::find_binary_in_target(&cmd) {
-                    info!(
-                        "{} not on PATH, found in workspace target: {}",
-                        service.display_name(),
-                        target_binary.display()
-                    );
-                    ProcessController::spawn(
-                        service,
-                        target_binary.to_str().unwrap(),
-                        &args,
-                        &env,
-                        None,
-                        log_file.clone(),
-                    )
-                    .await
-                    .ok()
-                } else {
-                    None
-                };
-
-                if let Some(controller) = target_result {
-                    Ok(controller)
-                } else if service.crate_name().is_some() {
-                    // Not in target/ either — attempt cargo build
-                    info!(
-                        "{} not found, attempting cargo build",
-                        service.display_name()
-                    );
-                    self.emit_state(service, ServiceState::Building);
-                    match self.cargo_build(service).await {
-                        Ok(binary_path) => {
-                            self.emit_state(service, ServiceState::Starting);
-                            ProcessController::spawn(
-                                service,
-                                binary_path.to_str().unwrap(),
-                                &args,
-                                &env,
-                                None,
-                                log_file.clone(),
-                            )
-                            .await
-                        }
-                        Err(build_err) => {
-                            error!(
-                                "Failed to build {}: {}",
-                                service.display_name(),
-                                build_err
-                            );
-                            Err(e.context(format!(
-                                "binary not found, and build failed: {build_err}"
-                            )))
-                        }
-                    }
-                } else {
-                    Err(e)
-                }
+                self.emit_state(service, ServiceState::Failed(e.to_string()));
+                return Err(e);
             }
         };
 
-        match spawn_result {
-            Ok(controller) => {
-                if let Some(port) = health_check_port(service, self.port_base) {
-                    let healthy =
-                        wait_healthy(service, port, Duration::from_secs(30)).await;
-                    if !healthy {
-                        warn!("{} health check failed", service.display_name());
-                        self.emit_state(
-                            service,
-                            ServiceState::Failed("Health check timed out".into()),
-                        );
-                        return Ok(());
-                    }
-                }
+        // Back to Starting state if we went through Building
+        self.emit_state(service, ServiceState::Starting);
 
-                // Register log file with tailer
-                let _ = self.tailer_tx.send(TailerCommand::Watch {
+        // Generate and install the systemd unit file
+        let description = format!(
+            "ehash slot {} - {}",
+            self.slot,
+            service.display_name()
+        );
+        let unit_content = systemd::generate_unit_file(
+            self.slot,
+            service,
+            self.slot_def.network,
+            &binary_path,
+            &args,
+            &env,
+            None,
+            &description,
+        );
+
+        systemd::install_unit(self.slot, service, &unit_content)
+            .await
+            .with_context(|| format!("failed to install systemd unit for {}", service.display_name()))?;
+
+        // Start the unit
+        if let Err(e) = systemd::start(self.slot, service).await {
+            self.emit_state(service, ServiceState::Failed(e.to_string()));
+            return Err(e);
+        }
+
+        // Health check
+        if let Some(port) = health_check_port(service, self.port_base) {
+            let healthy = wait_healthy(service, port, Duration::from_secs(30)).await;
+            if !healthy {
+                warn!("{} health check failed", service.display_name());
+                self.emit_state(
                     service,
-                    path: log_file,
-                });
-
-                self.processes.insert(service, controller);
-                self.emit_state(service, ServiceState::Running);
-                // Record success in restart tracker
-                if let Some(tracker) = self.restart_trackers.get_mut(&service) {
-                    tracker.record_success();
-                }
-                self.save_runtime_state();
-                info!("{} started successfully", service.display_name());
-            }
-            Err(e) => {
-                error!("Failed to start {}: {}", service.display_name(), e);
-                self.emit_state(service, ServiceState::Failed(e.to_string()));
+                    ServiceState::Failed("Health check timed out".into()),
+                );
+                // Stop the unit since it failed health check
+                let _ = systemd::stop(self.slot, service).await;
+                return Ok(());
             }
         }
+
+        // Get the PID for resource monitoring
+        let pid = systemd::main_pid(self.slot, service)
+            .await
+            .unwrap_or(0);
+
+        // Register with journal tailer
+        let _ = self.tailer_tx.send(TailerCommand::Watch {
+            service,
+            slot_id: self.slot,
+        });
+
+        self.active_services.insert(service, ActiveService { pid });
+        self.emit_state(service, ServiceState::Running);
+
+        // Record success in restart tracker
+        if let Some(tracker) = self.restart_trackers.get_mut(&service) {
+            tracker.record_success();
+        }
+        self.save_runtime_state();
+        info!("{} started successfully", service.display_name());
 
         Ok(())
     }
@@ -305,10 +322,8 @@ impl SlotSupervisor {
     pub async fn stop_service(&mut self, service: ServiceId) -> Result<()> {
         self.emit_state(service, ServiceState::Stopping);
 
-        if let Some(mut controller) = self.processes.remove(&service) {
-            let grace = service.stop_grace_period(self.slot_def.network);
-            controller.stop(grace).await?;
-        }
+        systemd::stop(self.slot, service).await?;
+        self.active_services.remove(&service);
 
         // Unregister log file from tailer
         let _ = self.tailer_tx.send(TailerCommand::Unwatch { service });
@@ -417,7 +432,7 @@ impl SlotSupervisor {
         let order = ServiceId::startup_order();
         for tier in order.into_iter().rev() {
             for service in tier {
-                if self.processes.contains_key(&service) {
+                if self.active_services.contains_key(&service) {
                     if let Err(e) = self.stop_service(service).await {
                         self.send_event(SlotEvent::Error {
                             slot: self.slot,
@@ -429,52 +444,51 @@ impl SlotSupervisor {
         }
     }
 
-    /// Adopt previously-running processes that survived a GUI restart.
-    /// These are tracked by PID only (no Child handle).
-    pub fn adopt_processes(
-        &mut self,
-        services: HashMap<ServiceId, ServiceRuntimeState>,
-    ) {
-        for (service_id, svc_state) in services {
-            let log_file = svc_state.log_file.clone();
-            let controller = ProcessController::adopt(service_id, svc_state.pid, log_file.clone());
-            self.processes.insert(service_id, controller);
-            self.emit_state(service_id, ServiceState::Running);
+    /// Recover services that are already running as systemd units from a previous session.
+    /// Queries systemd for active ehash-* units and re-registers them in the active_services map.
+    pub async fn recover_from_systemd(&mut self) {
+        for &service in ServiceId::ALL {
+            if systemd::is_active(self.slot, service).await {
+                if let Some(pid) = systemd::main_pid(self.slot, service).await {
+                    self.active_services
+                        .insert(service, ActiveService { pid });
+                    self.emit_state(service, ServiceState::Running);
 
-            // Register log file with tailer for adopted processes too
-            let _ = self.tailer_tx.send(TailerCommand::Watch {
-                service: service_id,
-                path: log_file,
-            });
+                    // Register with journal tailer
+                    let _ = self.tailer_tx.send(TailerCommand::Watch {
+                        service,
+                        slot_id: self.slot,
+                    });
 
-            info!(
-                "Adopted {} (PID {}) from previous session",
-                service_id.display_name(),
-                svc_state.pid
-            );
+                    info!(
+                        "Recovered {} from systemd (PID {})",
+                        service.display_name(),
+                        pid
+                    );
+                }
+            }
         }
     }
 
-    /// Build a RuntimeState from the current processes map and save it to disk.
+    /// Build a RuntimeState from the current active services and save it to disk.
     fn save_runtime_state(&self) {
         let data_dir = self.persistence.slot_data_dir(self.slot);
 
         let mut services = HashMap::new();
-        for (service_id, controller) in &self.processes {
-            if let Some(pid) = controller.pid() {
-                let port = health_check_port(*service_id, self.port_base);
-                services.insert(
-                    *service_id,
-                    ServiceRuntimeState {
-                        pid,
-                        port,
-                        state: ServiceState::Running,
-                        log_file: controller.log_file().clone(),
-                        started_at: Some(Utc::now()),
-                        log_offset: 0,
-                    },
-                );
-            }
+        for (service_id, active) in &self.active_services {
+            let port = health_check_port(*service_id, self.port_base);
+            let unit = systemd::unit_name(self.slot, *service_id);
+            services.insert(
+                *service_id,
+                ServiceRuntimeState {
+                    pid: active.pid,
+                    port,
+                    state: ServiceState::Running,
+                    log_file: std::path::PathBuf::from(format!("journal:{}", unit)),
+                    started_at: Some(Utc::now()),
+                    log_offset: 0,
+                },
+            );
         }
 
         let slot_state = SlotRuntimeState {
@@ -491,28 +505,25 @@ impl SlotSupervisor {
         }
     }
 
-    /// Save the final runtime state on shutdown (without killing processes).
+    /// Save the final runtime state on shutdown (systemd units persist independently).
     pub fn save_shutdown_state(&self) {
         let data_dir = self.persistence.slot_data_dir(self.slot);
 
         let mut services = HashMap::new();
-        for (service_id, controller) in &self.processes {
-            if let Some(pid) = controller.pid() {
-                if controller.is_alive() {
-                    let port = health_check_port(*service_id, self.port_base);
-                    services.insert(
-                        *service_id,
-                        ServiceRuntimeState {
-                            pid,
-                            port,
-                            state: ServiceState::Running,
-                            log_file: controller.log_file().clone(),
-                            started_at: Some(Utc::now()),
-                            log_offset: 0,
-                        },
-                    );
-                }
-            }
+        for (service_id, active) in &self.active_services {
+            let port = health_check_port(*service_id, self.port_base);
+            let unit = systemd::unit_name(self.slot, *service_id);
+            services.insert(
+                *service_id,
+                ServiceRuntimeState {
+                    pid: active.pid,
+                    port,
+                    state: ServiceState::Running,
+                    log_file: std::path::PathBuf::from(format!("journal:{}", unit)),
+                    started_at: Some(Utc::now()),
+                    log_offset: 0,
+                },
+            );
         }
 
         let slot_state = SlotRuntimeState {
@@ -843,7 +854,7 @@ pub async fn supervisor_task(
     event_tx: Sender<SlotEvent>,
     mut cmd_rx: tokio_mpsc::UnboundedReceiver<SlotCommand>,
     ctx: egui::Context,
-    recovered_services: Option<HashMap<ServiceId, ServiceRuntimeState>>,
+    _recovered_services: Option<HashMap<ServiceId, ServiceRuntimeState>>,
 ) {
     // Spawn the log tailer as a sibling task
     let (tailer_tx, tailer_rx) = tokio_mpsc::unbounded_channel::<TailerCommand>();
@@ -854,10 +865,8 @@ pub async fn supervisor_task(
     let mut supervisor =
         SlotSupervisor::new(slot, slot_def, port_base, persistence, event_tx.clone(), tailer_tx, ctx.clone());
 
-    // Adopt recovered processes from a previous session
-    if let Some(services) = recovered_services {
-        supervisor.adopt_processes(services);
-    }
+    // Instead of adopting processes by PID, query systemd for active units
+    supervisor.recover_from_systemd().await;
 
     // Death detection interval (2 seconds) and resource monitoring interval (5 seconds)
     let mut death_check = tokio::time::interval(Duration::from_secs(2));
@@ -898,14 +907,7 @@ pub async fn supervisor_task(
                 }
             }
             _ = death_check.tick() => {
-                let to_restart = supervisor.check_deaths();
-                for (service, delay) in to_restart {
-                    tokio::time::sleep(delay).await;
-                    info!("Auto-restarting {} for slot {}", service.display_name(), slot);
-                    if let Err(e) = supervisor.start_service(service).await {
-                        error!("Auto-restart failed for {}: {}", service.display_name(), e);
-                    }
-                }
+                supervisor.check_deaths().await;
             }
             _ = resource_check.tick() => {
                 let stats = supervisor.collect_resource_stats();
@@ -916,7 +918,7 @@ pub async fn supervisor_task(
                         stats: stat,
                     });
                 }
-                if !supervisor.processes.is_empty() {
+                if !supervisor.active_services.is_empty() {
                     ctx.request_repaint();
                 }
             }
