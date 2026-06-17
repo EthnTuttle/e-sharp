@@ -160,18 +160,37 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Check all tracked services for unexpected death.
-    pub async fn check_deaths(&mut self) {
-        let services: Vec<ServiceId> = self.active_services.keys().copied().collect();
+    /// Check all enabled services for state changes (deaths and recoveries).
+    pub async fn check_health(&mut self) {
+        for &service in ServiceId::ALL {
+            if !self.config.is_enabled(service) {
+                continue;
+            }
 
-        for service in services {
             let unit = self.config.unit_name(service);
-            if !systemd::is_active(&unit).await {
-                self.active_services.remove(&service);
-                self.emit_state(service, ServiceState::Failed("Process died".into()));
-                warn!("{} is no longer active", service.display_name());
+            let is_tracked = self.active_services.contains_key(&service);
 
-                let _ = self.tailer_tx.send(TailerCommand::Unwatch { service });
+            if is_tracked {
+                // Check for unexpected death
+                if !systemd::is_active(&unit).await {
+                    self.active_services.remove(&service);
+                    self.emit_state(service, ServiceState::Failed("Process died".into()));
+                    warn!("{} is no longer active", service.display_name());
+                    let _ = self.tailer_tx.send(TailerCommand::Unwatch { service });
+                }
+            } else {
+                // Check for recovery (service came up since last check)
+                if systemd::is_active(&unit).await {
+                    if let Some(pid) = systemd::main_pid(&unit).await {
+                        self.active_services.insert(service, ActiveService { pid });
+                        self.emit_state(service, ServiceState::Running);
+                        let _ = self.tailer_tx.send(TailerCommand::Watch {
+                            service,
+                            unit_name: unit.clone(),
+                        });
+                        info!("{} recovered (PID {})", service.display_name(), pid);
+                    }
+                }
             }
         }
     }
@@ -396,7 +415,7 @@ pub async fn supervisor_task(
                 }
             }
             _ = death_check.tick() => {
-                supervisor.check_deaths().await;
+                supervisor.check_health().await;
             }
             _ = resource_check.tick() => {
                 let stats = supervisor.collect_resource_stats();
