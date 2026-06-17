@@ -32,10 +32,6 @@ impl LogBuffer {
         self.lines.get(&service)
     }
 
-    pub fn clear(&mut self, service: ServiceId) {
-        self.lines.remove(&service);
-    }
-
     /// Export the current buffer for a service to a file.
     /// Returns the path written to on success.
     pub fn export(&self, service: ServiceId) -> Option<PathBuf> {

@@ -18,7 +18,6 @@ use crate::ui::log_viewer::LogBuffer;
 use crate::wallet::balance::empty_wallet;
 use crate::wallet::melt::MeltForm;
 use crate::wallet::task::{wallet_task, WalletCommand};
-use crate::wallet::tranche::TrancheState;
 use crate::forge::ForgeState;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -48,13 +47,9 @@ pub struct EhashGui {
     pub log_buffer: LogBuffer,
     pub wallet_state: WalletState,
     pub melt_form: MeltForm,
-    pub tranche_state: TrancheState,
     pub forge_state: ForgeState,
-    pub sync_status: Option<(f64, u64, u64)>,
     pub restart_required: Option<(ServiceId, String)>,
     pub last_error: Option<String>,
-    pub ln_operation_result: Option<(bool, String)>,
-    pub funding_address: Option<String>,
     pub persistence: std::sync::Arc<Persistence>,
     pub service_started_at: HashMap<ServiceId, Instant>,
     pub alerts: AlertRing,
@@ -122,13 +117,9 @@ impl EhashGui {
             log_buffer: LogBuffer::new(1000),
             wallet_state: empty_wallet(),
             melt_form: MeltForm::default(),
-            tranche_state: TrancheState::default(),
             forge_state: ForgeState::new(),
-            sync_status: None,
             restart_required: None,
             last_error: None,
-            ln_operation_result: None,
-            funding_address: None,
             persistence,
             service_started_at: HashMap::new(),
             alerts: AlertRing::new(),
@@ -170,7 +161,6 @@ impl EhashGui {
                         ServiceState::Failed(reason) => {
                             self.alerts.push(Alert {
                                 timestamp: Instant::now(),
-                                service,
                                 level: AlertLevel::Critical,
                                 message: format!("{} crashed: {}", service.display_name(), reason),
                             });
@@ -179,7 +169,6 @@ impl EhashGui {
                             if let Some(ServiceState::Failed(_)) = prev_state {
                                 self.alerts.push(Alert {
                                     timestamp: Instant::now(),
-                                    service,
                                     level: AlertLevel::Info,
                                     message: format!("{} recovered", service.display_name()),
                                 });
@@ -204,29 +193,6 @@ impl EhashGui {
                 }
                 Event::ConfigReloaded(new_config) => {
                     self.config = new_config;
-                }
-                Event::SyncProgress {
-                    progress,
-                    blocks,
-                    headers,
-                    synced: _,
-                } => {
-                    self.sync_status = Some((progress, blocks, headers));
-                }
-                Event::RestartRequired { service, reason } => {
-                    self.alerts.push(Alert {
-                        timestamp: Instant::now(),
-                        service,
-                        level: AlertLevel::Warning,
-                        message: format!("{} requires restart", service.display_name()),
-                    });
-                    self.restart_required = Some((service, reason));
-                }
-                Event::LnOperationResult { success, message } => {
-                    self.ln_operation_result = Some((success, message));
-                }
-                Event::FundingAddress(address) => {
-                    self.funding_address = Some(address);
                 }
             }
         }

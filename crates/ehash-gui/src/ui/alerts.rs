@@ -1,7 +1,5 @@
 use std::time::Instant;
 
-use crate::types::ServiceId;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AlertLevel {
     Info,
@@ -12,7 +10,6 @@ pub enum AlertLevel {
 #[derive(Debug, Clone)]
 pub struct Alert {
     pub timestamp: Instant,
-    pub service: ServiceId,
     pub level: AlertLevel,
     pub message: String,
 }
@@ -35,19 +32,6 @@ impl AlertRing {
             self.alerts.remove(0);
         }
         self.alerts.push(alert);
-    }
-
-    pub fn latest(&self) -> Option<&Alert> {
-        self.alerts.last()
-    }
-
-    /// Returns the most recent alert within the given duration.
-    pub fn latest_within(&self, duration: std::time::Duration) -> Option<&Alert> {
-        let now = Instant::now();
-        self.alerts
-            .iter()
-            .rev()
-            .find(|a| now.duration_since(a.timestamp) <= duration)
     }
 
     /// Returns the most critical recent alert within the given duration.

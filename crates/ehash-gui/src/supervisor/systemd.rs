@@ -2,23 +2,6 @@ use anyhow::{Context, Result};
 use tokio::process::Command;
 use tracing::{debug, info, warn};
 
-/// Run `systemctl --user daemon-reload`.
-pub async fn daemon_reload() -> Result<()> {
-    let output = Command::new("systemctl")
-        .args(["--user", "daemon-reload"])
-        .output()
-        .await
-        .context("failed to run systemctl --user daemon-reload")?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!("systemctl --user daemon-reload failed: {}", stderr);
-    }
-
-    info!("systemd user daemon reloaded");
-    Ok(())
-}
-
 /// Start a systemd user service by unit name (e.g. "bitcoind.service").
 pub async fn start(unit: &str) -> Result<()> {
     debug!("Running: systemctl --user start {}", unit);
@@ -54,25 +37,6 @@ pub async fn stop(unit: &str) -> Result<()> {
     }
 
     info!("Stopped systemd unit: {}", unit);
-    Ok(())
-}
-
-/// Restart a systemd user service by unit name.
-pub async fn restart(unit: &str) -> Result<()> {
-    debug!("Running: systemctl --user restart {}", unit);
-
-    let output = Command::new("systemctl")
-        .args(["--user", "restart", unit])
-        .output()
-        .await
-        .with_context(|| format!("failed to run systemctl --user restart {}", unit))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!("systemctl --user restart {} failed: {}", unit, stderr);
-    }
-
-    info!("Restarted systemd unit: {}", unit);
     Ok(())
 }
 
@@ -126,18 +90,3 @@ pub async fn main_pid(unit: &str) -> Option<u32> {
     }
 }
 
-/// Get the full status text of a systemd user service.
-pub async fn status_text(unit: &str) -> Result<String> {
-    debug!("Running: systemctl --user status {}", unit);
-
-    let output = Command::new("systemctl")
-        .args(["--user", "status", unit])
-        .output()
-        .await
-        .with_context(|| format!("failed to run systemctl --user status {}", unit))?;
-
-    // systemctl status returns non-zero for inactive services, but still
-    // produces useful output. We return stdout regardless of exit code.
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    Ok(stdout)
-}

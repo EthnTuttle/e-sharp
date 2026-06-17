@@ -1,6 +1,4 @@
 pub mod config;
-pub mod recovery;
-pub mod state;
 pub mod watcher;
 
 use std::path::PathBuf;
@@ -10,11 +8,9 @@ use directories::ProjectDirs;
 use tempfile::NamedTempFile;
 
 use self::config::AppConfig;
-use self::state::RuntimeState;
 
 pub struct Persistence {
     config_dir: PathBuf,
-    state_dir: PathBuf,
 }
 
 impl Persistence {
@@ -23,23 +19,16 @@ impl Persistence {
             .context("Failed to determine project directories")?;
 
         let config_dir = dirs.config_dir().to_path_buf();
-        let state_dir = dirs.data_local_dir().to_path_buf();
 
         std::fs::create_dir_all(&config_dir)?;
-        std::fs::create_dir_all(&state_dir)?;
 
         Ok(Self {
             config_dir,
-            state_dir,
         })
     }
 
     pub fn config_path(&self) -> PathBuf {
         self.config_dir.join("config.json")
-    }
-
-    pub fn state_path(&self) -> PathBuf {
-        self.state_dir.join("state.json")
     }
 
     pub fn load_config(&self) -> Result<AppConfig> {
@@ -54,20 +43,6 @@ impl Persistence {
 
     pub fn save_config(&self, config: &AppConfig) -> Result<()> {
         atomic_write(&self.config_path(), config)
-    }
-
-    pub fn load_state(&self) -> Result<RuntimeState> {
-        let path = self.state_path();
-        if path.exists() {
-            let content = std::fs::read_to_string(&path)?;
-            Ok(serde_json::from_str(&content)?)
-        } else {
-            Ok(RuntimeState::default())
-        }
-    }
-
-    pub fn save_state(&self, state: &RuntimeState) -> Result<()> {
-        atomic_write(&self.state_path(), state)
     }
 }
 

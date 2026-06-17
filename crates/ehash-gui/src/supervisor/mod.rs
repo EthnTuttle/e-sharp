@@ -1,11 +1,5 @@
-pub mod credentials;
-pub mod health;
 pub mod log_tailer;
 pub mod monitor;
-pub mod process;
-pub mod restart_policy;
-pub mod state_machine;
-pub mod sync_gate;
 pub mod systemd;
 
 use std::collections::HashMap;
@@ -260,7 +254,7 @@ pub async fn supervisor_task(
                     Command::StopAll => {
                         supervisor.stop_all().await;
                     }
-                    Command::RefreshWallet | Command::SaveShutdownState => {
+                    Command::SaveShutdownState => {
                         // Not handled by supervisor.
                     }
                 }

@@ -9,7 +9,6 @@ pub enum Command {
     StartAll,
     StopAll,
     RestartService(ServiceId),
-    RefreshWallet,
     SaveShutdownState,
 }
 
@@ -21,10 +20,6 @@ pub enum Event {
     Error { msg: String },
     ResourceUpdate { service: ServiceId, stats: ProcessStats },
     ConfigReloaded(AppConfig),
-    SyncProgress { progress: f64, blocks: u64, headers: u64, synced: bool },
-    RestartRequired { service: ServiceId, reason: String },
-    LnOperationResult { success: bool, message: String },
-    FundingAddress(String),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -53,7 +48,6 @@ pub struct NodeInfo {
 
 #[derive(Debug, Clone)]
 pub struct ChannelInfo {
-    pub channel_id: String,
     pub peer_node_id: String,
     pub capacity_sats: u64,
     pub local_balance_sats: u64,
@@ -96,6 +90,4 @@ pub enum KeysetLifecycle {
 pub struct PendingMelt {
     pub keyset_id: String,
     pub amount: u64,
-    pub invoice: String,
-    pub estimated_sats: u64,
 }

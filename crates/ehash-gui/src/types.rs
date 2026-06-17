@@ -57,15 +57,6 @@ impl ServiceId {
         }
     }
 
-    /// Returns the cargo package name if this service can be built from the workspace.
-    pub fn crate_name(&self) -> Option<&'static str> {
-        match self {
-            ServiceId::EhashMint => Some("ehash-mint"),
-            ServiceId::IrohTunnel => Some("ehash-iroh"),
-            _ => None,
-        }
-    }
-
     /// Returns the real systemd user unit name for this service.
     pub fn default_unit_name(&self) -> &'static str {
         match self {
@@ -107,13 +98,6 @@ pub enum ServiceState {
 impl ServiceState {
     pub fn is_running(&self) -> bool {
         matches!(self, ServiceState::Running)
-    }
-
-    pub fn is_transitioning(&self) -> bool {
-        matches!(
-            self,
-            ServiceState::Building | ServiceState::Starting | ServiceState::Stopping
-        )
     }
 
     pub fn can_start(&self) -> bool {
