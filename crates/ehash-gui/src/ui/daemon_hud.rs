@@ -18,6 +18,10 @@ pub struct DaemonMetrics {
     pub active_keysets: Option<u32>,
     pub connections: Option<u32>,
     pub difficulty: Option<String>,
+    pub iroh_node_id: Option<String>,
+    pub ldk_node_id: Option<String>,
+    pub ldk_listen_addr: Option<String>,
+    pub bolt12_offer: Option<String>,
 }
 
 impl DaemonMetrics {
@@ -150,6 +154,34 @@ impl DaemonMetrics {
             {
                 if let Ok(v) = n.parse::<u64>() {
                     m.shares_accepted = Some(v);
+                }
+            }
+        }
+        if m.iroh_node_id.is_none() {
+            if line.contains("Iroh endpoint bound") || line.contains("Iroh RPC endpoint started") {
+                if let Some(id) = extract_after(line, "node_id=") {
+                    m.iroh_node_id = Some(id.to_string());
+                }
+            }
+        }
+        if m.ldk_node_id.is_none() {
+            if line.contains("LDK node started") {
+                if let Some(id) = extract_after(line, "node_id=") {
+                    m.ldk_node_id = Some(id.to_string());
+                }
+            }
+        }
+        if m.ldk_listen_addr.is_none() {
+            if line.contains("Initializing LDK Lightning node") {
+                if let Some(addr) = extract_after(line, "listen_addr=") {
+                    m.ldk_listen_addr = Some(addr.to_string());
+                }
+            }
+        }
+        if m.bolt12_offer.is_none() {
+            if line.contains("BOLT12 offer created") {
+                if let Some(offer) = extract_after(line, "offer=") {
+                    m.bolt12_offer = Some(offer.to_string());
                 }
             }
         }
@@ -392,6 +424,10 @@ impl EhashGui {
                     ("Shares Minted", metrics.shares_accepted.map(|n| format!("{}", n))),
                     ("HTTP Port", Some(format!("{}", self.port_base_for_slot() + 10))),
                     ("SV2 Port", Some(format!("{}", self.port_base_for_slot() + 9))),
+                    ("Iroh NodeId", metrics.iroh_node_id.clone()),
+                    ("LDK NodeId", metrics.ldk_node_id.clone()),
+                    ("LDK P2P", metrics.ldk_listen_addr.clone()),
+                    ("BOLT12 Offer", metrics.bolt12_offer.clone()),
                 ]);
             }
             ServiceId::Mujina => {
