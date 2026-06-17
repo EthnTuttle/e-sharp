@@ -71,16 +71,6 @@ impl WizardStep {
     ];
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum MinerConnectivity {
-    RemoteIroh,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum OperatorConnectivity {
-    LocalOnly,
-    RemoteIroh,
-}
 
 /// Async operation status for UI display.
 #[derive(Debug, Clone)]
@@ -122,7 +112,6 @@ pub struct SetupWizard {
     pub bitcoind_rpc_url: String,
     pub bitcoind_cookie_path: String,
     pub bitcoind_status: AsyncStatus<BitcoindStatus>,
-    pub operator_connectivity: OperatorConnectivity,
     // Miner:
     pub remote_node_id: String,
     pub remote_relay_url: String,
@@ -158,7 +147,6 @@ impl SetupWizard {
             bitcoind_rpc_url: "http://127.0.0.1:8332".to_string(),
             bitcoind_cookie_path: String::new(),
             bitcoind_status: AsyncStatus::Idle,
-            operator_connectivity: OperatorConnectivity::RemoteIroh,
 
             remote_node_id: String::new(),
             remote_relay_url: String::new(),
@@ -539,22 +527,6 @@ impl SetupWizard {
             }
         });
 
-        ui.add_space(24.0);
-        ui.heading("Connectivity Mode");
-        ui.add_space(8.0);
-        ui.label("How should miners connect to your pool?");
-        ui.add_space(8.0);
-
-        ui.radio_value(
-            &mut self.operator_connectivity,
-            OperatorConnectivity::LocalOnly,
-            "Local only (LAN miners connect directly)",
-        );
-        ui.radio_value(
-            &mut self.operator_connectivity,
-            OperatorConnectivity::RemoteIroh,
-            "Remote via Iroh (NAT traversal for remote miners)",
-        );
     }
 
     fn render_miner_connection(&mut self, ui: &mut egui::Ui) {
