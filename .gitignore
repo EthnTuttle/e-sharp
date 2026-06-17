@@ -18,17 +18,9 @@ result-*
 .ehash-dev
 .claude/
 .opencode/
-opencode.json
 libexec/
 tests.log
 tests.log.bak
-
-# Android
-mobile/android/.gradle/
-mobile/android/build/
-mobile/android/gradle/wrapper/
-mobile/android/gradlew
-mobile/android/gradlew.bat
 
 # OS
 .DS_Store
