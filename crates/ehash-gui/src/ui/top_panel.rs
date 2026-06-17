@@ -1,6 +1,6 @@
 use eframe::egui;
 
-use crate::app::{ActiveView, EhashGui};
+use crate::app::EhashGui;
 use crate::types::{ServiceId, ServiceState};
 use crate::ui::setup_wizard::SetupWizard;
 
@@ -11,26 +11,7 @@ impl EhashGui {
                 ui.heading("Hashboard");
                 ui.separator();
 
-                if ui
-                    .selectable_label(matches!(self.active_view, ActiveView::Stack), "Stack")
-                    .clicked()
-                {
-                    self.active_view = ActiveView::Stack;
-                }
-
-                if ui
-                    .selectable_label(matches!(self.active_view, ActiveView::Mining), "Mining")
-                    .clicked()
-                {
-                    self.active_view = ActiveView::Mining;
-                }
-
-                if ui
-                    .selectable_label(matches!(self.active_view, ActiveView::Forge), "Forge")
-                    .clicked()
-                {
-                    self.active_view = ActiveView::Forge;
-                }
+                let _ = ui.selectable_label(true, "Stack");
 
                 // Right-aligned buttons
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

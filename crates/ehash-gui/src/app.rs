@@ -17,9 +17,7 @@ use crate::ui::alerts::{Alert, AlertLevel, AlertRing};
 use crate::ui::log_viewer::LogBuffer;
 use crate::ui::setup_wizard::SetupWizard;
 use crate::wallet::balance::empty_wallet;
-use crate::wallet::melt::MeltForm;
 use crate::wallet::task::{wallet_task, WalletCommand};
-use crate::forge::ForgeState;
 
 /// A pending confirmation dialog before executing a destructive command.
 #[derive(Debug, Clone)]
@@ -46,22 +44,10 @@ pub struct LnManagementForm {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ActiveView {
     Stack,
-    Mining,
-    Forge,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum ForgeSubTab {
-    Ingots,
-    Compact,
-    Cashout,
-    Tranches,
-    Node,
 }
 
 pub struct EhashGui {
     pub active_view: ActiveView,
-    pub forge_sub_tab: ForgeSubTab,
     pub selected_service: Option<ServiceId>,
     pub config: AppConfig,
     pub show_config: bool,
@@ -69,8 +55,6 @@ pub struct EhashGui {
     pub resource_stats: HashMap<ServiceId, ProcessStats>,
     pub log_buffer: LogBuffer,
     pub wallet_state: WalletState,
-    pub melt_form: MeltForm,
-    pub forge_state: ForgeState,
     pub restart_required: Option<(ServiceId, String)>,
     pub last_error: Option<String>,
     pub persistence: std::sync::Arc<Persistence>,
@@ -137,7 +121,6 @@ impl EhashGui {
 
         Self {
             active_view: ActiveView::Stack,
-            forge_sub_tab: ForgeSubTab::Ingots,
             selected_service: Some(ServiceId::Bitcoind),
             config,
             show_config: false,
@@ -145,8 +128,6 @@ impl EhashGui {
             resource_stats: HashMap::new(),
             log_buffer: LogBuffer::new(1000),
             wallet_state: empty_wallet(),
-            melt_form: MeltForm::default(),
-            forge_state: ForgeState::new(),
             restart_required: None,
             last_error: None,
             persistence,
@@ -410,8 +391,6 @@ impl eframe::App for EhashGui {
             ActiveView::Stack => {
                 self.render_left_panel(ctx);
             }
-            ActiveView::Mining => {}
-            ActiveView::Forge => {}
         }
 
         self.render_central_panel(ctx);

@@ -3487,7 +3487,6 @@ dependencies = [
  "libc",
  "nix",
  "notify",
- "refiner-fire",
  "reqwest 0.11.27",
  "secp256k1 0.28.2",
  "serde",
