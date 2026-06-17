@@ -1,4 +1,5 @@
 mod app;
+mod config;
 mod wallet_task;
 mod translator;
 mod ui;

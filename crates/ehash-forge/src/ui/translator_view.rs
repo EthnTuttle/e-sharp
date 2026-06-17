@@ -2,11 +2,26 @@
 
 use eframe::egui;
 
+use crate::config::ForgeConfig;
 use crate::translator::TranslatorStatus;
 
 /// Render the translator service monitor view.
-pub fn render(ui: &mut egui::Ui, status: &TranslatorStatus) {
+pub fn render(ui: &mut egui::Ui, status: &TranslatorStatus, config: &ForgeConfig) {
     ui.heading("Translator Monitor");
+    ui.add_space(8.0);
+
+    // Display configured HPub
+    if config.hpub.is_empty() {
+        ui.colored_label(
+            egui::Color32::from_rgb(200, 180, 60),
+            "Your HPub: (not set — configure in Settings)",
+        );
+    } else {
+        ui.horizontal(|ui| {
+            ui.strong("Your HPub:");
+            ui.monospace(&config.hpub);
+        });
+    }
     ui.add_space(8.0);
 
     // Service status indicator
