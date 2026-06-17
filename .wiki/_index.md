@@ -2,7 +2,7 @@
 
 > Repo-local knowledge base for the **e# (ehash) project**. Three areas: (A) **DevOps/deployment tooling** — building/packaging, systemd services, IaC, secrets, backups, observability, CI/CD; (B) **protocol & integration** — Lightning payment-receiving (BOLT12 + LNURL/Lightning Address); (C) **GUI tooling** — egui daemon manager (SSH/Iroh remote, multi-slot orchestration, process supervision).
 
-Last updated: 2026-06-16
+Last updated: 2026-06-17
 
 ## Scope
 
@@ -10,10 +10,10 @@ This wiki is **repo-specific** to the e# project at `/home/ethan/code/e#`. It is
 
 ## Statistics
 
-- Sources: 92 raw documents (82 articles, 10 repos)
-- Articles: 40 compiled wiki articles (35 concepts, 3 topics, 2 references)
+- Sources: 97 raw documents (87 articles, 10 repos)
+- Articles: 41 compiled wiki articles (36 concepts, 3 topics, 2 references)
 - Outputs: 16 generated artifacts (assessment, 2 playbooks, 9 plans, 1 ADR, 3 specs)
-- Last compiled: 2026-06-06
+- Last compiled: 2026-06-17
 
 ## Quick Navigation
 

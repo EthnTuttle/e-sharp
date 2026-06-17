@@ -2,7 +2,7 @@
 
 > Bounded ideas, each explainable in 1-3 pages.
 
-Last updated: 2026-06-05
+Last updated: 2026-06-17
 
 ## Contents
 
@@ -33,6 +33,12 @@ Last updated: 2026-06-05
 | File | Summary | Tags | Updated |
 |------|---------|------|---------|
 | [cashu-nut-compliance-checklist](cashu-nut-compliance-checklist.md) | Complete NUT compliance checklist for ecash mints: mandatory/optional classification, CDK auto-handling, pitfalls, testing paths | cashu, NUT, compliance, ecash | 2026-06-05 |
+
+### Tranche difficulty calibration & economics (2026-06-17)
+
+| File | Summary | Tags | Updated |
+|------|---------|------|---------|
+| [tranche-difficulty-band-calibration](tranche-difficulty-band-calibration.md) | Share probability math, SV2 difficulty semantics, absolute vs relative bands, balanced issuance calibration, 5-tranche design (Iron/Bronze/Silver/Gold/Firstfruit), attack surfaces, concrete hardware-class share rates | tranche, difficulty, calibration, share-probability, balanced-issuance, sv2 | 2026-06-17 |
 
 ### Tranche configuration UI/UX patterns (2026-06-06)
 
@@ -100,10 +106,12 @@ Last updated: 2026-06-05
 - **security**: secrets-management, reverse-proxy-and-network-exposure, ecash-mint-dos-threat-model, ecash-mint-rate-limiting-implementation, cashu-blind-authentication
 - **domain-ops**: bitcoin-lightning-mint-operations, stateful-data-backups-and-custody
 - **observability**: observability-and-logging
+- **tranche-calibration**: tranche-difficulty-band-calibration
 - **tranche-ui**: tranche-configuration-ui-patterns, tranche-configuration-mobile-patterns, financial-modeling-interface-evolution
 
 ## Recent Changes
 
+- 2026-06-17: 1 new concept article — tranche difficulty band calibration (5 research agents, 5 sources ingested: Rosenfeld 2011, Schrijvers et al. 2016, OCEAN DATUM vardiff, SV2 target formulas, Chang SWH 2020)
 - 2026-06-06: 3 new concept articles — tranche configuration UI patterns, mobile patterns, financial interface evolution (8 deep agents, 10 sources ingested)
 - 2026-06-05: 3 new concept articles — mining pool payout mathematics, payout attacks & risks, share tokenization landscape (5 agents, 8 sources)
 - 2026-06-05: 3 new concept articles — ecash mint DoS threat model, rate limiting implementation guide, Cashu blind authentication (NUT-21/22)

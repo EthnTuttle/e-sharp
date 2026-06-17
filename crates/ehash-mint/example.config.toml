@@ -126,6 +126,77 @@ path = "./ehash-mint.db"
 # # mock_coinbase_sats = 5000000000  # For testing: mock coinbase value
 
 # ============================================================================
+# LNURL / Lightning Address Configuration (optional)
+# ============================================================================
+# Enables a Lightning Address (user@domain) for receiving LN payments that
+# trigger keyset rotation. Requires [ldk] to be enabled.
+# The LNURL proxy (ehash-lnurl-proxy) connects via Iroh to call generate_bolt11.
+
+# [lnurl]
+# enabled = true
+# domain = "ln.example.com"           # Your Lightning Address domain
+# name = "mint"                       # user part: mint@ln.example.com
+# min_sendable_msat = 1000            # 1 sat minimum
+# max_sendable_msat = 10000000000     # 10M sats maximum
+# comment_allowed = 200               # LUD-12: max comment length (0 = disabled)
+
+# ============================================================================
+# Tranche Configuration
+# ============================================================================
+# Difficulty bands for share classification and token issuance.
+# Each tranche defines a range of difficulty_ratio (share_diff / network_diff).
+#
+# As network difficulty adjusts, bands auto-scale — each tranche represents a
+# consistent "share rarity tier" regardless of epoch.
+#
+# Fields:
+#   floor       - Minimum difficulty ratio (inclusive) for this band [0.0, 1.0]
+#   ceiling     - Maximum difficulty ratio (exclusive) for this band
+#   base_reward - Ehash minted per unit of delta above the floor
+#                 (supply compression: lower values at higher tiers)
+#   weight      - Redemption weight for weighted pool allocation at melt time
+#                 (higher weight = more sats per ehash token)
+#
+# The default is a single catch-all tranche. For mainnet, use 5 tranches:
+#
+# Hardware mapping (at network difficulty ~125T):
+#   Iron:       Bitaxe, Nerdminer (<2 TH/s)         ratio < 1e-10
+#   Bronze:     S9, S19, S21 singles (2-500 TH/s)   ratio 1e-10 to 4e-9
+#   Silver:     S21 farms (500 TH/s - 16 PH/s)      ratio 4e-9 to 1.3e-7
+#   Gold:       Medium farms (16-500 PH/s)           ratio 1.3e-7 to 4e-6
+#   Firstfruit: Large operations (500+ PH/s)         ratio 4e-6 to 1.0
+
+# [[tranches]]
+# floor = 0.0
+# ceiling = 1e-10
+# base_reward = 1000000
+# weight = 1
+#
+# [[tranches]]
+# floor = 1e-10
+# ceiling = 4e-9
+# base_reward = 200000
+# weight = 2
+#
+# [[tranches]]
+# floor = 4e-9
+# ceiling = 1.3e-7
+# base_reward = 40000
+# weight = 4
+#
+# [[tranches]]
+# floor = 1.3e-7
+# ceiling = 4e-6
+# base_reward = 8000
+# weight = 8
+#
+# [[tranches]]
+# floor = 4e-6
+# ceiling = 1.0
+# base_reward = 1600
+# weight = 16
+
+# ============================================================================
 # Logging Configuration
 # ============================================================================
 
@@ -135,45 +206,6 @@ level = "info"
 
 # Log format: "text" or "json"
 format = "text"
-
-# ============================================================================
-# Bitcoin RPC Configuration (optional)
-# ============================================================================
-# Enables orphan detection and confirmation tracking for solo mining mode.
-
-# [bitcoin_rpc]
-# host = "127.0.0.1"
-# port = 18443
-# user = "bitcoin"
-# password = "bitcoin"
-
-# ============================================================================
-# LDK Lightning Node Configuration (optional)
-# ============================================================================
-# Enables Lightning melt payouts (pool mining mode).
-# Requires [bitcoin_rpc] to also be configured.
-
-# [ldk]
-# enabled = true
-# network = "regtest"
-# storage_dir = "./ldk-data"
-# listen_host = "0.0.0.0"
-# listen_port = 9735
-# fee_percent = 0.01
-# min_fee = 10
-
-# ============================================================================
-# Keyset Lifecycle Configuration (optional)
-# ============================================================================
-# Controls keyset state machine timing and payout parameters.
-
-# [keyset]
-# coinbase_maturity_blocks = 100
-# melting_expiry_blocks = 2016
-# ln_liquidity_threshold_sats = 1000000
-# mint_fee_percent = 2.0
-# default_min_melt_sats = 1000
-# state_check_interval_secs = 60
 
 # ============================================================================
 # Environment Variable Overrides
