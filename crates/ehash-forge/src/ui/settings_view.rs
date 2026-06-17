@@ -8,7 +8,6 @@ use crate::config::ForgeConfig;
 #[derive(Debug, Clone)]
 pub struct SettingsForm {
     pub mint_url: String,
-    pub hpub: String,
     /// Status message after save attempt.
     pub status_message: Option<(String, bool)>,
 }
@@ -18,7 +17,6 @@ impl SettingsForm {
     pub fn from_config(config: &ForgeConfig) -> Self {
         Self {
             mint_url: config.mint_url.clone(),
-            hpub: config.hpub.clone(),
             status_message: None,
         }
     }
@@ -27,7 +25,7 @@ impl SettingsForm {
     pub fn save(&mut self) {
         let config = ForgeConfig {
             mint_url: self.mint_url.clone(),
-            hpub: self.hpub.clone(),
+            hpub: String::new(),
         };
 
         match config.save() {
@@ -42,7 +40,7 @@ impl SettingsForm {
 }
 
 /// Render the settings view.
-pub fn render(ui: &mut egui::Ui, form: &mut SettingsForm) {
+pub fn render(ui: &mut egui::Ui, form: &mut SettingsForm, wallet_hpub: Option<&str>) {
     ui.heading("Settings");
     ui.add_space(8.0);
 
@@ -54,19 +52,23 @@ pub fn render(ui: &mut egui::Ui, form: &mut SettingsForm) {
     ui.strong("Mint URL");
     ui.add_space(2.0);
     ui.text_edit_singleline(&mut form.mint_url);
-    ui.add_space(8.0);
+    ui.add_space(12.0);
 
-    // HPub field
+    // HPub display (read-only, derived from wallet key)
     ui.strong("HPub (Hash Public Key)");
     ui.add_space(2.0);
-    ui.label(
-        egui::RichText::new("Your public key for share attribution in the SV2 translator.")
-            .weak(),
-    );
-    ui.add_space(2.0);
-    let hpub_edit = egui::TextEdit::singleline(&mut form.hpub)
-        .hint_text("Enter your hash public key for share attribution");
-    ui.add(hpub_edit);
+    if let Some(hpub) = wallet_hpub {
+        ui.horizontal(|ui| {
+            ui.monospace(hpub);
+            if ui.small_button("copy").clicked() {
+                ui.ctx().copy_text(hpub.to_string());
+            }
+        });
+        ui.add_space(2.0);
+        ui.weak("Derived from wallet key. Use this in your SV2 translator config.");
+    } else {
+        ui.weak("No wallet loaded — generate one from the onboarding screen.");
+    }
     ui.add_space(16.0);
 
     // Save button

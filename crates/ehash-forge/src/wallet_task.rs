@@ -1,6 +1,7 @@
 //! Wallet background task — polls mint for balance/keysets/tranches every 5s.
 //!
-//! Simplified version of hashboard's wallet/task.rs — no LDK/node_info fetching.
+//! Handles wallet key management, token minting (NUT-20), send/receive,
+//! and melt operations via the ehash-cli library.
 
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
@@ -8,12 +9,12 @@ use std::time::Duration;
 
 use eframe::egui;
 use tokio::sync::mpsc as tokio_mpsc;
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 
 use ehash_cli::melt::{calculate_meltable_balance, KeysetLifecycleInfo, TrancheConfigResponse};
-use ehash_cli::mint::token_store_path;
-use ehash_cli::wallet::wallet_path;
-use ehash_cli::{select_proofs_for_amount, stored_proof_to_melt, MintClient, TokenStore};
+use ehash_cli::mint::{token_store_path, MintRedeemer, StoredProof};
+use ehash_cli::wallet::{self, wallet_path, Wallet};
+use ehash_cli::{select_proofs_for_amount, stored_proof_to_melt, MintClient, QuoteState, TokenStore};
 
 use crate::translator::TranslatorStatus;
 
@@ -28,6 +29,18 @@ pub enum WalletCommand {
         amount: u64,
         invoice: String,
     },
+    /// Generate a new wallet keypair.
+    GenerateWallet,
+    /// Import a wallet from hex-encoded secret key.
+    ImportWallet { hex_key: String },
+    /// Mint all pending PAID quotes into tokens.
+    MintAllQuotes,
+    /// Mint a single quote by ID.
+    MintQuote { quote_id: String },
+    /// Send tokens (export as cashuB string).
+    SendTokens { amount: u64 },
+    /// Receive tokens (import from cashuB string).
+    ReceiveToken { token_str: String },
 }
 
 /// Events sent from the background task to the UI.
@@ -39,6 +52,16 @@ pub enum WalletEvent {
     TranslatorStatus(TranslatorStatus),
     /// Error message.
     Error(String),
+    /// Wallet key loaded successfully.
+    WalletLoaded { hpub: String },
+    /// No wallet key found — onboarding needed.
+    WalletMissing,
+    /// Token minting succeeded.
+    MintSuccess { amount: u64, count: usize },
+    /// Token send succeeded.
+    SendSuccess { token: String },
+    /// Token receive succeeded.
+    ReceiveSuccess { amount: u64 },
 }
 
 /// Keyset lifecycle state (mirrors ehash-gui's KeysetLifecycle).
@@ -76,12 +99,22 @@ pub struct TrancheConfig {
     pub melting_expiry_blocks: u64,
 }
 
+/// A pending PAID quote ready to be minted.
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct PendingQuote {
+    pub quote_id: String,
+    pub amount: u64,
+    pub created_at: u64,
+}
+
 /// Aggregate wallet state sent to the UI.
 #[derive(Debug, Clone)]
 pub struct WalletState {
     pub total_balance: u64,
     pub keysets: Vec<KeysetBalance>,
     pub tranche_config: Option<TrancheConfig>,
+    pub pending_quotes: Vec<PendingQuote>,
     pub loading: bool,
 }
 
@@ -91,6 +124,7 @@ impl Default for WalletState {
             total_balance: 0,
             keysets: Vec::new(),
             tranche_config: None,
+            pending_quotes: Vec::new(),
             loading: true,
         }
     }
@@ -99,7 +133,8 @@ impl Default for WalletState {
 /// Runs the wallet background task.
 ///
 /// Periodically polls the mint for keyset lifecycle info and reads the local
-/// token store to build wallet state. Also handles melt commands.
+/// token store to build wallet state. Handles wallet key management, minting,
+/// send/receive, and melt commands.
 pub async fn wallet_task(
     mint_url: String,
     event_tx: Sender<WalletEvent>,
@@ -108,13 +143,31 @@ pub async fn wallet_task(
 ) {
     let client = MintClient::new(&mint_url);
 
-    // Determine token store path
-    let token_path = match wallet_path() {
-        Ok(wp) => token_store_path(&wp),
+    // Determine wallet and token store paths
+    let wallet_file_path = match wallet_path() {
+        Ok(wp) => wp,
         Err(e) => {
-            tracing::warn!("Could not determine wallet path, using fallback: {}", e);
+            warn!("Could not determine wallet path, using fallback: {}", e);
             let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-            PathBuf::from(home).join(".ehash").join("tokens.json")
+            PathBuf::from(home).join(".ehash").join("wallet.json")
+        }
+    };
+    let token_path = token_store_path(&wallet_file_path);
+
+    // Try to load existing wallet key
+    let mut wallet: Option<Wallet> = match wallet::load_wallet_from(&wallet_file_path) {
+        Ok(w) => {
+            let hpub = w.public_key_hpub();
+            info!(hpub = %hpub, "Wallet loaded");
+            let _ = event_tx.send(WalletEvent::WalletLoaded { hpub });
+            ctx.request_repaint();
+            Some(w)
+        }
+        Err(_) => {
+            info!("No wallet key found, onboarding required");
+            let _ = event_tx.send(WalletEvent::WalletMissing);
+            ctx.request_repaint();
+            None
         }
     };
 
@@ -124,7 +177,7 @@ pub async fn wallet_task(
     loop {
         tokio::select! {
             _ = poll_interval.tick() => {
-                let state = refresh_wallet_state(&client, &token_path).await;
+                let state = refresh_wallet_state(&client, &token_path, wallet.as_ref()).await;
                 let _ = event_tx.send(WalletEvent::StateUpdate(state));
                 ctx.request_repaint();
             }
@@ -132,13 +185,69 @@ pub async fn wallet_task(
                 match cmd {
                     Some(WalletCommand::RefreshBalance) => {
                         debug!("Manual wallet refresh requested");
-                        let state = refresh_wallet_state(&client, &token_path).await;
+                        let state = refresh_wallet_state(&client, &token_path, wallet.as_ref()).await;
                         let _ = event_tx.send(WalletEvent::StateUpdate(state));
                         ctx.request_repaint();
                     }
                     Some(WalletCommand::ExecuteMelt { keyset_id, amount, invoice }) => {
                         info!(keyset_id = %keyset_id, amount, "Executing melt");
                         handle_melt(&client, &token_path, &event_tx, &ctx, keyset_id, amount, invoice).await;
+                    }
+                    Some(WalletCommand::GenerateWallet) => {
+                        let w = Wallet::generate();
+                        match wallet::save_wallet_to(&w, &wallet_file_path) {
+                            Ok(()) => {
+                                let hpub = w.public_key_hpub();
+                                info!(hpub = %hpub, "Wallet generated");
+                                let _ = event_tx.send(WalletEvent::WalletLoaded { hpub });
+                                wallet = Some(w);
+                            }
+                            Err(e) => {
+                                let _ = event_tx.send(WalletEvent::Error(format!("Failed to save wallet: {}", e)));
+                            }
+                        }
+                        ctx.request_repaint();
+                    }
+                    Some(WalletCommand::ImportWallet { hex_key }) => {
+                        match Wallet::from_hex(&hex_key) {
+                            Ok(w) => match wallet::save_wallet_to(&w, &wallet_file_path) {
+                                Ok(()) => {
+                                    let hpub = w.public_key_hpub();
+                                    info!(hpub = %hpub, "Wallet imported");
+                                    let _ = event_tx.send(WalletEvent::WalletLoaded { hpub });
+                                    wallet = Some(w);
+                                }
+                                Err(e) => {
+                                    let _ = event_tx.send(WalletEvent::Error(format!("Failed to save wallet: {}", e)));
+                                }
+                            },
+                            Err(e) => {
+                                let _ = event_tx.send(WalletEvent::Error(format!("Invalid key: {}", e)));
+                            }
+                        }
+                        ctx.request_repaint();
+                    }
+                    Some(WalletCommand::MintAllQuotes) => {
+                        if let Some(ref w) = wallet {
+                            handle_mint_all(&client, &mint_url, &token_path, w, &event_tx, &ctx).await;
+                        } else {
+                            let _ = event_tx.send(WalletEvent::Error("Wallet not initialized".to_string()));
+                            ctx.request_repaint();
+                        }
+                    }
+                    Some(WalletCommand::MintQuote { quote_id }) => {
+                        if let Some(ref w) = wallet {
+                            handle_mint_quote(&client, &mint_url, &token_path, w, &quote_id, &event_tx, &ctx).await;
+                        } else {
+                            let _ = event_tx.send(WalletEvent::Error("Wallet not initialized".to_string()));
+                            ctx.request_repaint();
+                        }
+                    }
+                    Some(WalletCommand::SendTokens { amount }) => {
+                        handle_send(&wallet_file_path, &mint_url, amount, &event_tx, &ctx).await;
+                    }
+                    Some(WalletCommand::ReceiveToken { token_str }) => {
+                        handle_receive(&wallet_file_path, &token_str, &event_tx, &ctx).await;
                     }
                     None => {
                         info!("Wallet command channel closed, exiting wallet task");
@@ -151,7 +260,7 @@ pub async fn wallet_task(
 }
 
 /// Fetch current wallet state from the mint and local token store.
-async fn refresh_wallet_state(client: &MintClient, token_path: &PathBuf) -> WalletState {
+async fn refresh_wallet_state(client: &MintClient, token_path: &PathBuf, wallet: Option<&Wallet>) -> WalletState {
     // Load local token store
     let token_store = match TokenStore::load(token_path) {
         Ok(ts) => ts,
@@ -181,10 +290,33 @@ async fn refresh_wallet_state(client: &MintClient, token_path: &PathBuf) -> Wall
         }
     };
 
+    // Query pending PAID quotes (requires wallet for NUT-28 auth)
+    let pending_quotes = if let Some(w) = wallet {
+        match client.query_quotes_by_pubkey(w, Some("ehash"), QuoteState::Paid).await {
+            Ok(quotes) => quotes
+                .iter()
+                .map(|q| PendingQuote {
+                    quote_id: q.quote.clone(),
+                    amount: q.amount,
+                    created_at: q.created_at
+                        .map(|dt| dt.timestamp() as u64)
+                        .unwrap_or(0),
+                })
+                .collect(),
+            Err(e) => {
+                debug!("Could not query pending quotes: {}", e);
+                Vec::new()
+            }
+        }
+    } else {
+        Vec::new()
+    };
+
     WalletState {
         total_balance,
         keysets,
         tranche_config,
+        pending_quotes,
         loading: false,
     }
 }
@@ -273,6 +405,196 @@ fn build_keyset_balances_local(token_store: &TokenStore) -> Vec<KeysetBalance> {
         .collect()
 }
 
+/// Handle minting all pending PAID quotes.
+async fn handle_mint_all(
+    client: &MintClient,
+    mint_url: &str,
+    token_path: &PathBuf,
+    wallet: &Wallet,
+    event_tx: &Sender<WalletEvent>,
+    ctx: &egui::Context,
+) {
+    let quotes = match client.query_quotes_by_pubkey(wallet, Some("ehash"), QuoteState::Paid).await {
+        Ok(q) => q,
+        Err(e) => {
+            let _ = event_tx.send(WalletEvent::Error(format!("Failed to fetch quotes: {}", e)));
+            ctx.request_repaint();
+            return;
+        }
+    };
+
+    if quotes.is_empty() {
+        let _ = event_tx.send(WalletEvent::Error("No PAID quotes to mint".to_string()));
+        ctx.request_repaint();
+        return;
+    }
+
+    let redeemer = MintRedeemer::new(mint_url);
+
+    let keyset_id = match redeemer.get_ehash_keyset_id().await {
+        Ok(id) => id,
+        Err(e) => {
+            let _ = event_tx.send(WalletEvent::Error(format!("Failed to get keyset: {}", e)));
+            ctx.request_repaint();
+            return;
+        }
+    };
+
+    let keys = match redeemer.get_keyset_keys(&keyset_id).await {
+        Ok(k) => k,
+        Err(e) => {
+            let _ = event_tx.send(WalletEvent::Error(format!("Failed to get keys: {}", e)));
+            ctx.request_repaint();
+            return;
+        }
+    };
+
+    let mut total_amount = 0u64;
+    let mut total_count = 0usize;
+    let mut token_store = TokenStore::load(token_path).unwrap_or_default();
+
+    for quote in &quotes {
+        match redeemer.mint_tokens(quote, keyset_id, &keys, wallet).await {
+            Ok(proofs) => {
+                let minted: u64 = proofs.iter().map(|p| u64::from(p.amount)).sum();
+                let stored: Vec<StoredProof> = proofs
+                    .iter()
+                    .map(|p| StoredProof::from_proof(p, mint_url))
+                    .collect();
+                token_store.add_proofs(stored);
+                total_amount += minted;
+                total_count += 1;
+            }
+            Err(e) => {
+                warn!(quote_id = %quote.quote, error = %e, "Failed to mint quote");
+            }
+        }
+    }
+
+    if total_count > 0 {
+        if let Err(e) = token_store.save(token_path) {
+            error!("Failed to save token store after minting: {}", e);
+        }
+        let _ = event_tx.send(WalletEvent::MintSuccess { amount: total_amount, count: total_count });
+    } else {
+        let _ = event_tx.send(WalletEvent::Error("All quote minting attempts failed".to_string()));
+    }
+
+    // Refresh state
+    let state = refresh_wallet_state(client, token_path, Some(wallet)).await;
+    let _ = event_tx.send(WalletEvent::StateUpdate(state));
+    ctx.request_repaint();
+}
+
+/// Handle minting a single quote by ID.
+async fn handle_mint_quote(
+    client: &MintClient,
+    mint_url: &str,
+    token_path: &PathBuf,
+    wallet: &Wallet,
+    quote_id: &str,
+    event_tx: &Sender<WalletEvent>,
+    ctx: &egui::Context,
+) {
+    let quotes = match client.query_quotes_by_pubkey(wallet, Some("ehash"), QuoteState::Paid).await {
+        Ok(q) => q,
+        Err(e) => {
+            let _ = event_tx.send(WalletEvent::Error(format!("Failed to fetch quotes: {}", e)));
+            ctx.request_repaint();
+            return;
+        }
+    };
+
+    let quote = match quotes.iter().find(|q| q.quote == quote_id) {
+        Some(q) => q,
+        None => {
+            let _ = event_tx.send(WalletEvent::Error(format!("Quote {} not found or not PAID", quote_id)));
+            ctx.request_repaint();
+            return;
+        }
+    };
+
+    let redeemer = MintRedeemer::new(mint_url);
+    let keyset_id = match redeemer.get_ehash_keyset_id().await {
+        Ok(id) => id,
+        Err(e) => {
+            let _ = event_tx.send(WalletEvent::Error(format!("Failed to get keyset: {}", e)));
+            ctx.request_repaint();
+            return;
+        }
+    };
+    let keys = match redeemer.get_keyset_keys(&keyset_id).await {
+        Ok(k) => k,
+        Err(e) => {
+            let _ = event_tx.send(WalletEvent::Error(format!("Failed to get keys: {}", e)));
+            ctx.request_repaint();
+            return;
+        }
+    };
+
+    match redeemer.mint_tokens(quote, keyset_id, &keys, wallet).await {
+        Ok(proofs) => {
+            let minted: u64 = proofs.iter().map(|p| u64::from(p.amount)).sum();
+            let mut token_store = TokenStore::load(token_path).unwrap_or_default();
+            let stored: Vec<StoredProof> = proofs
+                .iter()
+                .map(|p| StoredProof::from_proof(p, mint_url))
+                .collect();
+            token_store.add_proofs(stored);
+            if let Err(e) = token_store.save(token_path) {
+                error!("Failed to save token store: {}", e);
+            }
+            let _ = event_tx.send(WalletEvent::MintSuccess { amount: minted, count: 1 });
+        }
+        Err(e) => {
+            let _ = event_tx.send(WalletEvent::Error(format!("Mint failed: {}", e)));
+        }
+    }
+
+    let state = refresh_wallet_state(client, token_path, Some(wallet)).await;
+    let _ = event_tx.send(WalletEvent::StateUpdate(state));
+    ctx.request_repaint();
+}
+
+/// Handle sending tokens (export as cashuB string).
+async fn handle_send(
+    wallet_file_path: &PathBuf,
+    mint_url: &str,
+    amount: u64,
+    event_tx: &Sender<WalletEvent>,
+    ctx: &egui::Context,
+) {
+    match ehash_cli::send::execute(wallet_file_path, amount, None, Some(mint_url)).await {
+        Ok(token) => {
+            info!(amount, "Send tokens created");
+            let _ = event_tx.send(WalletEvent::SendSuccess { token });
+        }
+        Err(e) => {
+            let _ = event_tx.send(WalletEvent::Error(format!("Send failed: {}", e)));
+        }
+    }
+    ctx.request_repaint();
+}
+
+/// Handle receiving tokens (import from cashuB string).
+async fn handle_receive(
+    wallet_file_path: &PathBuf,
+    token_str: &str,
+    event_tx: &Sender<WalletEvent>,
+    ctx: &egui::Context,
+) {
+    match ehash_cli::receive::execute(wallet_file_path, token_str).await {
+        Ok(amount) => {
+            info!(amount, "Tokens received");
+            let _ = event_tx.send(WalletEvent::ReceiveSuccess { amount });
+        }
+        Err(e) => {
+            let _ = event_tx.send(WalletEvent::Error(format!("Receive failed: {}", e)));
+        }
+    }
+    ctx.request_repaint();
+}
+
 /// Handle a melt command: create quote, select proofs, execute melt.
 async fn handle_melt(
     client: &MintClient,
@@ -353,7 +675,7 @@ async fn handle_melt(
             }
 
             // Refresh and send updated state
-            let state = refresh_wallet_state(client, token_path).await;
+            let state = refresh_wallet_state(client, token_path, None).await;
             let _ = event_tx.send(WalletEvent::StateUpdate(state));
             ctx.request_repaint();
         }

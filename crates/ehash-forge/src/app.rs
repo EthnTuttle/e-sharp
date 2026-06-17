@@ -9,6 +9,9 @@ use crate::config::ForgeConfig;
 use crate::translator::TranslatorStatus;
 use crate::ui;
 use crate::ui::cashout_view::MeltForm;
+use crate::ui::onboarding_view::OnboardingForm;
+use crate::ui::receive_view::ReceiveForm;
+use crate::ui::send_view::SendForm;
 use crate::ui::settings_view::SettingsForm;
 use crate::wallet_task::{WalletCommand, WalletEvent, WalletState};
 
@@ -16,6 +19,9 @@ use crate::wallet_task::{WalletCommand, WalletEvent, WalletState};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveTab {
     Wallet,
+    Mint,
+    Send,
+    Receive,
     Cashout,
     Tranches,
     Translator,
@@ -30,8 +36,16 @@ pub struct ForgeApp {
     forge_view: ForgeView,
     previous_balance: Option<u64>,
     melt_form: MeltForm,
+    send_form: SendForm,
+    receive_form: ReceiveForm,
+    onboarding_form: OnboardingForm,
     settings_form: SettingsForm,
     config: ForgeConfig,
+
+    /// Whether the wallet key is loaded and ready.
+    wallet_initialized: bool,
+    /// The wallet's hpub (set after key is loaded).
+    wallet_hpub: Option<String>,
 
     /// Receiver for wallet events from the background task.
     event_rx: mpsc::Receiver<WalletEvent>,
@@ -86,8 +100,13 @@ impl ForgeApp {
             forge_view: ForgeView::new(),
             previous_balance: None,
             melt_form: MeltForm::default(),
+            send_form: SendForm::default(),
+            receive_form: ReceiveForm::default(),
+            onboarding_form: OnboardingForm::default(),
             settings_form,
             config,
+            wallet_initialized: false,
+            wallet_hpub: None,
             event_rx,
             wallet_cmd_tx: cmd_tx,
             _runtime: runtime,
@@ -107,6 +126,32 @@ impl ForgeApp {
                 }
                 WalletEvent::Error(msg) => {
                     tracing::warn!("Wallet error: {}", msg);
+                    self.onboarding_form.error_message = Some(msg.clone());
+                    // If we're on the receive tab, show error there too
+                    if self.active_tab == ActiveTab::Receive {
+                        self.receive_form.status = Some(
+                            crate::ui::receive_view::ReceiveStatus::Error(msg),
+                        );
+                    }
+                }
+                WalletEvent::WalletLoaded { hpub } => {
+                    self.wallet_initialized = true;
+                    self.wallet_hpub = Some(hpub);
+                }
+                WalletEvent::WalletMissing => {
+                    self.wallet_initialized = false;
+                    self.wallet_hpub = None;
+                }
+                WalletEvent::MintSuccess { amount, count } => {
+                    tracing::info!(amount, count, "Mint success");
+                }
+                WalletEvent::SendSuccess { token } => {
+                    self.send_form.last_token = Some(token);
+                }
+                WalletEvent::ReceiveSuccess { amount } => {
+                    self.receive_form.status = Some(
+                        crate::ui::receive_view::ReceiveStatus::Success(amount),
+                    );
                 }
             }
         }
@@ -197,9 +242,20 @@ impl eframe::App for ForgeApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.process_events();
 
+        // If wallet is not initialized, show onboarding instead of normal UI
+        if !self.wallet_initialized {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui::onboarding_view::render(ui, &mut self.onboarding_form, &self.wallet_cmd_tx);
+            });
+            return;
+        }
+
         egui::TopBottomPanel::top("tab_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.active_tab, ActiveTab::Wallet, "Wallet");
+                ui.selectable_value(&mut self.active_tab, ActiveTab::Mint, "Mint");
+                ui.selectable_value(&mut self.active_tab, ActiveTab::Send, "Send");
+                ui.selectable_value(&mut self.active_tab, ActiveTab::Receive, "Receive");
                 ui.selectable_value(&mut self.active_tab, ActiveTab::Cashout, "Cashout");
                 ui.selectable_value(&mut self.active_tab, ActiveTab::Tranches, "Tranches");
                 ui.selectable_value(&mut self.active_tab, ActiveTab::Translator, "Translator");
@@ -210,11 +266,36 @@ impl eframe::App for ForgeApp {
         });
 
         egui::CentralPanel::default().show(ctx, |ui| {
+            // Show hpub header on wallet-related tabs
+            if matches!(self.active_tab, ActiveTab::Wallet | ActiveTab::Mint | ActiveTab::Send | ActiveTab::Receive) {
+                if let Some(ref hpub) = self.wallet_hpub {
+                    ui.horizontal(|ui| {
+                        ui.weak("hpub:");
+                        ui.monospace(hpub);
+                        if ui.small_button("copy").clicked() {
+                            ui.ctx().copy_text(hpub.clone());
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+                }
+            }
+
             match self.active_tab {
                 ActiveTab::Wallet => {
                     let snapshot = self.build_snapshot();
                     let events = self.forge_view.show(ui, &snapshot);
                     self.handle_forge_events(events);
+                }
+                ActiveTab::Mint => {
+                    ui::mint_view::render(ui, &self.wallet_state, &self.wallet_cmd_tx);
+                }
+                ActiveTab::Send => {
+                    ui::send_view::render(ui, &self.wallet_state, &mut self.send_form, &self.wallet_cmd_tx);
+                }
+                ActiveTab::Receive => {
+                    ui::receive_view::render(ui, &mut self.receive_form, &self.wallet_cmd_tx);
                 }
                 ActiveTab::Cashout => {
                     ui::cashout_view::render(ui, &self.wallet_state, &mut self.melt_form, &self.wallet_cmd_tx);
@@ -226,7 +307,7 @@ impl eframe::App for ForgeApp {
                     ui::translator_view::render(ui, &self.translator_status, &self.config);
                 }
                 ActiveTab::Settings => {
-                    ui::settings_view::render(ui, &mut self.settings_form);
+                    ui::settings_view::render(ui, &mut self.settings_form, self.wallet_hpub.as_deref());
                 }
             }
         });
