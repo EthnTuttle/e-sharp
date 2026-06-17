@@ -7,5 +7,6 @@ pub fn empty_wallet() -> WalletState {
         pending_melt: None,
         tranche_config: None,
         node_info: None,
+        ldk_action_result: None,
     }
 }

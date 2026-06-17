@@ -82,6 +82,12 @@ pub enum Event {
     SetupComplete,
 }
 
+#[derive(Debug, Clone)]
+pub enum LdkActionResult {
+    Success(String),
+    Error(String),
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct WalletState {
     pub total_balance: u64,
@@ -89,6 +95,7 @@ pub struct WalletState {
     pub pending_melt: Option<PendingMelt>,
     pub tranche_config: Option<TrancheConfig>,
     pub node_info: Option<NodeInfo>,
+    pub ldk_action_result: Option<LdkActionResult>,
 }
 
 #[derive(Debug, Clone)]
@@ -108,6 +115,7 @@ pub struct NodeInfo {
 
 #[derive(Debug, Clone)]
 pub struct ChannelInfo {
+    pub user_channel_id: String,
     pub peer_node_id: String,
     pub capacity_sats: u64,
     pub local_balance_sats: u64,

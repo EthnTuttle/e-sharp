@@ -21,6 +21,28 @@ use crate::wallet::melt::MeltForm;
 use crate::wallet::task::{wallet_task, WalletCommand};
 use crate::forge::ForgeState;
 
+/// A pending confirmation dialog before executing a destructive command.
+#[derive(Debug, Clone)]
+pub struct ConfirmDialog {
+    pub title: String,
+    pub message: String,
+    pub command: Command,
+}
+
+/// Form state for LN channel management in the Stack view.
+#[derive(Debug, Clone, Default)]
+pub struct LnManagementForm {
+    pub connect_node_id: String,
+    pub connect_address: String,
+    pub open_node_id: String,
+    pub open_address: String,
+    pub open_amount_sats: String,
+    pub open_push_msat: String,
+    pub funding_address: Option<String>,
+    pub action_status: Option<String>,
+    pub action_is_error: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ActiveView {
     Stack,
@@ -55,6 +77,8 @@ pub struct EhashGui {
     pub service_started_at: HashMap<ServiceId, Instant>,
     pub alerts: AlertRing,
     pub setup_wizard: Option<SetupWizard>,
+    pub confirm_dialog: Option<ConfirmDialog>,
+    pub ln_form: LnManagementForm,
 
     event_rx: Receiver<Event>,
     cmd_tx: tokio_mpsc::UnboundedSender<Command>,
@@ -129,6 +153,8 @@ impl EhashGui {
             service_started_at: HashMap::new(),
             alerts: AlertRing::new(),
             setup_wizard: None,
+            confirm_dialog: None,
+            ln_form: LnManagementForm::default(),
             event_rx,
             cmd_tx,
             wallet_cmd_tx,
@@ -188,7 +214,24 @@ impl EhashGui {
                 Event::LogLine { service, line } => {
                     self.log_buffer.push(service, line);
                 }
-                Event::WalletUpdate(state) => {
+                Event::WalletUpdate(mut state) => {
+                    if let Some(result) = state.ldk_action_result.take() {
+                        match &result {
+                            crate::channels::LdkActionResult::Success(msg) => {
+                                self.ln_form.action_status = Some(msg.clone());
+                                self.ln_form.action_is_error = false;
+                                if msg.starts_with("bc1") || msg.starts_with("tb1") {
+                                    self.ln_form.funding_address = Some(msg.clone());
+                                }
+                            }
+                            crate::channels::LdkActionResult::Error(msg) => {
+                                self.ln_form.action_status = Some(msg.clone());
+                                self.ln_form.action_is_error = true;
+                            }
+                        }
+                    } else {
+                        self.ln_form.action_status = None;
+                    }
                     self.wallet_state = state;
                 }
                 Event::Error { msg } => {

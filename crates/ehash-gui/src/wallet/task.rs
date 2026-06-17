@@ -15,7 +15,7 @@ use ehash_cli::melt::{calculate_meltable_balance, KeysetLifecycleInfo, TrancheCo
 use ehash_cli::mint::token_store_path;
 use ehash_cli::wallet::wallet_path;
 
-use crate::channels::{ChannelInfo, Event, KeysetBalance, KeysetLifecycle, NodeInfo, PendingMelt, TrancheConfig, TrancheDisplay, WalletState};
+use crate::channels::{ChannelInfo, Event, KeysetBalance, KeysetLifecycle, LdkActionResult, NodeInfo, PendingMelt, TrancheConfig, TrancheDisplay, WalletState};
 
 /// Commands sent from the UI to the wallet background task.
 #[derive(Debug, Clone)]
@@ -28,6 +28,23 @@ pub enum WalletCommand {
         amount: u64,
         invoice: String,
     },
+    /// Connect to a Lightning peer.
+    ConnectPeer { node_id: String, address: String },
+    /// Open a Lightning channel.
+    OpenChannel {
+        node_id: String,
+        address: String,
+        amount_sats: u64,
+        push_msat: Option<u64>,
+    },
+    /// Close a Lightning channel.
+    CloseChannel {
+        user_channel_id: String,
+        counterparty_node_id: String,
+        force: bool,
+    },
+    /// Fetch the on-chain funding address.
+    GetFundingAddress,
 }
 
 /// Runs the wallet background task.
@@ -41,6 +58,14 @@ pub async fn wallet_task(
     ctx: egui::Context,
 ) {
     let client = MintClient::new(&mint_url);
+
+    // Derive LDK web port from mint URL (convention: mint_port + 2)
+    let ldk_web_port: u16 = mint_url
+        .rsplit(':')
+        .next()
+        .and_then(|p| p.trim_end_matches('/').parse::<u16>().ok())
+        .map(|p| p + 2)
+        .unwrap_or(8094);
 
     // Determine the token store path from the wallet path
     let token_path = match wallet_path() {
@@ -73,6 +98,22 @@ pub async fn wallet_task(
                     Some(WalletCommand::ExecuteMelt { keyset_id, amount, invoice }) => {
                         info!(keyset_id = %keyset_id, amount, "Executing melt");
                         handle_melt(&client, &token_path, &event_tx, &ctx, keyset_id, amount, invoice).await;
+                    }
+                    Some(WalletCommand::ConnectPeer { node_id, address }) => {
+                        let result = handle_ldk_connect(ldk_web_port, &node_id, &address).await;
+                        send_ldk_result(&client, &token_path, &event_tx, &ctx, result).await;
+                    }
+                    Some(WalletCommand::OpenChannel { node_id, address, amount_sats, push_msat }) => {
+                        let result = handle_ldk_open(ldk_web_port, &node_id, &address, amount_sats, push_msat).await;
+                        send_ldk_result(&client, &token_path, &event_tx, &ctx, result).await;
+                    }
+                    Some(WalletCommand::CloseChannel { user_channel_id, counterparty_node_id, force }) => {
+                        let result = handle_ldk_close(ldk_web_port, &user_channel_id, &counterparty_node_id, force).await;
+                        send_ldk_result(&client, &token_path, &event_tx, &ctx, result).await;
+                    }
+                    Some(WalletCommand::GetFundingAddress) => {
+                        let result = handle_ldk_get_address(ldk_web_port).await;
+                        send_ldk_result(&client, &token_path, &event_tx, &ctx, result).await;
                     }
                     None => {
                         // Channel closed, exit the task
@@ -127,6 +168,7 @@ async fn refresh_wallet_state(client: &MintClient, token_path: &PathBuf) -> Wall
         pending_melt: None,
         tranche_config,
         node_info,
+        ldk_action_result: None,
     }
 }
 
@@ -239,15 +281,31 @@ async fn fetch_ldk_info(web_port: u16) -> (Option<String>, Vec<ChannelInfo>, u64
     {
         Ok(resp) => {
             let body: serde_json::Value = resp.json().await.unwrap_or_default();
-            let chans: Vec<ChannelInfo> = body
-                .as_array()
+            let arr = body["channels"].as_array().or_else(|| body.as_array());
+            let chans: Vec<ChannelInfo> = arr
                 .unwrap_or(&vec![])
                 .iter()
                 .map(|ch| ChannelInfo {
-                    peer_node_id: ch["peer_node_id"].as_str().unwrap_or("").to_string(),
+                    user_channel_id: ch["user_channel_id"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_string(),
+                    peer_node_id: ch["counterparty_node_id"]
+                        .as_str()
+                        .or_else(|| ch["peer_node_id"].as_str())
+                        .unwrap_or("")
+                        .to_string(),
                     capacity_sats: ch["capacity_sats"].as_u64().unwrap_or(0),
-                    local_balance_sats: ch["local_balance_sats"].as_u64().unwrap_or(0),
-                    remote_balance_sats: ch["remote_balance_sats"].as_u64().unwrap_or(0),
+                    local_balance_sats: ch["local_balance_msat"]
+                        .as_u64()
+                        .map(|m| m / 1000)
+                        .or_else(|| ch["local_balance_sats"].as_u64())
+                        .unwrap_or(0),
+                    remote_balance_sats: ch["inbound_capacity_msat"]
+                        .as_u64()
+                        .map(|m| m / 1000)
+                        .or_else(|| ch["remote_balance_sats"].as_u64())
+                        .unwrap_or(0),
                     is_usable: ch["is_usable"].as_bool().unwrap_or(false),
                 })
                 .collect();
@@ -340,11 +398,12 @@ async fn handle_melt(
         amount,
     };
     let _ = event_tx.send(Event::WalletUpdate(WalletState {
-        total_balance: 0, // will be corrected on next refresh
+        total_balance: 0,
         keysets: Vec::new(),
         pending_melt: Some(pending),
         tranche_config: None,
         node_info: None,
+        ldk_action_result: None,
     }));
     ctx.request_repaint();
 
@@ -433,5 +492,130 @@ fn send_melt_error(event_tx: &Sender<Event>, ctx: &egui::Context, msg: &str) {
         msg: msg.to_string(),
     });
     ctx.request_repaint();
+}
+
+/// Send an LDK action result + refreshed wallet state.
+async fn send_ldk_result(
+    client: &MintClient,
+    token_path: &PathBuf,
+    event_tx: &Sender<Event>,
+    ctx: &egui::Context,
+    result: LdkActionResult,
+) {
+    let mut state = refresh_wallet_state(client, token_path).await;
+    state.ldk_action_result = Some(result);
+    let _ = event_tx.send(Event::WalletUpdate(state));
+    ctx.request_repaint();
+}
+
+async fn handle_ldk_connect(web_port: u16, node_id: &str, address: &str) -> LdkActionResult {
+    let url = format!("http://127.0.0.1:{}/v1/ldk/peers/connect", web_port);
+    let body = serde_json::json!({ "node_id": node_id, "address": address });
+
+    match reqwest::Client::new()
+        .post(&url)
+        .json(&body)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
+            LdkActionResult::Success(format!("Connected to {}", &node_id[..12.min(node_id.len())]))
+        }
+        Ok(resp) => {
+            let text = resp.text().await.unwrap_or_default();
+            LdkActionResult::Error(format!("Connect failed: {}", text))
+        }
+        Err(e) => LdkActionResult::Error(format!("Connect failed: {}", e)),
+    }
+}
+
+async fn handle_ldk_open(
+    web_port: u16,
+    node_id: &str,
+    address: &str,
+    amount_sats: u64,
+    push_msat: Option<u64>,
+) -> LdkActionResult {
+    let url = format!("http://127.0.0.1:{}/v1/ldk/channels/open", web_port);
+    let mut body = serde_json::json!({
+        "node_id": node_id,
+        "address": address,
+        "amount_sats": amount_sats,
+    });
+    if let Some(push) = push_msat {
+        body["push_msat"] = serde_json::json!(push);
+    }
+
+    match reqwest::Client::new()
+        .post(&url)
+        .json(&body)
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
+            LdkActionResult::Success(format!("Channel opening ({} sats)", amount_sats))
+        }
+        Ok(resp) => {
+            let text = resp.text().await.unwrap_or_default();
+            LdkActionResult::Error(format!("Open channel failed: {}", text))
+        }
+        Err(e) => LdkActionResult::Error(format!("Open channel failed: {}", e)),
+    }
+}
+
+async fn handle_ldk_close(
+    web_port: u16,
+    user_channel_id: &str,
+    counterparty_node_id: &str,
+    force: bool,
+) -> LdkActionResult {
+    let url = format!("http://127.0.0.1:{}/v1/ldk/channels/close", web_port);
+    let body = serde_json::json!({
+        "user_channel_id": user_channel_id,
+        "counterparty_node_id": counterparty_node_id,
+        "force": force,
+    });
+
+    match reqwest::Client::new()
+        .post(&url)
+        .json(&body)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
+            let label = if force { "Force closing" } else { "Closing" };
+            LdkActionResult::Success(format!("{} channel", label))
+        }
+        Ok(resp) => {
+            let text = resp.text().await.unwrap_or_default();
+            LdkActionResult::Error(format!("Close failed: {}", text))
+        }
+        Err(e) => LdkActionResult::Error(format!("Close failed: {}", e)),
+    }
+}
+
+async fn handle_ldk_get_address(web_port: u16) -> LdkActionResult {
+    let url = format!("http://127.0.0.1:{}/v1/ldk/wallet/address", web_port);
+
+    match reqwest::Client::new()
+        .get(&url)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            let addr = body["address"].as_str().unwrap_or("unknown").to_string();
+            LdkActionResult::Success(addr)
+        }
+        Ok(resp) => {
+            let text = resp.text().await.unwrap_or_default();
+            LdkActionResult::Error(format!("Get address failed: {}", text))
+        }
+        Err(e) => LdkActionResult::Error(format!("Get address failed: {}", e)),
+    }
 }
 
