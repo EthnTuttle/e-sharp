@@ -4,6 +4,13 @@ use anyhow::{bail, Result};
 use tokio::process::Command;
 use tracing::{debug, info, warn};
 
+/// Fork subdirectories with their own Cargo workspace and target/ dir.
+const FORK_TARGET_DIRS: &[&str] = &[
+    "forks/sv2-apps/miner-apps",
+    "forks/sv2-apps/pool-apps",
+    "forks/mujina",
+];
+
 /// Result of searching for a binary on the system.
 #[derive(Debug, Clone)]
 pub struct BinaryInfo {
@@ -78,6 +85,25 @@ pub async fn locate_binary(name: &str) -> Option<BinaryInfo> {
                     info.path.display()
                 );
                 return Some(info);
+            }
+        }
+
+        // 6. Try fork workspaces that build into their own target/ dirs
+        for fork_target in FORK_TARGET_DIRS {
+            for profile in &["release", "debug"] {
+                let fork_path = workspace_root
+                    .join(fork_target)
+                    .join("target")
+                    .join(profile)
+                    .join(name);
+                if let Some(info) = try_path(&fork_path, DiscoverySource::LocalBuild).await {
+                    info!(
+                        "Found {} in fork build at {}",
+                        name,
+                        info.path.display()
+                    );
+                    return Some(info);
+                }
             }
         }
     }
