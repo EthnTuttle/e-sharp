@@ -67,16 +67,18 @@ pub async fn locate_binary(name: &str) -> Option<BinaryInfo> {
         }
     }
 
-    // 5. Try <workspace_root>/target/release/
+    // 5. Try <workspace_root>/target/release/ then target/debug/
     if let Some(workspace_root) = find_workspace_root() {
-        let local_path = workspace_root.join("target").join("release").join(name);
-        if let Some(info) = try_path(&local_path, DiscoverySource::LocalBuild).await {
-            info!(
-                "Found {} in local build at {}",
-                name,
-                info.path.display()
-            );
-            return Some(info);
+        for profile in &["release", "debug"] {
+            let local_path = workspace_root.join("target").join(profile).join(name);
+            if let Some(info) = try_path(&local_path, DiscoverySource::LocalBuild).await {
+                info!(
+                    "Found {} in local build at {}",
+                    name,
+                    info.path.display()
+                );
+                return Some(info);
+            }
         }
     }
 
@@ -89,45 +91,6 @@ pub fn is_nixos() -> bool {
     std::env::var("NIX_PROFILES").is_ok() || std::path::Path::new("/etc/nixos").exists()
 }
 
-/// Build a binary from source using `cargo build --release`.
-/// Returns the path to the built binary on success.
-pub async fn build_from_source(name: &str) -> Result<BinaryInfo> {
-    let workspace_root = find_workspace_root()
-        .ok_or_else(|| anyhow::anyhow!("could not locate workspace root (Cargo.toml with [workspace])"))?;
-
-    let (package, bin_name) = match name {
-        "ehash-mint" => ("ehash-mint", "ehash-mint"),
-        "translator-sv2" => ("translator_sv2", "translator_sv2"),
-        "iroh-tunnel" => ("ehash-iroh", "iroh-tunnel"),
-        other => bail!("unknown binary '{}' — cannot determine crate to build", other),
-    };
-
-    info!("Building {} (package={}, bin={}) from source at {}", name, package, bin_name, workspace_root.display());
-
-    let output = Command::new("cargo")
-        .args(["build", "--release", "-p", package, "--bin", bin_name])
-        .current_dir(&workspace_root)
-        .output()
-        .await
-        .map_err(|e| anyhow::anyhow!("failed to spawn cargo: {}", e))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let last_lines: String = stderr.lines().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
-        bail!("cargo build failed:\n{}", last_lines);
-    }
-
-    let binary_path = workspace_root.join("target").join("release").join(bin_name);
-    let version = get_version(&binary_path).await;
-
-    info!("Successfully built {} at {}", name, binary_path.display());
-
-    Ok(BinaryInfo {
-        path: binary_path,
-        version,
-        source: DiscoverySource::LocalBuild,
-    })
-}
 
 /// Validate that a user-provided path is an executable binary.
 pub async fn validate_binary(path: &PathBuf, expected_name: &str) -> Result<BinaryInfo> {

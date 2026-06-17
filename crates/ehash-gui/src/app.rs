@@ -223,7 +223,7 @@ impl EhashGui {
                                     ),
                                 };
                             }
-                            "translator-sv2" => {
+                            "ehash-translator" => {
                                 wizard.translator_binary = match info {
                                     Some(i) => crate::ui::setup_wizard::AsyncStatus::Success(i),
                                     None => crate::ui::setup_wizard::AsyncStatus::Failed(
@@ -240,50 +240,6 @@ impl EhashGui {
                                 };
                             }
                             _ => {}
-                        }
-                    }
-                }
-                Event::BuildFromSourceResult { name, result } => {
-                    if let Some(wizard) = &mut self.setup_wizard {
-                        match result {
-                            Ok(info) => {
-                                match name.as_str() {
-                                    "ehash-mint" => {
-                                        wizard.mint_build_status =
-                                            crate::ui::setup_wizard::AsyncStatus::Success(());
-                                        wizard.mint_binary =
-                                            crate::ui::setup_wizard::AsyncStatus::Success(info);
-                                    }
-                                    "translator-sv2" => {
-                                        wizard.translator_build_status =
-                                            crate::ui::setup_wizard::AsyncStatus::Success(());
-                                        wizard.translator_binary =
-                                            crate::ui::setup_wizard::AsyncStatus::Success(info);
-                                    }
-                                    "iroh-tunnel" => {
-                                        wizard.tunnel_build_status =
-                                            crate::ui::setup_wizard::AsyncStatus::Success(());
-                                        wizard.tunnel_binary =
-                                            crate::ui::setup_wizard::AsyncStatus::Success(info);
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            Err(e) => match name.as_str() {
-                                "ehash-mint" => {
-                                    wizard.mint_build_status =
-                                        crate::ui::setup_wizard::AsyncStatus::Failed(e);
-                                }
-                                "translator-sv2" => {
-                                    wizard.translator_build_status =
-                                        crate::ui::setup_wizard::AsyncStatus::Failed(e);
-                                }
-                                "iroh-tunnel" => {
-                                    wizard.tunnel_build_status =
-                                        crate::ui::setup_wizard::AsyncStatus::Failed(e);
-                                }
-                                _ => {}
-                            },
                         }
                     }
                 }
@@ -352,9 +308,6 @@ impl eframe::App for EhashGui {
                 match action {
                     crate::ui::setup_wizard::WizardAction::DiscoverBinaries(names) => {
                         self.send_command(Command::DiscoverBinaries { names });
-                    }
-                    crate::ui::setup_wizard::WizardAction::BuildFromSource { name } => {
-                        self.send_command(Command::BuildFromSource { name });
                     }
                     crate::ui::setup_wizard::WizardAction::TestBitcoindRpc { url, cookie_path } => {
                         self.send_command(Command::TestBitcoindRpc { url, cookie_path });

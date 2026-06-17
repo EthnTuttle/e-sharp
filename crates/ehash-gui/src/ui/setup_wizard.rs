@@ -10,7 +10,6 @@ use crate::supervisor::systemd::UnitFileState;
 #[derive(Debug, Clone)]
 pub enum WizardAction {
     DiscoverBinaries(Vec<String>),
-    BuildFromSource { name: String },
     TestBitcoindRpc { url: String, cookie_path: Option<PathBuf> },
     TestIrohConnection { node_id: String, relay_url: String },
     WriteAndLaunch {
@@ -112,9 +111,6 @@ pub struct SetupWizard {
     pub mint_binary: AsyncStatus<BinaryInfo>,
     pub translator_binary: AsyncStatus<BinaryInfo>,
     pub tunnel_binary: AsyncStatus<BinaryInfo>,
-    pub mint_build_status: AsyncStatus<()>,
-    pub translator_build_status: AsyncStatus<()>,
-    pub tunnel_build_status: AsyncStatus<()>,
     pub is_nixos: bool,
     pub manual_mint_path: String,
     pub manual_translator_path: String,
@@ -153,9 +149,6 @@ impl SetupWizard {
             mint_binary: AsyncStatus::Idle,
             translator_binary: AsyncStatus::Idle,
             tunnel_binary: AsyncStatus::Idle,
-            mint_build_status: AsyncStatus::Idle,
-            translator_build_status: AsyncStatus::Idle,
-            tunnel_build_status: AsyncStatus::Idle,
             is_nixos: crate::supervisor::discovery::is_nixos(),
             manual_mint_path: String::new(),
             manual_translator_path: String::new(),
@@ -383,7 +376,7 @@ impl SetupWizard {
         ui.add_space(8.0);
 
         // translator binary
-        self.render_binary_row(ui, "translator-sv2", BinarySlot::Translator);
+        self.render_binary_row(ui, "ehash-translator", BinarySlot::Translator);
         ui.add_space(8.0);
 
         // iroh-tunnel binary (only for miners or if operator wants remote)
@@ -397,27 +390,6 @@ impl SetupWizard {
             BinarySlot::Mint => self.mint_binary.is_success(),
             BinarySlot::Translator => self.translator_binary.is_success(),
             BinarySlot::Tunnel => self.tunnel_binary.is_success(),
-        };
-        let is_building = match slot {
-            BinarySlot::Mint => matches!(self.mint_build_status, AsyncStatus::InProgress),
-            BinarySlot::Translator => {
-                matches!(self.translator_build_status, AsyncStatus::InProgress)
-            }
-            BinarySlot::Tunnel => matches!(self.tunnel_build_status, AsyncStatus::InProgress),
-        };
-        let build_error: Option<String> = match slot {
-            BinarySlot::Mint => match &self.mint_build_status {
-                AsyncStatus::Failed(e) => Some(e.clone()),
-                _ => None,
-            },
-            BinarySlot::Translator => match &self.translator_build_status {
-                AsyncStatus::Failed(e) => Some(e.clone()),
-                _ => None,
-            },
-            BinarySlot::Tunnel => match &self.tunnel_build_status {
-                AsyncStatus::Failed(e) => Some(e.clone()),
-                _ => None,
-            },
         };
 
         ui.group(|ui| {
@@ -474,40 +446,8 @@ impl SetupWizard {
                 }
             });
 
+            // Manual path override
             if !is_success {
-                ui.add_space(4.0);
-
-                ui.horizontal(|ui| {
-                    if is_building {
-                        ui.spinner();
-                        ui.label("Building from source...");
-                    } else {
-                        if ui.button("Build from source").clicked() {
-                            self.actions.push(WizardAction::BuildFromSource {
-                                name: name.to_string(),
-                            });
-                            match slot {
-                                BinarySlot::Mint => {
-                                    self.mint_build_status = AsyncStatus::InProgress;
-                                }
-                                BinarySlot::Translator => {
-                                    self.translator_build_status = AsyncStatus::InProgress;
-                                }
-                                BinarySlot::Tunnel => {
-                                    self.tunnel_build_status = AsyncStatus::InProgress;
-                                }
-                            }
-                        }
-
-                        if let Some(ref err) = build_error {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(255, 100, 100),
-                                format!("Build failed: {}", err),
-                            );
-                        }
-                    }
-                });
-
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label("Manual path:");
@@ -939,11 +879,11 @@ impl SetupWizard {
             let names = match &self.role {
                 Some(Role::Operator) => vec![
                     "ehash-mint".to_string(),
-                    "translator-sv2".to_string(),
+                    "ehash-translator".to_string(),
                 ],
                 Some(Role::Miner) => vec![
                     "ehash-mint".to_string(),
-                    "translator-sv2".to_string(),
+                    "ehash-translator".to_string(),
                     "iroh-tunnel".to_string(),
                 ],
                 None => vec![],
