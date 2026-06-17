@@ -107,14 +107,18 @@ pub async fn check_bitcoind_rpc(
     })
 }
 
-/// Try to find the bitcoind cookie file at the standard location.
+/// Try to find the bitcoind cookie file.
 ///
-/// Checks based on chain parameter:
-/// - `None` or `"main"` → `~/.bitcoin/.cookie`
-/// - `"test"` → `~/.bitcoin/testnet3/.cookie`
-/// - `"signet"` → `~/.bitcoin/signet/.cookie`
-/// - `"regtest"` → `~/.bitcoin/regtest/.cookie`
-pub fn detect_cookie_path(chain: Option<&str>) -> Option<PathBuf> {
+/// Strategy:
+/// 1. Parse `-datadir=` from a running bitcoind systemd unit (user or system)
+/// 2. Fall back to standard `~/.bitcoin/` locations based on chain
+pub async fn detect_cookie_path(chain: Option<&str>) -> Option<PathBuf> {
+    // Try systemd unit first (user, then system)
+    if let Some(path) = cookie_from_systemd_unit("bitcoind.service").await {
+        return Some(path);
+    }
+
+    // Fall back to standard locations
     let home = std::env::var("HOME").ok().map(PathBuf::from)?;
     let bitcoin_dir = home.join(".bitcoin");
 
@@ -133,4 +137,56 @@ pub fn detect_cookie_path(chain: Option<&str>) -> Option<PathBuf> {
         debug!("No cookie file found at {}", cookie.display());
         None
     }
+}
+
+/// Extract the cookie path from a running bitcoind systemd unit by parsing its
+/// `-datadir=` argument, then searching for `.cookie` in that directory tree.
+async fn cookie_from_systemd_unit(unit: &str) -> Option<PathBuf> {
+    // Try --user first, then system
+    for args in [
+        vec!["--user", "show", "--property=ExecStart", unit],
+        vec!["show", "--property=ExecStart", unit],
+    ] {
+        let output = tokio::process::Command::new("systemctl")
+            .args(&args)
+            .output()
+            .await
+            .ok()?;
+
+        if !output.status.success() {
+            continue;
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        if let Some(datadir) = parse_datadir_from_exec_start(&stdout) {
+            // Look for .cookie directly in datadir, then in chain subdirs
+            let direct = PathBuf::from(&datadir).join(".cookie");
+            if direct.exists() {
+                debug!("Found cookie via systemd unit at {}", direct.display());
+                return Some(direct);
+            }
+            for subdir in &["", "signet", "testnet3", "regtest"] {
+                let path = if subdir.is_empty() {
+                    PathBuf::from(&datadir).join(".cookie")
+                } else {
+                    PathBuf::from(&datadir).join(subdir).join(".cookie")
+                };
+                if path.exists() {
+                    debug!("Found cookie via systemd unit at {}", path.display());
+                    return Some(path);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_datadir_from_exec_start(exec_start_line: &str) -> Option<String> {
+    // ExecStart property format contains argv with flags like -datadir=/path
+    for segment in exec_start_line.split_whitespace() {
+        if let Some(dir) = segment.strip_prefix("-datadir=") {
+            return Some(dir.trim_end_matches(';').to_string());
+        }
+    }
+    None
 }

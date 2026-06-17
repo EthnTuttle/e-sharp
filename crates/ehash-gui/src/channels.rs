@@ -20,6 +20,7 @@ pub enum Command {
     // Wizard commands
     RunSetupDetection,
     DiscoverBinaries { names: Vec<String> },
+    DetectCookiePath,
     TestBitcoindRpc { url: String, cookie_path: Option<PathBuf> },
     TestIrohConnection { node_id: String, relay_url: String },
     WriteUnitsAndLaunch {
@@ -52,6 +53,7 @@ pub enum Event {
     // Wizard events
     SetupNeeded(bool),
     BinaryDiscovered { name: String, info: Option<BinaryInfo> },
+    CookiePathDetected(Option<PathBuf>),
     BitcoindRpcResult(Result<BitcoindStatus, String>),
     IrohConnectionResult(Result<(), String>),
     UnitWriteResult(Result<(), String>),

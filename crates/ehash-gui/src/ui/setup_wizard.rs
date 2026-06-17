@@ -10,6 +10,7 @@ use crate::supervisor::systemd::UnitFileState;
 #[derive(Debug, Clone)]
 pub enum WizardAction {
     DiscoverBinaries(Vec<String>),
+    DetectCookiePath,
     TestBitcoindRpc { url: String, cookie_path: Option<PathBuf> },
     TestIrohConnection { node_id: String, relay_url: String },
     WriteAndLaunch {
@@ -157,7 +158,7 @@ impl SetupWizard {
             bitcoind_rpc_url: "http://127.0.0.1:8332".to_string(),
             bitcoind_cookie_path: String::new(),
             bitcoind_status: AsyncStatus::Idle,
-            operator_connectivity: OperatorConnectivity::LocalOnly,
+            operator_connectivity: OperatorConnectivity::RemoteIroh,
 
             remote_node_id: String::new(),
             remote_relay_url: String::new(),
@@ -889,6 +890,12 @@ impl SetupWizard {
                     self.tunnel_binary = AsyncStatus::InProgress;
                 }
                 self.actions.push(WizardAction::DiscoverBinaries(names));
+            }
+        }
+
+        if next == WizardStep::Connection && self.step != WizardStep::Connection {
+            if self.role == Some(Role::Operator) && self.bitcoind_cookie_path.is_empty() {
+                self.actions.push(WizardAction::DetectCookiePath);
             }
         }
 

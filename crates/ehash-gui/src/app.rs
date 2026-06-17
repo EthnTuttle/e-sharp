@@ -243,6 +243,13 @@ impl EhashGui {
                         }
                     }
                 }
+                Event::CookiePathDetected(path) => {
+                    if let Some(wizard) = &mut self.setup_wizard {
+                        if let Some(p) = path {
+                            wizard.bitcoind_cookie_path = p.display().to_string();
+                        }
+                    }
+                }
                 Event::BitcoindRpcResult(result) => {
                     if let Some(wizard) = &mut self.setup_wizard {
                         wizard.bitcoind_status = match result {
@@ -308,6 +315,9 @@ impl eframe::App for EhashGui {
                 match action {
                     crate::ui::setup_wizard::WizardAction::DiscoverBinaries(names) => {
                         self.send_command(Command::DiscoverBinaries { names });
+                    }
+                    crate::ui::setup_wizard::WizardAction::DetectCookiePath => {
+                        self.send_command(Command::DetectCookiePath);
                     }
                     crate::ui::setup_wizard::WizardAction::TestBitcoindRpc { url, cookie_path } => {
                         self.send_command(Command::TestBitcoindRpc { url, cookie_path });

@@ -279,6 +279,11 @@ pub async fn supervisor_task(
                             ctx.request_repaint();
                         }
                     }
+                    Command::DetectCookiePath => {
+                        let path = rpc_check::detect_cookie_path(None).await;
+                        let _ = event_tx.send(Event::CookiePathDetected(path));
+                        ctx.request_repaint();
+                    }
                     Command::TestBitcoindRpc { url, cookie_path } => {
                         let result = rpc_check::check_bitcoind_rpc(
                             &url,
