@@ -99,6 +99,20 @@ pub fn generate_operator_units(config: &OperatorMintConfig) -> GeneratedUnits {
     toml.push_str("ceiling = 1.0\n");
     toml.push_str(&format!("base_reward = {}\n", config.mint_base_reward));
     toml.push_str("weight = 1\n");
+    toml.push('\n');
+
+    toml.push_str("[ldk]\n");
+    toml.push_str("enabled = true\n");
+    toml.push_str("network = \"bitcoin\"\n");
+    toml.push_str("listen_host = \"0.0.0.0\"\n");
+    toml.push_str("listen_port = 9735\n");
+    toml.push_str(&format!("web_port = {}\n", config.mint_listen_port + 2));
+    toml.push_str(&format!(
+        "storage_dir = \"{}/ldk-data\"\n",
+        data_dir.display()
+    ));
+    toml.push_str("fee_percent = 0.0\n");
+    toml.push_str("min_fee = 0\n");
 
     let config_file = ConfigFileOutput {
         path: config_path.clone(),
