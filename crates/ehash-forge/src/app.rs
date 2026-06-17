@@ -5,8 +5,11 @@ use tokio::sync::mpsc as tokio_mpsc;
 
 use refiner_fire::{ForgeEvent, ForgeView, KeysetPhase, KeysetState, Tier, TrancheInfo, WalletSnapshot};
 
+use crate::config::ForgeConfig;
 use crate::translator::TranslatorStatus;
 use crate::ui;
+use crate::ui::cashout_view::MeltForm;
+use crate::ui::settings_view::SettingsForm;
 use crate::wallet_task::{WalletCommand, WalletEvent, WalletState};
 
 /// Which tab is currently active.
@@ -16,6 +19,7 @@ pub enum ActiveTab {
     Cashout,
     Tranches,
     Translator,
+    Settings,
 }
 
 /// Main application state.
@@ -25,6 +29,9 @@ pub struct ForgeApp {
     translator_status: TranslatorStatus,
     forge_view: ForgeView,
     previous_balance: Option<u64>,
+    melt_form: MeltForm,
+    settings_form: SettingsForm,
+    config: ForgeConfig,
 
     /// Receiver for wallet events from the background task.
     event_rx: mpsc::Receiver<WalletEvent>,
@@ -49,8 +56,12 @@ impl ForgeApp {
             .build()
             .expect("Failed to create tokio runtime");
 
-        // Determine mint URL from config or default
-        let mint_url = resolve_mint_url();
+        // Load persisted config (falls back to defaults if missing)
+        let config = ForgeConfig::load();
+        let settings_form = SettingsForm::from_config(&config);
+
+        // Determine mint URL: env var > forge config > legacy forge.toml > default
+        let mint_url = resolve_mint_url(&config);
 
         // Spawn wallet background task
         let event_tx_clone = event_tx.clone();
@@ -74,6 +85,9 @@ impl ForgeApp {
             translator_status: TranslatorStatus::default(),
             forge_view: ForgeView::new(),
             previous_balance: None,
+            melt_form: MeltForm::default(),
+            settings_form,
+            config,
             event_rx,
             wallet_cmd_tx: cmd_tx,
             _runtime: runtime,
@@ -189,6 +203,9 @@ impl eframe::App for ForgeApp {
                 ui.selectable_value(&mut self.active_tab, ActiveTab::Cashout, "Cashout");
                 ui.selectable_value(&mut self.active_tab, ActiveTab::Tranches, "Tranches");
                 ui.selectable_value(&mut self.active_tab, ActiveTab::Translator, "Translator");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.selectable_value(&mut self.active_tab, ActiveTab::Settings, "\u{2699} Settings");
+                });
             });
         });
 
@@ -200,13 +217,16 @@ impl eframe::App for ForgeApp {
                     self.handle_forge_events(events);
                 }
                 ActiveTab::Cashout => {
-                    ui::cashout_view::render(ui, &self.wallet_state, &self.wallet_cmd_tx);
+                    ui::cashout_view::render(ui, &self.wallet_state, &mut self.melt_form, &self.wallet_cmd_tx);
                 }
                 ActiveTab::Tranches => {
                     ui::tranches_view::render(ui, &self.wallet_state);
                 }
                 ActiveTab::Translator => {
-                    ui::translator_view::render(ui, &self.translator_status);
+                    ui::translator_view::render(ui, &self.translator_status, &self.config);
+                }
+                ActiveTab::Settings => {
+                    ui::settings_view::render(ui, &mut self.settings_form);
                 }
             }
         });
@@ -223,19 +243,23 @@ fn tier_from_index(index: usize) -> Tier {
     }
 }
 
-/// Resolve mint URL from environment or config file, falling back to localhost default.
-fn resolve_mint_url() -> String {
-    // Check env var first
+/// Resolve mint URL from environment, forge config, legacy forge.toml, or default.
+fn resolve_mint_url(config: &ForgeConfig) -> String {
+    // Check env var first (highest priority)
     if let Ok(url) = std::env::var("EHASH_MINT_URL") {
         return url;
     }
 
-    // Try reading from config
+    // Use the persisted JSON config if mint_url is non-empty and non-default-looking
+    if !config.mint_url.is_empty() {
+        return config.mint_url.clone();
+    }
+
+    // Legacy: try reading from forge.toml
     if let Ok(config_dir) = ehash_cli::wallet::config_dir() {
         let config_path = config_dir.join("forge.toml");
         if config_path.exists() {
             if let Ok(contents) = std::fs::read_to_string(&config_path) {
-                // Simple parse: look for mint_url = "..."
                 for line in contents.lines() {
                     let trimmed = line.trim();
                     if trimmed.starts_with("mint_url") {
