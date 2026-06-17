@@ -183,6 +183,12 @@ async fn main() -> Result<()> {
         tracing_subscriber::fmt::init();
     }
 
+    eprintln!("WARNING: THIS IS ALPHA SOFTWARE");
+    eprintln!("Provided \"AS IS\" without warranty of any kind, express or implied.");
+    eprintln!("Use at your own risk — may result in loss of funds.");
+    eprintln!("Not suitable for production use.");
+    eprintln!();
+
     let cli = Cli::parse();
     let wallet_path = get_wallet_path(cli.wallet_path.as_ref())?;
 

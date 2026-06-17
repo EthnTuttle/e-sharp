@@ -1,8 +1,17 @@
 # e# (ehash)
 
-**Stratum V2 mining shares as Cashu ecash.**
+> **WARNING: ALPHA SOFTWARE**
+>
+> This software is provided **"AS IS", without warranty of any kind**, express or implied,
+> including but not limited to the warranties of merchantability, fitness for a particular
+> purpose, and noninfringement. **Use at your own risk.**
+>
+> This is experimental software under active development. It is **not suitable for
+> production use** and **may result in loss of funds**. Do not use with real money or
+> Bitcoin you cannot afford to lose. There is no guarantee of correctness, security,
+> or continued operation.
 
-> **Alpha software.** This is experimental — don't put real money behind it yet.
+**Stratum V2 mining shares as Cashu ecash.**
 
 ---
 

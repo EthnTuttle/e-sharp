@@ -157,29 +157,6 @@ impl EhashGui {
     }
 
     fn render_stack_view(&mut self, ui: &mut egui::Ui) {
-        // Show service config summary above logs
-        if let Some(service) = self.selected_service {
-            if service == crate::types::ServiceId::EhashMint {
-                let config_path = self.persistence.slot_data_dir(self.active_slot)
-                    .join("mint").join("config.toml");
-                if config_path.exists() {
-                    egui::CollapsingHeader::new("Mint Config")
-                        .default_open(false)
-                        .show(ui, |ui| {
-                            ui.label(format!("Config: {}", config_path.display()));
-                            if let Ok(content) = std::fs::read_to_string(&config_path) {
-                                egui::ScrollArea::vertical()
-                                    .max_height(200.0)
-                                    .show(ui, |ui| {
-                                        ui.code(&content);
-                                    });
-                            }
-                        });
-                    ui.separator();
-                }
-            }
-        }
-
         // Show restart-required banner for wallet-bearing services
         let mut clear_restart = false;
         let mut restart_service = None;
@@ -225,22 +202,40 @@ impl EhashGui {
         }
 
         if let Some(service) = self.selected_service {
-            ui.heading(format!("{} Logs", service.display_name()));
+            // HUD card at the top
+            self.render_daemon_hud(ui, service);
 
-            if let Some(stats) = self.resource_stats.get(&(self.active_slot, service)) {
-                ui.horizontal(|ui| {
-                    ui.label(format!("CPU: {:.1}%", stats.cpu_percent));
-                    ui.separator();
-                    ui.label(format!("RSS: {:.1} MB", stats.rss_mb));
-                });
+            ui.add_space(8.0);
+
+            // Config section for mint
+            if service == crate::types::ServiceId::EhashMint {
+                let config_path = self.persistence.slot_data_dir(self.active_slot)
+                    .join("mint").join("config.toml");
+                if config_path.exists() {
+                    egui::CollapsingHeader::new("Config")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            if let Ok(content) = std::fs::read_to_string(&config_path) {
+                                egui::ScrollArea::vertical()
+                                    .max_height(200.0)
+                                    .show(ui, |ui| {
+                                        ui.code(&content);
+                                    });
+                            }
+                        });
+                }
             }
 
-            ui.separator();
-            render_log_viewer(ui, service, &mut self.log_buffer);
+            // Logs in a collapsible section
+            egui::CollapsingHeader::new("Logs")
+                .default_open(true)
+                .show(ui, |ui| {
+                    render_log_viewer(ui, service, &mut self.log_buffer);
+                });
         } else {
             ui.vertical_centered(|ui| {
                 ui.add_space(40.0);
-                ui.heading("Select a service to view its logs");
+                ui.heading("Select a service");
                 ui.add_space(12.0);
                 ui.label("Use the left panel to start, stop, and monitor services.");
                 ui.add_space(8.0);

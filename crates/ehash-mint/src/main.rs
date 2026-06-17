@@ -14,6 +14,11 @@ async fn main() -> anyhow::Result<()> {
     // Initialize logging
     init_logging(&args);
 
+    tracing::warn!("THIS IS ALPHA SOFTWARE");
+    tracing::warn!("Provided \"AS IS\" without warranty of any kind, express or implied.");
+    tracing::warn!("Use at your own risk — may result in loss of funds.");
+    tracing::warn!("Not suitable for production use.");
+
     info!("ehash-mint starting");
     info!("Config file: {}", args.config.display());
 

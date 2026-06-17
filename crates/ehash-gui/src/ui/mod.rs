@@ -1,6 +1,7 @@
 pub mod bottom_panel;
 pub mod central_panel;
 pub mod connection_profile;
+pub mod daemon_hud;
 pub mod left_panel;
 pub mod log_viewer;
 pub mod slot_config;

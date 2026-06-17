@@ -18,6 +18,11 @@ fn main() -> eframe::Result<()> {
         )
         .init();
 
+    tracing::warn!("THIS IS ALPHA SOFTWARE");
+    tracing::warn!("Provided \"AS IS\" without warranty of any kind, express or implied.");
+    tracing::warn!("Use at your own risk — may result in loss of funds.");
+    tracing::warn!("Not suitable for production use.");
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1200.0, 800.0])
