@@ -10,18 +10,15 @@ use crate::ui::log_viewer::LogBuffer;
 pub struct DaemonMetrics {
     pub block_height: Option<u64>,
     pub peers: Option<u32>,
-    pub hashrate: Option<String>,
     pub shares_accepted: Option<u64>,
-    pub shares_rejected: Option<u64>,
     pub connected_miners: Option<u32>,
     pub upstream_connected: Option<bool>,
     pub active_keysets: Option<u32>,
-    pub connections: Option<u32>,
-    pub difficulty: Option<String>,
     pub iroh_node_id: Option<String>,
     pub ldk_node_id: Option<String>,
     pub ldk_listen_addr: Option<String>,
     pub bolt12_offer: Option<String>,
+    pub connections: Option<u32>,
 }
 
 impl DaemonMetrics {
@@ -34,14 +31,8 @@ impl DaemonMetrics {
         for line in lines.iter().rev() {
             match service {
                 ServiceId::Bitcoind => Self::parse_bitcoind_line(&mut metrics, line),
-                ServiceId::Pool => Self::parse_pool_line(&mut metrics, line),
-                ServiceId::Translator => Self::parse_translator_line(&mut metrics, line),
                 ServiceId::EhashMint => Self::parse_mint_line(&mut metrics, line),
-                ServiceId::Mujina => Self::parse_mujina_line(&mut metrics, line),
-                ServiceId::Jdc => Self::parse_jdc_line(&mut metrics, line),
-                ServiceId::Jds => Self::parse_jds_line(&mut metrics, line),
-                ServiceId::Lnd => Self::parse_lnd_line(&mut metrics, line),
-                ServiceId::Cln => Self::parse_cln_line(&mut metrics, line),
+                ServiceId::Translator => Self::parse_translator_line(&mut metrics, line),
                 ServiceId::IrohTunnel => Self::parse_iroh_tunnel_line(&mut metrics, line),
             }
         }
@@ -56,7 +47,6 @@ impl DaemonMetrics {
                     m.block_height = Some(n);
                 }
             } else if let Some(h) = extract_after(line, "new best=") {
-                // "UpdateTip: new best=... height=123"
                 if let Some(height_str) = extract_after(line, "height=") {
                     if let Ok(n) = height_str.parse::<u64>() {
                         m.block_height = Some(n);
@@ -69,70 +59,6 @@ impl DaemonMetrics {
             if let Some(p) = extract_after(line, "peers=") {
                 if let Ok(n) = p.parse::<u32>() {
                     m.peers = Some(n);
-                }
-            }
-        }
-    }
-
-    fn parse_pool_line(m: &mut Self, line: &str) {
-        if m.connected_miners.is_none() {
-            if let Some(n) = extract_after(line, "connected_miners=")
-                .or_else(|| extract_after(line, "miners: "))
-            {
-                if let Ok(v) = n.parse::<u32>() {
-                    m.connected_miners = Some(v);
-                }
-            }
-        }
-        if m.shares_accepted.is_none() {
-            if let Some(n) = extract_after(line, "accepted_shares=")
-                .or_else(|| extract_after(line, "shares accepted: "))
-            {
-                if let Ok(v) = n.parse::<u64>() {
-                    m.shares_accepted = Some(v);
-                }
-            }
-        }
-        if m.upstream_connected.is_none() {
-            if line.contains("upstream connected")
-                || line.contains("Upstream: connected")
-                || line.contains("TP connection established")
-            {
-                m.upstream_connected = Some(true);
-            } else if line.contains("upstream disconnected")
-                || line.contains("upstream connection lost")
-            {
-                m.upstream_connected = Some(false);
-            }
-        }
-    }
-
-    fn parse_translator_line(m: &mut Self, line: &str) {
-        if m.upstream_connected.is_none() {
-            if line.contains("Connected to upstream")
-                || line.contains("upstream pool")
-                || line.contains("Upstream connected")
-            {
-                m.upstream_connected = Some(true);
-            } else if line.contains("connection lost") || line.contains("disconnected") {
-                m.upstream_connected = Some(false);
-            }
-        }
-        if m.connected_miners.is_none() {
-            if let Some(n) = extract_after(line, "downstream connections: ")
-                .or_else(|| extract_after(line, "miners connected: "))
-            {
-                if let Ok(v) = n.parse::<u32>() {
-                    m.connected_miners = Some(v);
-                }
-            }
-        }
-        if m.shares_accepted.is_none() {
-            if let Some(n) = extract_after(line, "shares_submitted=")
-                .or_else(|| extract_after(line, "accepted: "))
-            {
-                if let Ok(v) = n.parse::<u64>() {
-                    m.shares_accepted = Some(v);
                 }
             }
         }
@@ -187,104 +113,32 @@ impl DaemonMetrics {
         }
     }
 
-    fn parse_mujina_line(m: &mut Self, line: &str) {
-        if m.hashrate.is_none() {
-            if let Some(h) = extract_after(line, "hashrate: ")
-                .or_else(|| extract_after(line, "hashrate="))
-                .or_else(|| extract_after(line, "H/s: "))
-            {
-                m.hashrate = Some(h.to_string());
-            }
-        }
-        if m.shares_accepted.is_none() {
-            if let Some(n) = extract_after(line, "accepted: ")
-                .or_else(|| extract_after(line, "shares_accepted="))
-            {
-                if let Ok(v) = n.parse::<u64>() {
-                    m.shares_accepted = Some(v);
-                }
-            }
-        }
-        if m.shares_rejected.is_none() {
-            if let Some(n) = extract_after(line, "rejected: ")
-                .or_else(|| extract_after(line, "shares_rejected="))
-            {
-                if let Ok(v) = n.parse::<u64>() {
-                    m.shares_rejected = Some(v);
-                }
-            }
-        }
-        if m.difficulty.is_none() {
-            if let Some(d) = extract_after(line, "difficulty: ")
-                .or_else(|| extract_after(line, "diff="))
-            {
-                m.difficulty = Some(d.to_string());
-            }
-        }
-    }
-
-    fn parse_jdc_line(m: &mut Self, line: &str) {
+    fn parse_translator_line(m: &mut Self, line: &str) {
         if m.upstream_connected.is_none() {
-            if line.contains("Connected to JDS")
-                || line.contains("upstream")
-                || line.contains("connection established")
+            if line.contains("Connected to upstream")
+                || line.contains("upstream pool")
+                || line.contains("Upstream connected")
             {
                 m.upstream_connected = Some(true);
-            } else if line.contains("disconnected") || line.contains("connection lost") {
+            } else if line.contains("connection lost") || line.contains("disconnected") {
                 m.upstream_connected = Some(false);
             }
         }
-    }
-
-    fn parse_jds_line(m: &mut Self, line: &str) {
-        if m.connections.is_none() {
-            if let Some(n) = extract_after(line, "connections: ")
-                .or_else(|| extract_after(line, "clients="))
+        if m.connected_miners.is_none() {
+            if let Some(n) = extract_after(line, "downstream connections: ")
+                .or_else(|| extract_after(line, "miners connected: "))
             {
                 if let Ok(v) = n.parse::<u32>() {
-                    m.connections = Some(v);
+                    m.connected_miners = Some(v);
                 }
             }
         }
-    }
-
-    fn parse_lnd_line(m: &mut Self, line: &str) {
-        if m.block_height.is_none() {
-            if let Some(h) = extract_after(line, "block_height=")
-                .or_else(|| extract_after(line, "New block: height="))
+        if m.shares_accepted.is_none() {
+            if let Some(n) = extract_after(line, "shares_submitted=")
+                .or_else(|| extract_after(line, "accepted: "))
             {
-                if let Ok(n) = h.parse::<u64>() {
-                    m.block_height = Some(n);
-                }
-            }
-        }
-        if m.peers.is_none() {
-            if let Some(p) = extract_after(line, "peers=")
-                .or_else(|| extract_after(line, "num_peers="))
-            {
-                if let Ok(n) = p.parse::<u32>() {
-                    m.peers = Some(n);
-                }
-            }
-        }
-    }
-
-    fn parse_cln_line(m: &mut Self, line: &str) {
-        if m.block_height.is_none() {
-            if let Some(h) = extract_after(line, "blockheight ")
-                .or_else(|| extract_after(line, "height "))
-            {
-                if let Ok(n) = h.parse::<u64>() {
-                    m.block_height = Some(n);
-                }
-            }
-        }
-        if m.peers.is_none() {
-            if let Some(p) = extract_after(line, "peers: ")
-                .or_else(|| extract_after(line, "num_peers="))
-            {
-                if let Ok(n) = p.parse::<u32>() {
-                    m.peers = Some(n);
+                if let Ok(v) = n.parse::<u64>() {
+                    m.shares_accepted = Some(v);
                 }
             }
         }
@@ -304,7 +158,6 @@ impl DaemonMetrics {
         }
         if m.connections.is_none() {
             if line.contains("Accepted TCP connection") {
-                // Count isn't perfect from logs, but shows activity
                 m.connections = Some(1);
             }
         }
@@ -340,7 +193,6 @@ impl EhashGui {
             .inner_margin(12.0)
             .corner_radius(6.0)
             .show(ui, |ui| {
-                // Header row: service name + state badge
                 ui.horizontal(|ui| {
                     ui.heading(service.display_name());
                     ui.add_space(8.0);
@@ -350,7 +202,6 @@ impl EhashGui {
 
                 ui.add_space(8.0);
 
-                // Resource stats row
                 if let Some(s) = stats {
                     ui.horizontal(|ui| {
                         ui.label(
@@ -364,7 +215,6 @@ impl EhashGui {
                     ui.add_space(4.0);
                 }
 
-                // Uptime display (only when Running)
                 if state == ServiceState::Running {
                     if let Some(started) = self.service_started_at.get(&service) {
                         let elapsed = Instant::now().duration_since(*started);
@@ -383,7 +233,6 @@ impl EhashGui {
                     }
                 }
 
-                // Service-specific metrics
                 self.render_service_metrics(ui, service, &metrics);
             });
     }
@@ -401,20 +250,6 @@ impl EhashGui {
                     ("Peers", metrics.peers.map(|p| format!("{}", p))),
                 ]);
             }
-            ServiceId::Pool => {
-                metrics_grid(ui, "pool_hud", &[
-                    ("Connected Miners", metrics.connected_miners.map(|n| format!("{}", n))),
-                    ("Shares Accepted", metrics.shares_accepted.map(|n| format!("{}", n))),
-                    ("Upstream", metrics.upstream_connected.map(|c| if c { "Connected".into() } else { "Disconnected".into() })),
-                ]);
-            }
-            ServiceId::Translator => {
-                metrics_grid(ui, "translator_hud", &[
-                    ("Downstream Miners", metrics.connected_miners.map(|n| format!("{}", n))),
-                    ("Shares Submitted", metrics.shares_accepted.map(|n| format!("{}", n))),
-                    ("Upstream", metrics.upstream_connected.map(|c| if c { "Connected".into() } else { "Disconnected".into() })),
-                ]);
-            }
             ServiceId::EhashMint => {
                 metrics_grid(ui, "mint_hud", &[
                     ("Active Keysets", metrics.active_keysets.map(|n| format!("{}", n))),
@@ -425,34 +260,11 @@ impl EhashGui {
                     ("BOLT12 Offer", metrics.bolt12_offer.clone()),
                 ]);
             }
-            ServiceId::Mujina => {
-                metrics_grid(ui, "mujina_hud", &[
-                    ("Hashrate", metrics.hashrate.clone()),
-                    ("Accepted", metrics.shares_accepted.map(|n| format!("{}", n))),
-                    ("Rejected", metrics.shares_rejected.map(|n| format!("{}", n))),
-                    ("Difficulty", metrics.difficulty.clone()),
-                ]);
-            }
-            ServiceId::Jdc => {
-                metrics_grid(ui, "jdc_hud", &[
+            ServiceId::Translator => {
+                metrics_grid(ui, "translator_hud", &[
+                    ("Downstream Miners", metrics.connected_miners.map(|n| format!("{}", n))),
+                    ("Shares Submitted", metrics.shares_accepted.map(|n| format!("{}", n))),
                     ("Upstream", metrics.upstream_connected.map(|c| if c { "Connected".into() } else { "Disconnected".into() })),
-                ]);
-            }
-            ServiceId::Jds => {
-                metrics_grid(ui, "jds_hud", &[
-                    ("Connections", metrics.connections.map(|n| format!("{}", n))),
-                ]);
-            }
-            ServiceId::Lnd => {
-                metrics_grid(ui, "lnd_hud", &[
-                    ("Block Height", metrics.block_height.map(|h| format!("{}", h))),
-                    ("Peers", metrics.peers.map(|p| format!("{}", p))),
-                ]);
-            }
-            ServiceId::Cln => {
-                metrics_grid(ui, "cln_hud", &[
-                    ("Block Height", metrics.block_height.map(|h| format!("{}", h))),
-                    ("Peers", metrics.peers.map(|p| format!("{}", p))),
                 ]);
             }
             ServiceId::IrohTunnel => {
