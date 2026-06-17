@@ -46,7 +46,7 @@ echo "Checking bitcoind sync status at $RPC_URL ..."
 
 IBD_RESULT=$(python3 -c "
 import urllib.request, json, base64, ssl
-creds = base64.b64encode(b'${BITCOIND_RPC_USER}:${BITCOIND_RPC_PASSWORD}'.encode()).decode()
+creds = base64.b64encode('${BITCOIND_RPC_USER}:${BITCOIND_RPC_PASSWORD}'.encode()).decode()
 payload = json.dumps({'jsonrpc':'1.0','method':'getblockchaininfo','params':[]}).encode()
 ctx = ssl.create_default_context()
 ctx.check_hostname = False
@@ -129,4 +129,4 @@ echo ""
 
 # exec replaces this shell — secrets are only in the process environment,
 # never written to disk, never visible in /proc/*/cmdline.
-exec "$HOME/code/e#/target/release/ehash-mint" --config "$CONFIG_FILE"
+exec "$HOME/code/e-sharp/target/release/ehash-mint" --config "$CONFIG_FILE"

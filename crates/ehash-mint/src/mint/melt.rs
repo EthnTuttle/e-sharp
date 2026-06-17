@@ -135,7 +135,6 @@ impl MintPayment for EhashMeltPayment {
             unit: "ehash".to_string(),
             bolt11: None,
             bolt12: None,
-            onchain: None,
             custom,
         })
     }
@@ -249,7 +248,6 @@ impl MintPayment for EhashMeltPayment {
                         melt_options: None,
                         max_fee_amount: None,
                         timeout_secs: None,
-                        quote_id: cdk_common::QuoteId::new_uuid(),
                     };
                     match ln.get_payment_quote(
                         &CurrencyUnit::Sat,
@@ -281,9 +279,6 @@ impl MintPayment for EhashMeltPayment {
             amount: Amount::new(ehash_amount, ehash_unit()),
             fee: Amount::new(0, ehash_unit()),
             state: MeltQuoteState::Unpaid,
-            extra_json: None,
-            estimated_blocks: None,
-            fee_options: None,
         })
     }
 
@@ -415,7 +410,6 @@ impl MintPayment for EhashMeltPayment {
                     melt_options: None,
                     max_fee_amount: Some(Amount::new(sat_amount / 100, CurrencyUnit::Sat)),
                     timeout_secs: Some(60),
-                    quote_id: cdk_common::QuoteId::new_uuid(),
                 };
 
                 let payment_options =
@@ -518,11 +512,11 @@ impl MintPayment for EhashMeltPayment {
         Ok(Box::pin(futures::stream::empty()))
     }
 
-    fn is_payment_event_stream_active(&self) -> bool {
+    fn is_wait_invoice_active(&self) -> bool {
         false
     }
 
-    fn cancel_payment_event_stream(&self) {
+    fn cancel_wait_invoice(&self) {
         // No-op
     }
 
@@ -623,7 +617,6 @@ mod tests {
             timeout_secs: None,
             melt_options: None,
             extra_json: None,
-            quote_id: cdk_common::QuoteId::new_uuid(),
         }))
     }
 
