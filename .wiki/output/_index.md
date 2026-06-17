@@ -2,7 +2,7 @@
 
 > Generated artifacts (playbooks, reports, summaries).
 
-Last updated: 2026-06-06
+Last updated: 2026-06-17
 
 ## Contents
 
@@ -24,3 +24,4 @@ Last updated: 2026-06-06
 | [spec-ehash-pol-implementation-2026-06-15.md](spec-ehash-pol-implementation-2026-06-15.md) | Spec: ehash PoL implementation — AuditBundle data model, Nostr kind:38383 publication, /v1/audit endpoint, ehash-cli verification, DLEQ checking, pre-commitment events | spec, pol, proof-of-liabilities, nostr, audit, verification | 2026-06-15 |
 | [plan-close-deployment-gaps-2026-06-16.md](plan-close-deployment-gaps-2026-06-16.md) | Plan: close mainnet deployment gaps — Iroh accept loop (keystone), SV2-over-Iroh for Translator, GUI LN channel management, LNURL proxy deployment. 5 phases. | plan, iroh, sv2, lnurl, gui, lightning, deployment | 2026-06-16 |
 | [spec-ehash-pol-tranches-2026-06-16.md](spec-ehash-pol-tranches-2026-06-16.md) | Spec: PoL for multi-tranche ehash — one SMT per keyset, rotation envelope (kind:38386), share-log commitments for weighted-ratio verification, orphan dual-publication | spec, pol, tranches, nostr, share-log, verification | 2026-06-16 |
+| [plan-gui-features-review-roadmap-2026-06-17.md](plan-gui-features-review-roadmap-2026-06-17.md) | Plan: Hashboard GUI comprehensive review — current state audit (what's done vs planned), 6-phase roadmap for miner-side Iroh experience | plan, gui, hashboard, review, roadmap, iroh | 2026-06-17 |

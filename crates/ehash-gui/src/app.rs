@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver};
+use std::time::Instant;
 
 use eframe::egui;
 use tokio::sync::mpsc as tokio_mpsc;
 use tracing::info;
 
-use crate::channels::{SlotCommand, SlotEvent, WalletState};
+use crate::channels::{RemoteMetrics, SlotCommand, SlotEvent, WalletState};
 use crate::persistence::config::GuiConfig;
 use crate::persistence::recovery::recover_state;
 use crate::persistence::watcher::config_watcher_task;
@@ -13,6 +14,7 @@ use crate::persistence::Persistence;
 use crate::supervisor::monitor::ProcessStats;
 use crate::supervisor::supervisor_task;
 use crate::types::{ServiceId, ServiceState, SlotId};
+use crate::ui::alerts::{Alert, AlertLevel, AlertRing};
 use crate::ui::log_viewer::LogBuffer;
 use crate::wallet::balance::empty_wallet;
 use crate::wallet::melt::MeltForm;
@@ -23,6 +25,7 @@ use crate::forge::ForgeState;
 #[derive(Debug, Clone, PartialEq)]
 pub enum ActiveView {
     Stack,
+    Mining,
     Forge,
 }
 
@@ -31,6 +34,7 @@ pub enum ForgeSubTab {
     Ingots,
     Compact,
     Cashout,
+    Tranches,
     Node,
 }
 
@@ -55,7 +59,11 @@ pub struct EhashGui {
     pub last_error: Option<String>,
     pub ln_operation_result: Option<(bool, String)>,
     pub funding_address: Option<String>,
+    pub remote_metrics: RemoteMetrics,
+    pub iroh_local_node_id: Option<String>,
     pub persistence: std::sync::Arc<Persistence>,
+    pub service_started_at: HashMap<(SlotId, ServiceId), Instant>,
+    pub alerts: AlertRing,
 
     event_rx: Receiver<SlotEvent>,
     cmd_txs: Vec<tokio_mpsc::UnboundedSender<SlotCommand>>,
@@ -172,6 +180,30 @@ impl EhashGui {
         let config_path = persistence.config_path();
         runtime.spawn(config_watcher_task(config_path, watcher_event_tx, watcher_ctx));
 
+        // Spawn remote poller if active slot has an iroh remote node configured
+        if let Some(remote_node_id) = config
+            .slots
+            .first()
+            .and_then(|s| s.iroh_remote_node_id.clone())
+        {
+            let poller_event_tx = event_tx.clone();
+            let poller_ctx = ctx.clone();
+            runtime.spawn(crate::supervisor::remote_poller::remote_poller_task(
+                remote_node_id,
+                poller_event_tx,
+                0, // active slot defaults to 0
+                poller_ctx,
+            ));
+        }
+
+        // Try to read the local Iroh node ID from the data dir
+        let iroh_local_node_id = {
+            let iroh_dir = persistence.slot_data_dir(0).join("iroh");
+            std::fs::read_to_string(iroh_dir.join("iroh.node_id"))
+                .ok()
+                .map(|s| s.trim().to_string())
+        };
+
         let initial_view = if initial_service_states.is_empty() {
             ActiveView::Stack
         } else {
@@ -199,7 +231,11 @@ impl EhashGui {
             last_error: None,
             ln_operation_result: None,
             funding_address: None,
+            remote_metrics: RemoteMetrics::default(),
+            iroh_local_node_id,
             persistence,
+            service_started_at: HashMap::new(),
+            alerts: AlertRing::new(),
             event_rx,
             cmd_txs,
             wallet_cmd_tx,
@@ -241,6 +277,43 @@ impl EhashGui {
                     service,
                     state,
                 } => {
+                    let prev_state = self.service_states.get(&(slot, service)).cloned();
+
+                    // Uptime tracking
+                    match &state {
+                        ServiceState::Running => {
+                            self.service_started_at
+                                .entry((slot, service))
+                                .or_insert_with(Instant::now);
+                        }
+                        _ => {
+                            self.service_started_at.remove(&(slot, service));
+                        }
+                    }
+
+                    // Alert generation
+                    match &state {
+                        ServiceState::Failed(reason) => {
+                            self.alerts.push(Alert {
+                                timestamp: Instant::now(),
+                                service,
+                                level: AlertLevel::Critical,
+                                message: format!("{} crashed: {}", service.display_name(), reason),
+                            });
+                        }
+                        ServiceState::Running => {
+                            if let Some(ServiceState::Failed(_)) = prev_state {
+                                self.alerts.push(Alert {
+                                    timestamp: Instant::now(),
+                                    service,
+                                    level: AlertLevel::Info,
+                                    message: format!("{} recovered", service.display_name()),
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+
                     self.service_states.insert((slot, service), state);
                 }
                 SlotEvent::LogLine {
@@ -280,6 +353,12 @@ impl EhashGui {
                     service,
                     reason,
                 } => {
+                    self.alerts.push(Alert {
+                        timestamp: Instant::now(),
+                        service,
+                        level: AlertLevel::Warning,
+                        message: format!("{} requires restart", service.display_name()),
+                    });
                     self.restart_required = Some((slot, service, reason));
                 }
                 SlotEvent::LnOperationResult { success, message } => {
@@ -287,6 +366,9 @@ impl EhashGui {
                 }
                 SlotEvent::FundingAddress(address) => {
                     self.funding_address = Some(address);
+                }
+                SlotEvent::RemoteMetrics { slot: _, metrics } => {
+                    self.remote_metrics = metrics;
                 }
             }
         }
@@ -315,6 +397,7 @@ impl eframe::App for EhashGui {
             ActiveView::Stack => {
                 self.render_left_panel(ctx);
             }
+            ActiveView::Mining => {}
             ActiveView::Forge => {}
         }
 

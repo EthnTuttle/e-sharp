@@ -17,6 +17,13 @@ impl EhashGui {
                 }
 
                 if ui
+                    .selectable_label(matches!(self.active_view, ActiveView::Mining), "Mining")
+                    .clicked()
+                {
+                    self.active_view = ActiveView::Mining;
+                }
+
+                if ui
                     .selectable_label(matches!(self.active_view, ActiveView::Forge), "Forge")
                     .clicked()
                 {

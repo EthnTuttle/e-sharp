@@ -3,6 +3,7 @@ pub mod health;
 pub mod log_tailer;
 pub mod monitor;
 pub mod process;
+pub mod remote_poller;
 pub mod restart_policy;
 pub mod state_machine;
 pub mod sync_gate;

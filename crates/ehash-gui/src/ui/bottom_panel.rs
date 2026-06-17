@@ -1,7 +1,10 @@
+use std::time::Duration;
+
 use eframe::egui;
 
 use crate::app::EhashGui;
 use crate::types::ServiceState;
+use crate::ui::alerts::AlertLevel;
 
 impl EhashGui {
     pub fn render_bottom_panel(&self, ctx: &egui::Context) {
@@ -55,12 +58,19 @@ impl EhashGui {
                     ui.label(format!("Balance: {} ehash", self.wallet_state.total_balance));
                 }
 
-                // Error display (right-aligned)
-                if let Some(ref err) = self.last_error {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Alert / error display (right-aligned)
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(ref err) = self.last_error {
                         ui.colored_label(egui::Color32::from_rgb(244, 67, 54), err);
-                    });
-                }
+                    } else if let Some(alert) = self.alerts.most_critical_within(Duration::from_secs(60)) {
+                        let color = match alert.level {
+                            AlertLevel::Critical => egui::Color32::from_rgb(244, 67, 54),
+                            AlertLevel::Warning => egui::Color32::from_rgb(255, 193, 7),
+                            AlertLevel::Info => egui::Color32::from_rgb(158, 158, 158),
+                        };
+                        ui.colored_label(color, &alert.message);
+                    }
+                });
             });
         });
     }

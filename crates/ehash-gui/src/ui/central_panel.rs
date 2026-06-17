@@ -9,6 +9,7 @@ impl EhashGui {
         egui::CentralPanel::default().show(ctx, |ui| {
             match self.active_view {
                 ActiveView::Forge => self.render_forge_view(ui),
+                ActiveView::Mining => self.render_mining_view(ui),
                 ActiveView::Stack => self.render_stack_view(ui),
             }
         });
@@ -47,6 +48,12 @@ impl EhashGui {
                 self.forge_sub_tab = ForgeSubTab::Cashout;
             }
             if ui
+                .selectable_label(self.forge_sub_tab == ForgeSubTab::Tranches, "Tranches")
+                .clicked()
+            {
+                self.forge_sub_tab = ForgeSubTab::Tranches;
+            }
+            if ui
                 .selectable_label(self.forge_sub_tab == ForgeSubTab::Node, "Node")
                 .clicked()
             {
@@ -65,6 +72,9 @@ impl EhashGui {
             }
             ForgeSubTab::Cashout => {
                 self.render_cashout_view(ui);
+            }
+            ForgeSubTab::Tranches => {
+                self.render_tranches_view(ui);
             }
             ForgeSubTab::Node => {
                 self.render_node_view(ui);

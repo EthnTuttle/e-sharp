@@ -2,6 +2,17 @@ use crate::persistence::config::GuiConfig;
 use crate::supervisor::monitor::ProcessStats;
 use crate::types::{ServiceId, ServiceState, SlotId};
 
+/// Metrics retrieved from a remote daemon via Iroh RPC.
+#[derive(Debug, Clone, Default)]
+pub struct RemoteMetrics {
+    pub connected: bool,
+    pub translator_miners: Option<u32>,
+    pub translator_upstream: Option<bool>,
+    pub translator_uptime_secs: Option<u64>,
+    pub mint_active_keysets: Option<u32>,
+    pub mint_shares_minted: Option<u64>,
+}
+
 #[derive(Debug, Clone)]
 pub enum SlotCommand {
     StartService { slot: SlotId, service: ServiceId },
@@ -60,6 +71,11 @@ pub enum SlotEvent {
     },
     /// A new on-chain funding address was received from the LDK node.
     FundingAddress(String),
+    /// Remote daemon metrics received via Iroh RPC polling.
+    RemoteMetrics {
+        slot: SlotId,
+        metrics: RemoteMetrics,
+    },
 }
 
 #[derive(Debug, Clone, Default)]

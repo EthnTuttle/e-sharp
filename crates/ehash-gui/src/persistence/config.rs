@@ -6,6 +6,18 @@ use crate::types::{Network, ServiceId};
 use crate::ui::connection_profile::ConnectionProfile;
 use crate::wallet::tranche::TrancheConfig;
 
+/// Slot profile determines the default service set and UI layout.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SlotProfile {
+    /// Full stack operator: runs all services locally.
+    #[default]
+    Operator,
+    /// Remote miner: connects to a remote node via Iroh tunnel.
+    Miner,
+    /// Custom service selection.
+    Custom,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GuiConfig {
     #[serde(default = "default_version")]
@@ -56,6 +68,8 @@ pub struct SlotDefinition {
     #[serde(default)]
     pub name: String,
     #[serde(default)]
+    pub profile: SlotProfile,
+    #[serde(default)]
     pub services: Vec<ServiceId>,
     #[serde(default)]
     pub solo_mode: bool,
@@ -86,12 +100,16 @@ pub struct SlotDefinition {
     /// Remote Iroh node ID for the tunnel to connect to (JDC/mint endpoint).
     #[serde(default)]
     pub iroh_remote_node_id: Option<String>,
+    /// Iroh connection ticket (contains node_id + relay hints, base32 encoded).
+    #[serde(default)]
+    pub iroh_connection_ticket: Option<String>,
 }
 
 impl Default for SlotDefinition {
     fn default() -> Self {
         Self {
             name: "Default".to_string(),
+            profile: SlotProfile::Operator,
             services: ServiceId::ALL.to_vec(),
             solo_mode: false,
             data_dir: None,
@@ -104,6 +122,19 @@ impl Default for SlotDefinition {
             upstream_pool_pubkey: None,
             mining_username: None,
             iroh_remote_node_id: None,
+            iroh_connection_ticket: None,
+        }
+    }
+}
+
+impl SlotDefinition {
+    /// Create a new slot with the Miner profile and its default services.
+    pub fn new_miner(name: String) -> Self {
+        Self {
+            name,
+            profile: SlotProfile::Miner,
+            services: ServiceId::miner_services(),
+            ..Default::default()
         }
     }
 }

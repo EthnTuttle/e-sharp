@@ -2,6 +2,7 @@ use eframe::egui;
 
 use crate::app::EhashGui;
 use crate::channels::SlotCommand;
+use crate::persistence::config::SlotProfile;
 use crate::types::{ServiceId, ServiceState};
 use crate::ui::widgets::status_dot;
 
@@ -37,12 +38,17 @@ impl EhashGui {
 
                 ui.separator();
 
-                let slot_services: Vec<ServiceId> = self
-                    .config
-                    .slots
-                    .get(self.active_slot)
-                    .map(|s| s.services.clone())
-                    .unwrap_or_else(|| ServiceId::ALL.to_vec());
+                let slot_def = self.config.slots.get(self.active_slot);
+                let slot_services: Vec<ServiceId> = match slot_def {
+                    Some(s) => match s.profile {
+                        SlotProfile::Miner => {
+                            let miner_set = ServiceId::miner_services();
+                            s.services.iter().filter(|svc| miner_set.contains(svc)).cloned().collect()
+                        }
+                        SlotProfile::Operator | SlotProfile::Custom => s.services.clone(),
+                    },
+                    None => ServiceId::ALL.to_vec(),
+                };
 
                 let startup_tiers = ServiceId::startup_order();
                 for (tier_idx, tier) in startup_tiers.iter().enumerate() {

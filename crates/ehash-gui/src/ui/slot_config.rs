@@ -1,7 +1,7 @@
 use eframe::egui;
 
 use crate::app::EhashGui;
-use crate::persistence::config::{SlotDefinition, TransportMode};
+use crate::persistence::config::{SlotDefinition, SlotProfile, TransportMode};
 use crate::types::{Network, ServiceId};
 
 impl EhashGui {
@@ -19,6 +19,167 @@ impl EhashGui {
         if active >= self.config.slots.len() {
             ui.label("No slot selected.");
             return;
+        }
+
+        // === Profile Selector ===
+        ui.group(|ui| {
+            ui.strong("Profile");
+            ui.add_space(4.0);
+
+            let current_profile = self.config.slots[active].profile.clone();
+            let profile_label = match &current_profile {
+                SlotProfile::Operator => "Operator (full stack)",
+                SlotProfile::Miner => "Miner (remote pool)",
+                SlotProfile::Custom => "Custom",
+            };
+
+            let mut new_profile = current_profile.clone();
+            egui::ComboBox::from_id_salt(format!("slot_profile_{}", active))
+                .selected_text(profile_label)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut new_profile,
+                        SlotProfile::Operator,
+                        "Operator (full stack)",
+                    );
+                    ui.selectable_value(
+                        &mut new_profile,
+                        SlotProfile::Miner,
+                        "Miner (remote pool)",
+                    );
+                    ui.selectable_value(&mut new_profile, SlotProfile::Custom, "Custom");
+                });
+
+            if new_profile != current_profile {
+                self.config.slots[active].profile = new_profile.clone();
+                // Auto-set services based on profile
+                match new_profile {
+                    SlotProfile::Miner => {
+                        self.config.slots[active].services = ServiceId::miner_services();
+                    }
+                    SlotProfile::Operator => {
+                        self.config.slots[active].services = ServiceId::ALL.to_vec();
+                    }
+                    SlotProfile::Custom => {
+                        // Keep current services as-is
+                    }
+                }
+                config_changed = true;
+            }
+        });
+
+        ui.add_space(8.0);
+
+        // === Miner: Iroh Connection (prominent) ===
+        if self.config.slots[active].profile == SlotProfile::Miner {
+            ui.group(|ui| {
+                ui.strong("Connection");
+                ui.add_space(4.0);
+
+                // Connection status indicator
+                let iroh_running = self
+                    .service_states
+                    .get(&(active, ServiceId::IrohTunnel))
+                    .map(|s| matches!(s, crate::types::ServiceState::Running))
+                    .unwrap_or(false);
+
+                ui.horizontal(|ui| {
+                    let (dot_color, status_text) = if iroh_running {
+                        (egui::Color32::from_rgb(80, 200, 120), "Connected")
+                    } else {
+                        (egui::Color32::from_rgb(158, 158, 158), "Not connected")
+                    };
+                    let dot = egui::RichText::new("\u{25CF}").color(dot_color);
+                    ui.label(dot);
+                    ui.label(status_text);
+                });
+
+                ui.add_space(8.0);
+
+                // Paste connection ticket or node ID
+                ui.label("Paste connection ticket or node ID:");
+                ui.label(
+                    egui::RichText::new("Get this from the remote machine running your JDC/mint")
+                        .weak()
+                        .small(),
+                );
+                ui.add_space(4.0);
+
+                let ticket_text = self.config.slots[active]
+                    .iroh_connection_ticket
+                    .clone()
+                    .or_else(|| self.config.slots[active].iroh_remote_node_id.clone())
+                    .unwrap_or_default();
+                let mut edit_text = ticket_text;
+
+                let response = ui.add(
+                    egui::TextEdit::multiline(&mut edit_text)
+                        .hint_text("node ID (64 hex chars / base32) or full ticket")
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY),
+                );
+
+                if response.changed() {
+                    let trimmed = edit_text.trim().to_string();
+                    if trimmed.is_empty() {
+                        self.config.slots[active].iroh_remote_node_id = None;
+                        self.config.slots[active].iroh_connection_ticket = None;
+                    } else {
+                        // Simple heuristic: bare node ID is <= 64 chars (hex) or ~52 chars (base32)
+                        // Tickets are longer and contain relay hints
+                        let is_bare_node_id = trimmed.len() <= 64
+                            && trimmed.chars().all(|c| c.is_ascii_hexdigit() || c.is_ascii_alphanumeric());
+                        if is_bare_node_id {
+                            self.config.slots[active].iroh_remote_node_id = Some(trimmed);
+                            self.config.slots[active].iroh_connection_ticket = None;
+                        } else {
+                            // It's a ticket — store the full ticket and extract node_id (first segment)
+                            let node_id_part = trimmed.split(&['/', '?', '#'][..])
+                                .next()
+                                .unwrap_or(&trimmed)
+                                .to_string();
+                            self.config.slots[active].iroh_remote_node_id = Some(node_id_part);
+                            self.config.slots[active].iroh_connection_ticket = Some(trimmed);
+                        }
+                    }
+                    config_changed = true;
+                }
+
+                ui.add_space(8.0);
+
+                // Show current remote node ID (resolved)
+                if let Some(ref node_id) = self.config.slots[active].iroh_remote_node_id {
+                    if !node_id.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Remote node:").small());
+                            let display = if node_id.len() > 16 {
+                                format!("{}...{}", &node_id[..8], &node_id[node_id.len()-8..])
+                            } else {
+                                node_id.clone()
+                            };
+                            ui.label(egui::RichText::new(display).monospace().small());
+                        });
+                    }
+                }
+
+                // Show local node ID so user can share it
+                if let Some(ref local_id) = self.iroh_local_node_id {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Your node ID:").small());
+                        let display = if local_id.len() > 16 {
+                            format!("{}...{}", &local_id[..8], &local_id[local_id.len()-8..])
+                        } else {
+                            local_id.clone()
+                        };
+                        if ui.small_button("\u{1F4CB}").on_hover_text("Copy to clipboard").clicked() {
+                            ui.output_mut(|o| o.copied_text = local_id.clone());
+                        }
+                        ui.label(egui::RichText::new(display).monospace().small());
+                    });
+                }
+            });
+            ui.add_space(8.0);
         }
 
         // === Basic Config ===

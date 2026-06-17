@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use eframe::egui;
 
 use crate::app::EhashGui;
@@ -330,6 +332,25 @@ impl EhashGui {
                     ui.add_space(4.0);
                 }
 
+                // Uptime display (only when Running)
+                if state == ServiceState::Running {
+                    if let Some(started) = self.service_started_at.get(&(self.active_slot, service)) {
+                        let elapsed = Instant::now().duration_since(*started);
+                        let total_secs = elapsed.as_secs();
+                        let uptime_str = if total_secs >= 3600 {
+                            let h = total_secs / 3600;
+                            let m = (total_secs % 3600) / 60;
+                            format!("Up {}h {:02}m", h, m)
+                        } else {
+                            let m = total_secs / 60;
+                            let s = total_secs % 60;
+                            format!("Up {}m {:02}s", m, s)
+                        };
+                        ui.label(egui::RichText::new(uptime_str).small().weak());
+                        ui.add_space(4.0);
+                    }
+                }
+
                 // Service-specific metrics
                 self.render_service_metrics(ui, service, &metrics);
             });
@@ -415,9 +436,17 @@ impl EhashGui {
                     } else {
                         id.clone()
                     });
+                let remote_uptime = self.remote_metrics.translator_uptime_secs.map(|secs| {
+                    let h = secs / 3600;
+                    let m = (secs % 3600) / 60;
+                    let s = secs % 60;
+                    format!("{:02}:{:02}:{:02}", h, m, s)
+                });
                 metrics_grid(ui, "iroh_tunnel_hud", &[
                     ("Remote Node", remote_id),
                     ("Remote Connected", metrics.upstream_connected.map(|c| if c { "Yes".into() } else { "No".into() })),
+                    ("Remote Miners", self.remote_metrics.translator_miners.map(|n| format!("{}", n))),
+                    ("Remote Uptime", remote_uptime),
                     ("Listen Port", Some(format!("{}", self.port_base_for_slot() + 2))),
                 ]);
             }

@@ -119,6 +119,11 @@ impl ServiceId {
         }
     }
 
+    /// Services needed for a remote miner setup (no local node infrastructure).
+    pub fn miner_services() -> Vec<ServiceId> {
+        vec![ServiceId::IrohTunnel, ServiceId::Translator, ServiceId::Mujina]
+    }
+
     pub fn startup_order() -> Vec<Vec<ServiceId>> {
         vec![
             vec![ServiceId::Bitcoind],

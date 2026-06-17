@@ -40,3 +40,5 @@
 ## [2026-06-16] spec | "PoL for ehash tranches/keysets" → output/spec-ehash-pol-tranches-2026-06-16.md (11 articles + 4 source files consulted, extends base PoL spec with multi-tranche semantics, rotation envelope, share-log commitments, orphan dual-publication)
 
 ## [2026-06-17] thesis | "vardiff + tranches make PoL costs modelable at byte level" → wiki/theses/vardiff-pol-byte-cost-model.md (6 agents, 8 sources evaluated). Verdict: SUPPORTED (high confidence). Cost = ~160B/share + ~12KB fixed/rotation, CV=3-6% at pool scale. Key finding: block-triggered rotation adds 60x variance; time-based recommended for predictable costs.
+
+## [2026-06-17] plan | "comprehensive review of GUI features" → output/plan-gui-features-review-roadmap-2026-06-17.md (12 articles consulted, 6 phases, full current-state audit)
