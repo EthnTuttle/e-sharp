@@ -31,8 +31,6 @@ mprocs.log
 site/
 _site/
 
-# Wiki working files
-.wiki/
 
 # Secrets — guard against accidental copies in-repo
 .env
