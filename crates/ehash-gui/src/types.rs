@@ -61,6 +61,7 @@ pub enum ServiceId {
     Cln,
     Jds,
     Jdc,
+    IrohTunnel,
     Translator,
     EhashMint,
     Mujina,
@@ -73,6 +74,7 @@ impl ServiceId {
         ServiceId::Lnd,
         ServiceId::Jds,
         ServiceId::Jdc,
+        ServiceId::IrohTunnel,
         ServiceId::Translator,
         ServiceId::EhashMint,
         ServiceId::Mujina,
@@ -86,6 +88,7 @@ impl ServiceId {
             ServiceId::Cln => "cln",
             ServiceId::Jds => "jds",
             ServiceId::Jdc => "jdc",
+            ServiceId::IrohTunnel => "iroh-tunnel",
             ServiceId::Translator => "translator",
             ServiceId::EhashMint => "ehash-mint",
             ServiceId::Mujina => "mujina",
@@ -100,6 +103,7 @@ impl ServiceId {
             ServiceId::Cln => "Core Lightning",
             ServiceId::Jds => "Job Declarator Server",
             ServiceId::Jdc => "Job Declarator Client",
+            ServiceId::IrohTunnel => "Iroh Tunnel",
             ServiceId::Translator => "SV1→SV2 Translator",
             ServiceId::EhashMint => "ehash Mint",
             ServiceId::Mujina => "Mujina Miner",
@@ -110,6 +114,7 @@ impl ServiceId {
     pub fn crate_name(&self) -> Option<&'static str> {
         match self {
             ServiceId::EhashMint => Some("ehash-mint"),
+            ServiceId::IrohTunnel => Some("ehash-iroh"),
             _ => None,
         }
     }
@@ -119,7 +124,7 @@ impl ServiceId {
             vec![ServiceId::Bitcoind],
             vec![ServiceId::Pool, ServiceId::Lnd],
             vec![ServiceId::Jds],
-            vec![ServiceId::Jdc],
+            vec![ServiceId::Jdc, ServiceId::IrohTunnel],
             vec![ServiceId::Translator, ServiceId::EhashMint],
             vec![ServiceId::Mujina],
         ]

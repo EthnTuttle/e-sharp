@@ -32,6 +32,7 @@ pub fn health_check_port(service: ServiceId, port_base: u16) -> Option<u16> {
         ServiceId::Pool => Some(port_base + 5),
         ServiceId::Jds => Some(port_base + 6),
         ServiceId::Jdc => Some(port_base + 7),
+        ServiceId::IrohTunnel => Some(port_base + 2), // TCP listen port for translator
         ServiceId::Translator => Some(port_base + 8),
         ServiceId::EhashMint => Some(port_base + 10), // HTTP port
         ServiceId::Lnd => Some(port_base + 14),       // RPC port

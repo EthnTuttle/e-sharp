@@ -83,6 +83,9 @@ pub struct SlotDefinition {
     /// Mining username (SV1 user field — hpub or pool account name).
     #[serde(default)]
     pub mining_username: Option<String>,
+    /// Remote Iroh node ID for the tunnel to connect to (JDC/mint endpoint).
+    #[serde(default)]
+    pub iroh_remote_node_id: Option<String>,
 }
 
 impl Default for SlotDefinition {
@@ -100,6 +103,7 @@ impl Default for SlotDefinition {
             upstream_pool_url: None,
             upstream_pool_pubkey: None,
             mining_username: None,
+            iroh_remote_node_id: None,
         }
     }
 }

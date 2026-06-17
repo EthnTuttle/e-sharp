@@ -36,6 +36,7 @@ impl DaemonMetrics {
                 ServiceId::Jds => Self::parse_jds_line(&mut metrics, line),
                 ServiceId::Lnd => Self::parse_lnd_line(&mut metrics, line),
                 ServiceId::Cln => Self::parse_cln_line(&mut metrics, line),
+                ServiceId::IrohTunnel => Self::parse_iroh_tunnel_line(&mut metrics, line),
             }
         }
 
@@ -254,6 +255,26 @@ impl DaemonMetrics {
             }
         }
     }
+
+    fn parse_iroh_tunnel_line(m: &mut Self, line: &str) {
+        if m.upstream_connected.is_none() {
+            if line.contains("Iroh connection established")
+                || line.contains("bidirectional stream")
+            {
+                m.upstream_connected = Some(true);
+            } else if line.contains("Tunnel session error")
+                || line.contains("connecting to remote")
+            {
+                m.upstream_connected = Some(false);
+            }
+        }
+        if m.connections.is_none() {
+            if line.contains("Accepted TCP connection") {
+                // Count isn't perfect from logs, but shows activity
+                m.connections = Some(1);
+            }
+        }
+    }
 }
 
 fn extract_after<'a>(line: &'a str, marker: &str) -> Option<&'a str> {
@@ -384,6 +405,20 @@ impl EhashGui {
                     ("Block Height", metrics.block_height.map(|h| format!("{}", h))),
                     ("Peers", metrics.peers.map(|p| format!("{}", p))),
                     ("Listen Port", Some(format!("{}", self.port_base_for_slot() + 16))),
+                ]);
+            }
+            ServiceId::IrohTunnel => {
+                let remote_id = self.config.slots.get(self.active_slot)
+                    .and_then(|s| s.iroh_remote_node_id.as_ref())
+                    .map(|id| if id.len() > 16 {
+                        format!("{}...{}", &id[..8], &id[id.len()-8..])
+                    } else {
+                        id.clone()
+                    });
+                metrics_grid(ui, "iroh_tunnel_hud", &[
+                    ("Remote Node", remote_id),
+                    ("Remote Connected", metrics.upstream_connected.map(|c| if c { "Yes".into() } else { "No".into() })),
+                    ("Listen Port", Some(format!("{}", self.port_base_for_slot() + 2))),
                 ]);
             }
         }

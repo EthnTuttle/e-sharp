@@ -757,6 +757,24 @@ format = "text"
                 ],
                 HashMap::new(),
             ),
+            ServiceId::IrohTunnel => {
+                let remote = self.slot_def.iroh_remote_node_id.clone()
+                    .unwrap_or_else(|| "UNCONFIGURED".to_string());
+                let config_dir = data_dir.join("iroh");
+                let _ = std::fs::create_dir_all(&config_dir);
+                (
+                    "iroh-tunnel".to_string(),
+                    vec![
+                        "--remote".to_string(),
+                        remote,
+                        "--listen-port".to_string(),
+                        (base + 2).to_string(),
+                        "--config-dir".to_string(),
+                        config_dir.display().to_string(),
+                    ],
+                    HashMap::new(),
+                )
+            }
         }
     }
 
