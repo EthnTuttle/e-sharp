@@ -50,7 +50,7 @@ Running the ehash stack on your desktop with a local pruned bitcoind. This is th
 ~/.config/systemd/user/
 └── bitcoind.service             # systemd user unit
 
-~/code/e#/scripts/
+~/code/e-sharp/scripts/
 ├── gen-mainnet-keys.sh          # one-time key generation → OS keyring
 └── start-mainnet-mint.sh        # launch with sync check + credential injection
 ```

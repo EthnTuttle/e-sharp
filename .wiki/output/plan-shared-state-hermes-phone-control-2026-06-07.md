@@ -14,7 +14,7 @@ generated: 2026-06-07
 
 # Plan: Shared State Layer — GUI + Hermes Phone Control + Health Cron
 
-> Generated from [e# repo wiki](/home/ethan/code/e#/.wiki) (6 articles consulted directly, 2 supporting)
+> Generated from [e# repo wiki](/home/ethan/code/e-sharp/.wiki) (6 articles consulted directly, 2 supporting)
 
 ## Executive Summary
 

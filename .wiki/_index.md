@@ -6,7 +6,7 @@ Last updated: 2026-06-17
 
 ## Scope
 
-This wiki is **repo-specific** to the e# project at `/home/ethan/code/e#`. It is local-only and never pushed upstream. Started as a deployment-tooling wiki (2026-05-27) and broadened to a general e# repo knowledge base covering deployment, LNURL/payment-receiving, and GUI daemon management research.
+This wiki is **repo-specific** to the e# project at `/home/ethan/code/e-sharp`. It is local-only and never pushed upstream. Started as a deployment-tooling wiki (2026-05-27) and broadened to a general e# repo knowledge base covering deployment, LNURL/payment-receiving, and GUI daemon management research.
 
 ## Statistics
 

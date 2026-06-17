@@ -9,7 +9,7 @@ freshness_threshold: 70
 
 ## Scope
 
-Repo-local knowledge base for the e# (ehash) project at `/home/ethan/code/e#`. Two areas so far:
+Repo-local knowledge base for the e# (ehash) project at `/home/ethan/code/e-sharp`. Two areas so far:
 
 ### A. DevOps & deployment tooling (Linux)
 
