@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use crate::persistence::config::AppConfig;
 use crate::supervisor::discovery::BinaryInfo;
+use crate::supervisor::metrics_poller::StructuredMetricsMap;
 use crate::supervisor::monitor::ProcessStats;
 use crate::supervisor::rpc_check::BitcoindStatus;
 use crate::supervisor::systemd::UnitFileState;
@@ -133,6 +134,9 @@ pub enum Event {
         mint_active: bool,
         translator_active: bool,
     },
+
+    // Structured metrics from API polling
+    StructuredMetrics(StructuredMetricsMap),
 
     // Wizard events
     SetupNeeded(bool),

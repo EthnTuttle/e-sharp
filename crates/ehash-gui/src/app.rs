@@ -10,6 +10,7 @@ use crate::channels::{Command, Event, WalletState};
 use crate::persistence::config::AppConfig;
 use crate::persistence::watcher::config_watcher_task;
 use crate::persistence::Persistence;
+use crate::supervisor::metrics_poller::StructuredMetricsMap;
 use crate::supervisor::monitor::ProcessStats;
 use crate::supervisor::supervisor_task;
 use crate::types::{ServiceId, ServiceState};
@@ -53,6 +54,7 @@ pub struct EhashGui {
     pub show_config: bool,
     pub service_states: HashMap<ServiceId, ServiceState>,
     pub resource_stats: HashMap<ServiceId, ProcessStats>,
+    pub structured_metrics: StructuredMetricsMap,
     pub log_buffer: LogBuffer,
     pub wallet_state: WalletState,
     pub restart_required: Option<(ServiceId, String)>,
@@ -126,6 +128,7 @@ impl EhashGui {
             show_config: false,
             service_states: HashMap::new(),
             resource_stats: HashMap::new(),
+            structured_metrics: HashMap::new(),
             log_buffer: LogBuffer::new(1000),
             wallet_state: empty_wallet(),
             restart_required: None,
@@ -223,6 +226,11 @@ impl EhashGui {
                 }
                 Event::ConfigReloaded(new_config) => {
                     self.config = new_config;
+                }
+                Event::StructuredMetrics(metrics_map) => {
+                    for (service, metrics) in metrics_map {
+                        self.structured_metrics.insert(service, metrics);
+                    }
                 }
                 Event::SetupDetection { .. } => {
                     // Legacy detection event — superseded by SetupNeeded.
