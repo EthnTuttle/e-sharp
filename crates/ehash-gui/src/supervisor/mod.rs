@@ -345,12 +345,15 @@ pub async fn supervisor_task(
                     Command::WriteUnitsAndLaunch {
                         role,
                         operator_config,
+                        jdc_config,
                         translator_binary,
                         tunnel_binary,
                         remote_node_id,
                     } => {
                         // Generate and write unit files
-                        let generated = match role {
+                        let mut all_generated = Vec::new();
+
+                        match role {
                             Role::Operator => {
                                 let config = match operator_config {
                                     Some(c) => c,
@@ -362,7 +365,11 @@ pub async fn supervisor_task(
                                         continue;
                                     }
                                 };
-                                unit_gen::generate_operator_units(&config)
+                                all_generated.push(unit_gen::generate_operator_units(&config));
+
+                                if let Some(jdc) = jdc_config {
+                                    all_generated.push(unit_gen::generate_jdc_unit(&jdc));
+                                }
                             }
                             Role::Miner => {
                                 let tunnel_path = match tunnel_binary {
@@ -375,35 +382,44 @@ pub async fn supervisor_task(
                                         continue;
                                     }
                                 };
-                                unit_gen::generate_miner_units(
+                                all_generated.push(unit_gen::generate_miner_units(
                                     &translator_binary,
                                     &tunnel_path,
                                     &remote_node_id,
-                                )
+                                ));
                             }
                         };
 
-                        // Write units to disk
-                        if let Err(e) = unit_gen::write_units(&generated).await {
-                            let _ = event_tx.send(Event::UnitWriteResult(
-                                Err(e.to_string())
-                            ));
-                            ctx.request_repaint();
+                        // Write all generated units to disk
+                        let mut write_failed = false;
+                        for generated in &all_generated {
+                            if let Err(e) = unit_gen::write_units(generated).await {
+                                let _ = event_tx.send(Event::UnitWriteResult(
+                                    Err(e.to_string())
+                                ));
+                                ctx.request_repaint();
+                                write_failed = true;
+                                break;
+                            }
+                        }
+                        if write_failed {
                             continue;
                         }
                         let _ = event_tx.send(Event::UnitWriteResult(Ok(())));
                         ctx.request_repaint();
 
                         // Start each service
-                        for unit_config in &generated.units {
-                            let unit_name = &unit_config.unit_name;
-                            let result = systemd::start(unit_name).await;
-                            let success = result.is_ok();
-                            let _ = event_tx.send(Event::ServiceLaunchProgress {
-                                service: unit_name.clone(),
-                                success,
-                            });
-                            ctx.request_repaint();
+                        for generated in &all_generated {
+                            for unit_config in &generated.units {
+                                let unit_name = &unit_config.unit_name;
+                                let result = systemd::start(unit_name).await;
+                                let success = result.is_ok();
+                                let _ = event_tx.send(Event::ServiceLaunchProgress {
+                                    service: unit_name.clone(),
+                                    success,
+                                });
+                                ctx.request_repaint();
+                            }
                         }
 
                         // Write marker file to indicate setup is complete

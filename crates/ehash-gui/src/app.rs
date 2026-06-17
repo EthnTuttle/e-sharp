@@ -247,6 +247,14 @@ impl EhashGui {
                                     ),
                                 };
                             }
+                            "ehash-jdc" => {
+                                wizard.jdc_binary = match info {
+                                    Some(i) => crate::ui::setup_wizard::AsyncStatus::Success(i),
+                                    None => crate::ui::setup_wizard::AsyncStatus::Failed(
+                                        "Not found in any known location".into(),
+                                    ),
+                                };
+                            }
                             "ehash-translator" => {
                                 wizard.translator_binary = match info {
                                     Some(i) => crate::ui::setup_wizard::AsyncStatus::Success(i),
@@ -352,6 +360,7 @@ impl eframe::App for EhashGui {
                     crate::ui::setup_wizard::WizardAction::WriteAndLaunch {
                         role,
                         operator_config,
+                        jdc_config,
                         translator_binary,
                         tunnel_binary,
                         remote_node_id,
@@ -359,6 +368,7 @@ impl eframe::App for EhashGui {
                         self.send_command(Command::WriteUnitsAndLaunch {
                             role,
                             operator_config,
+                            jdc_config,
                             translator_binary,
                             tunnel_binary,
                             remote_node_id,

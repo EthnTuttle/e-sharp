@@ -8,6 +8,68 @@ use crate::supervisor::systemd::UnitFileState;
 use crate::types::{ServiceId, ServiceState};
 use crate::ui::setup_wizard::Role;
 
+/// JDC operating mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JdcMode {
+    FullTemplate,
+    CoinbaseOnly,
+    SoloMining,
+    PoolMining,
+}
+
+impl JdcMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            JdcMode::FullTemplate => "FULLTEMPLATE",
+            JdcMode::CoinbaseOnly => "COINBASEONLY",
+            JdcMode::SoloMining => "SOLOMINING",
+            JdcMode::PoolMining => "POOLMINING",
+        }
+    }
+
+    pub fn description(&self) -> &'static str {
+        match self {
+            JdcMode::FullTemplate => "Full template mining (declare custom block templates)",
+            JdcMode::CoinbaseOnly => "Coinbase-only (pool provides templates, you set coinbase)",
+            JdcMode::SoloMining => "Solo mining (no pool, submit blocks directly)",
+            JdcMode::PoolMining => "Pool mining (pool provides everything)",
+        }
+    }
+}
+
+/// Template provider type for JDC.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JdcTpType {
+    Sv2Tp { address: String },
+    BitcoinCoreIpc { network: String },
+}
+
+/// A single upstream pool/JDS entry for JDC.
+#[derive(Debug, Clone)]
+pub struct JdcUpstream {
+    pub authority_pubkey: String,
+    pub pool_address: String,
+    pub pool_port: u16,
+    pub jds_address: String,
+    pub jds_port: u16,
+    pub user_identity: String,
+}
+
+/// Full JDC configuration collected by the wizard.
+#[derive(Debug, Clone)]
+pub struct JdcConfig {
+    pub jdc_binary: PathBuf,
+    pub listening_address: String,
+    pub authority_public_key: String,
+    pub authority_secret_key: String,
+    pub mode: JdcMode,
+    pub tp_type: JdcTpType,
+    pub mint_address: String,
+    pub mint_port: u16,
+    pub mint_authority_pubkey: String,
+    pub upstreams: Vec<JdcUpstream>,
+}
+
 /// Full operator configuration collected by the wizard.
 #[derive(Debug, Clone)]
 pub struct OperatorMintConfig {
@@ -49,6 +111,7 @@ pub enum Command {
     WriteUnitsAndLaunch {
         role: Role,
         operator_config: Option<OperatorMintConfig>,
+        jdc_config: Option<JdcConfig>,
         // Miner fields
         translator_binary: PathBuf,
         tunnel_binary: Option<PathBuf>,

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 pub enum ServiceId {
     Bitcoind,
     EhashMint,
+    Jdc,
     Translator,
     IrohTunnel,
 }
@@ -12,6 +13,7 @@ impl ServiceId {
     pub const ALL: &[ServiceId] = &[
         ServiceId::Bitcoind,
         ServiceId::EhashMint,
+        ServiceId::Jdc,
         ServiceId::Translator,
         ServiceId::IrohTunnel,
     ];
@@ -20,6 +22,7 @@ impl ServiceId {
         match self {
             ServiceId::Bitcoind => "bitcoind",
             ServiceId::EhashMint => "ehash-mint",
+            ServiceId::Jdc => "jdc",
             ServiceId::Translator => "translator",
             ServiceId::IrohTunnel => "iroh-tunnel",
         }
@@ -29,6 +32,7 @@ impl ServiceId {
         match self {
             ServiceId::Bitcoind => "Bitcoin Core",
             ServiceId::EhashMint => "ehash Mint",
+            ServiceId::Jdc => "JDC (Job Declarator)",
             ServiceId::Translator => "SV1→SV2 Translator",
             ServiceId::IrohTunnel => "Iroh Tunnel",
         }
@@ -38,6 +42,7 @@ impl ServiceId {
         match self {
             ServiceId::Bitcoind => "bitcoind.service",
             ServiceId::EhashMint => "ehash-mint.service",
+            ServiceId::Jdc => "ehash-jdc.service",
             ServiceId::Translator => "ehash-translator.service",
             ServiceId::IrohTunnel => "iroh-tunnel.service",
         }
@@ -47,6 +52,7 @@ impl ServiceId {
         vec![
             vec![ServiceId::Bitcoind],
             vec![ServiceId::EhashMint, ServiceId::IrohTunnel],
+            vec![ServiceId::Jdc],
             vec![ServiceId::Translator],
         ]
     }

@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use tokio::process::Command;
 use tracing::{debug, info, warn};
 
-use crate::channels::OperatorMintConfig;
+use crate::channels::{JdcConfig, JdcMode, JdcTpType, OperatorMintConfig};
 
 /// Configuration for generating a systemd unit file.
 pub struct UnitConfig {
@@ -192,6 +192,113 @@ pub fn generate_miner_units(
     }
 }
 
+/// Generate units for a JDC instance (runs alongside the mint on operator side).
+pub fn generate_jdc_unit(config: &JdcConfig) -> GeneratedUnits {
+    let data_dir = dirs_jdc_data_dir();
+    let config_path = data_dir.join("jdc-config.toml");
+
+    let mut toml = String::new();
+
+    // Top-level JDC config
+    toml.push_str(&format!("listening_address = \"{}\"\n", config.listening_address));
+    toml.push_str("max_supported_version = 2\n");
+    toml.push_str("min_supported_version = 2\n");
+    toml.push_str(&format!(
+        "authority_public_key = \"{}\"\n",
+        config.authority_public_key
+    ));
+    toml.push_str(&format!(
+        "authority_secret_key = \"{}\"\n",
+        config.authority_secret_key
+    ));
+    toml.push_str("cert_validity_sec = 3600\n");
+    toml.push_str("shares_per_minute = 6.0\n");
+    toml.push_str("share_batch_size = 10\n");
+    toml.push_str(&format!("mode = \"{}\"\n", config.mode.as_str()));
+    toml.push_str("jdc_signature = \"ehash-jdc\"\n");
+    toml.push_str("supported_extensions = [0x0002]\n");
+    toml.push_str(&format!(
+        "monitoring_address = \"0.0.0.0:9091\"\n"
+    ));
+    toml.push_str("monitoring_cache_refresh_secs = 15\n");
+    toml.push('\n');
+
+    // Solo mining needs a coinbase script; with mint enabled it's overridden at runtime
+    if config.mode == JdcMode::SoloMining && config.upstreams.is_empty() {
+        toml.push_str("upstreams = []\n");
+    } else {
+        // Upstreams
+        for upstream in &config.upstreams {
+            toml.push_str("[[upstreams]]\n");
+            toml.push_str(&format!(
+                "authority_pubkey = \"{}\"\n",
+                upstream.authority_pubkey
+            ));
+            toml.push_str(&format!("pool_address = \"{}\"\n", upstream.pool_address));
+            toml.push_str(&format!("pool_port = {}\n", upstream.pool_port));
+            toml.push_str(&format!("jds_address = \"{}\"\n", upstream.jds_address));
+            toml.push_str(&format!("jds_port = {}\n", upstream.jds_port));
+            toml.push_str(&format!(
+                "user_identity = \"{}\"\n",
+                upstream.user_identity
+            ));
+            toml.push('\n');
+        }
+    }
+
+    // Template provider
+    match &config.tp_type {
+        JdcTpType::Sv2Tp { address } => {
+            toml.push_str("[template_provider_type.Sv2Tp]\n");
+            toml.push_str(&format!("address = \"{}\"\n", address));
+        }
+        JdcTpType::BitcoinCoreIpc { network } => {
+            toml.push_str("[template_provider_type.BitcoinCoreIpc]\n");
+            toml.push_str(&format!("network = \"{}\"\n", network));
+            toml.push_str("fee_threshold = 1000\n");
+            toml.push_str("min_interval = 10\n");
+        }
+    }
+    toml.push('\n');
+
+    // ehash-mint connection
+    toml.push_str("[ehash_mint]\n");
+    toml.push_str("enabled = true\n");
+    toml.push_str(&format!("address = \"{}\"\n", config.mint_address));
+    toml.push_str(&format!("port = {}\n", config.mint_port));
+    toml.push_str(&format!(
+        "authority_pubkey = \"{}\"\n",
+        config.mint_authority_pubkey
+    ));
+    toml.push('\n');
+
+    let config_file = ConfigFileOutput {
+        path: config_path.clone(),
+        contents: toml,
+    };
+
+    let exec_start = format!(
+        "{} -c {}",
+        config.jdc_binary.display(),
+        config_path.display()
+    );
+
+    let units = vec![UnitConfig {
+        unit_name: "ehash-jdc.service".into(),
+        description: "ehash JDC (Job Declarator Client)".into(),
+        exec_start,
+        environment_file: None,
+        after: vec!["ehash-mint.service".into()],
+        restart_policy: RestartPolicy::OnFailure { restart_sec: 5 },
+    }];
+
+    GeneratedUnits {
+        units,
+        env_file: None,
+        config_file: Some(config_file),
+    }
+}
+
 /// Render a UnitConfig into a systemd unit file string.
 pub fn render_unit_file(config: &UnitConfig) -> String {
     let mut sections = String::new();
@@ -226,7 +333,7 @@ pub fn render_unit_file(config: &UnitConfig) -> String {
     sections.push_str("NoNewPrivileges=yes\n");
     sections.push_str("ProtectHome=read-only\n");
     sections.push_str(
-        "ReadWritePaths=%h/.local/share/ehash-mint %h/.local/share/bitcoin\n",
+        "ReadWritePaths=%h/.local/share/ehash-mint %h/.local/share/ehash-jdc %h/.local/share/bitcoin\n",
     );
 
     // [Install]
@@ -368,6 +475,12 @@ fn dirs_env_dir() -> PathBuf {
 fn dirs_data_dir() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
     PathBuf::from(home).join(".local/share/ehash-mint")
+}
+
+/// Returns ~/.local/share/ehash-jdc/
+fn dirs_jdc_data_dir() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    PathBuf::from(home).join(".local/share/ehash-jdc")
 }
 
 /// Expand ~ to $HOME in a path string.
