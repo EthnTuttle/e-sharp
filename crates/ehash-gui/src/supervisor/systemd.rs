@@ -86,18 +86,31 @@ pub async fn stop(unit: &str) -> Result<()> {
 /// Check if a systemd user service is currently active.
 /// Returns true if the service is active (exit code 0), false otherwise.
 pub async fn is_active(unit: &str) -> bool {
-    debug!("Running: systemctl --user is-active {}", unit);
+    active_state(unit).await.as_deref() == Some("active")
+}
+
+/// Get the ActiveState property of a systemd user service.
+/// Returns None if the service doesn't exist or systemctl fails.
+pub async fn active_state(unit: &str) -> Option<String> {
+    debug!("Running: systemctl --user show --property=ActiveState {}", unit);
 
     let output = Command::new("systemctl")
-        .args(["--user", "is-active", unit])
+        .args(["--user", "show", "--property=ActiveState", unit])
         .output()
         .await;
 
     match output {
-        Ok(o) => o.status.success(),
+        Ok(o) if o.status.success() => {
+            let stdout = String::from_utf8_lossy(&o.stdout);
+            stdout
+                .trim()
+                .strip_prefix("ActiveState=")
+                .map(|s| s.to_string())
+        }
+        Ok(_) => None,
         Err(e) => {
-            warn!("Failed to run systemctl --user is-active {}: {}", unit, e);
-            false
+            warn!("Failed to get ActiveState for {}: {}", unit, e);
+            None
         }
     }
 }

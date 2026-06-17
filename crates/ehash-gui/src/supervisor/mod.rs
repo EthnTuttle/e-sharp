@@ -54,7 +54,7 @@ impl Supervisor {
         }
     }
 
-    /// Detect services that are already running as systemd units.
+    /// Detect services that are already running (or failing) as systemd units.
     /// Called at startup to re-discover state without requiring persistence.
     pub async fn detect_running(&mut self) {
         for &service in ServiceId::ALL {
@@ -63,23 +63,45 @@ impl Supervisor {
             }
 
             let unit = self.config.unit_name(service);
-            if systemd::is_active(&unit).await {
-                if let Some(pid) = systemd::main_pid(&unit).await {
-                    self.active_services.insert(service, ActiveService { pid });
-                    self.emit_state(service, ServiceState::Running);
+            let state = systemd::active_state(&unit).await;
+
+            match state.as_deref() {
+                Some("active") => {
+                    if let Some(pid) = systemd::main_pid(&unit).await {
+                        self.active_services.insert(service, ActiveService { pid });
+                        self.emit_state(service, ServiceState::Running);
+
+                        let _ = self.tailer_tx.send(TailerCommand::Watch {
+                            service,
+                            unit_name: unit.clone(),
+                        });
+
+                        info!(
+                            "Detected running {} (unit={}, PID {})",
+                            service.display_name(),
+                            unit,
+                            pid,
+                        );
+                    }
+                }
+                Some("failed") | Some("activating") => {
+                    self.emit_state(
+                        service,
+                        ServiceState::Failed("service failed — check logs".into()),
+                    );
 
                     let _ = self.tailer_tx.send(TailerCommand::Watch {
                         service,
                         unit_name: unit.clone(),
                     });
 
-                    info!(
-                        "Detected running {} (unit={}, PID {})",
+                    warn!(
+                        "Detected failed/restarting {} (unit={})",
                         service.display_name(),
                         unit,
-                        pid,
                     );
                 }
+                _ => {}
             }
         }
     }
