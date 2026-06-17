@@ -1,12 +1,16 @@
 [submodule "forks/stratum"]
 	path = forks/stratum
-	url = https://github.com/PioneerHash/stratum.git
+	url = ssh://git@git.virginiafreedom.tech:2222/EthnTuttle/stratum.git
+	branch = ehash-dev
 [submodule "forks/cdk"]
 	path = forks/cdk
-	url = https://github.com/PioneerHash/cdk.git
+	url = ssh://git@git.virginiafreedom.tech:2222/EthnTuttle/cdk.git
+	branch = ehash-dev
 [submodule "forks/sv2-apps"]
 	path = forks/sv2-apps
-	url = https://github.com/PioneerHash/sv2-apps.git
+	url = ssh://git@git.virginiafreedom.tech:2222/EthnTuttle/sv2-apps.git
+	branch = ehash-dev
 [submodule "forks/mujina"]
 	path = forks/mujina
-	url = git@github.com:PioneerHash/mujina.git
+	url = ssh://git@git.virginiafreedom.tech:2222/EthnTuttle/mujina.git
+	branch = main
