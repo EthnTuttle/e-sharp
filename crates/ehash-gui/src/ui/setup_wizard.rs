@@ -15,13 +15,10 @@ pub enum WizardAction {
     TestIrohConnection { node_id: String, relay_url: String },
     WriteAndLaunch {
         role: Role,
-        mint_binary: Option<PathBuf>,
+        operator_config: Option<crate::channels::OperatorMintConfig>,
         translator_binary: PathBuf,
         tunnel_binary: Option<PathBuf>,
-        bitcoind_rpc_url: String,
-        cookie_path: Option<PathBuf>,
         remote_node_id: String,
-        remote_relay_url: String,
     },
     Complete,
 }
@@ -765,13 +762,10 @@ impl SetupWizard {
                     .map(|s| (s, AsyncStatus::InProgress))
                     .collect();
 
-                // Resolve binary paths (prefer discovered, fall back to manual)
+                // Build config based on role
                 let mint_path = match &self.mint_binary {
-                    AsyncStatus::Success(info) => Some(info.path.clone()),
-                    _ if !self.manual_mint_path.is_empty() => {
-                        Some(PathBuf::from(&self.manual_mint_path))
-                    }
-                    _ => None,
+                    AsyncStatus::Success(info) => info.path.clone(),
+                    _ => PathBuf::from(&self.manual_mint_path),
                 };
                 let translator_path = match &self.translator_binary {
                     AsyncStatus::Success(info) => info.path.clone(),
@@ -784,21 +778,43 @@ impl SetupWizard {
                     }
                     _ => None,
                 };
-                let cookie = if self.bitcoind_cookie_path.is_empty() {
-                    None
+
+                let operator_config = if self.role == Some(Role::Operator) {
+                    let cookie = if self.bitcoind_cookie_path.is_empty() {
+                        None
+                    } else {
+                        Some(PathBuf::from(&self.bitcoind_cookie_path))
+                    };
+                    Some(crate::channels::OperatorMintConfig {
+                        mint_binary: mint_path,
+                        bitcoind_rpc_url: self.bitcoind_rpc_url.clone(),
+                        cookie_path: cookie,
+                        sv2_listen_host: self.sv2_listen_host.clone(),
+                        sv2_listen_port: self.sv2_listen_port.parse().unwrap_or(34266),
+                        sv2_authority_secret_key: self.sv2_authority_secret_key.clone(),
+                        sv2_authority_public_key: self.sv2_authority_public_key.clone(),
+                        sv2_max_connections: self.sv2_max_connections.parse().unwrap_or(4096),
+                        mint_listen_host: self.mint_listen_host.clone(),
+                        mint_listen_port: self.mint_listen_port.parse().unwrap_or(8092),
+                        mint_name: self.mint_name.clone(),
+                        mint_description: self.mint_description.clone(),
+                        mint_base_reward: self.mint_base_reward.parse().unwrap_or(1_000_000),
+                        mint_block_bonus_multiplier: self
+                            .mint_block_bonus_multiplier
+                            .parse()
+                            .unwrap_or(100),
+                        db_path: self.db_path.clone(),
+                    })
                 } else {
-                    Some(PathBuf::from(&self.bitcoind_cookie_path))
+                    None
                 };
 
                 self.actions.push(WizardAction::WriteAndLaunch {
                     role: self.role.clone().unwrap_or(Role::Operator),
-                    mint_binary: mint_path,
+                    operator_config,
                     translator_binary: translator_path,
                     tunnel_binary: tunnel_path,
-                    bitcoind_rpc_url: self.bitcoind_rpc_url.clone(),
-                    cookie_path: cookie,
                     remote_node_id: self.remote_node_id.clone(),
-                    remote_relay_url: self.remote_relay_url.clone(),
                 });
             }
         } else {

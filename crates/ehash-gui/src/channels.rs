@@ -8,6 +8,29 @@ use crate::supervisor::systemd::UnitFileState;
 use crate::types::{ServiceId, ServiceState};
 use crate::ui::setup_wizard::Role;
 
+/// Full operator configuration collected by the wizard.
+#[derive(Debug, Clone)]
+pub struct OperatorMintConfig {
+    pub mint_binary: PathBuf,
+    pub bitcoind_rpc_url: String,
+    pub cookie_path: Option<PathBuf>,
+    // SV2
+    pub sv2_listen_host: String,
+    pub sv2_listen_port: u16,
+    pub sv2_authority_secret_key: String,
+    pub sv2_authority_public_key: String,
+    pub sv2_max_connections: u32,
+    // Mint HTTP
+    pub mint_listen_host: String,
+    pub mint_listen_port: u16,
+    pub mint_name: String,
+    pub mint_description: String,
+    pub mint_base_reward: u64,
+    pub mint_block_bonus_multiplier: u64,
+    // Database
+    pub db_path: String,
+}
+
 #[derive(Debug, Clone)]
 pub enum Command {
     StartService(ServiceId),
@@ -25,13 +48,11 @@ pub enum Command {
     TestIrohConnection { node_id: String, relay_url: String },
     WriteUnitsAndLaunch {
         role: Role,
-        mint_binary: Option<PathBuf>,
+        operator_config: Option<OperatorMintConfig>,
+        // Miner fields
         translator_binary: PathBuf,
         tunnel_binary: Option<PathBuf>,
-        bitcoind_rpc_url: String,
-        cookie_path: Option<PathBuf>,
         remote_node_id: String,
-        remote_relay_url: String,
     },
 }
 

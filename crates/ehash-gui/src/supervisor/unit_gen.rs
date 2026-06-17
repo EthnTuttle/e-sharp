@@ -6,6 +6,8 @@ use anyhow::{Context, Result};
 use tokio::process::Command;
 use tracing::{debug, info, warn};
 
+use crate::channels::OperatorMintConfig;
+
 /// Configuration for generating a systemd unit file.
 pub struct UnitConfig {
     pub unit_name: String,
@@ -26,6 +28,7 @@ pub enum RestartPolicy {
 pub struct GeneratedUnits {
     pub units: Vec<UnitConfig>,
     pub env_file: Option<EnvFileConfig>,
+    pub config_file: Option<ConfigFileOutput>,
 }
 
 pub struct EnvFileConfig {
@@ -33,41 +36,94 @@ pub struct EnvFileConfig {
     pub contents: String,
 }
 
+pub struct ConfigFileOutput {
+    pub path: PathBuf,
+    pub contents: String,
+}
+
 /// Generate units for an Operator role (runs mint + translator, optionally tunnel).
-pub fn generate_operator_units(
-    mint_binary: &Path,
-    bitcoind_rpc_url: &str,
-    cookie_path: Option<&Path>,
-    authority_key: &str,
-) -> GeneratedUnits {
-    let env_dir = dirs_env_dir();
-    let env_path = env_dir.join("ehash-mint.env");
+pub fn generate_operator_units(config: &OperatorMintConfig) -> GeneratedUnits {
+    let data_dir = dirs_data_dir();
+    let config_path = data_dir.join("config.toml");
+    let env_path = dirs_env_dir().join("ehash-mint.env");
+    let db_path = shellexpand_tilde(&config.db_path);
 
-    let mut env_lines = Vec::new();
-    env_lines.push(format!("EHASH_MINT__BITCOIN_RPC__URL={}", bitcoind_rpc_url));
-    if let Some(cookie) = cookie_path {
-        env_lines.push(format!(
-            "EHASH_MINT__BITCOIN_RPC__COOKIE_FILE={}",
-            cookie.display()
-        ));
-    }
-    env_lines.push(format!(
-        "EHASH_MINT__SV2__AUTHORITY_SECRET_KEY={}",
-        authority_key
+    // Generate config.toml with all settings
+    let mut toml = String::new();
+    toml.push_str("[sv2]\n");
+    toml.push_str(&format!("listen_host = \"{}\"\n", config.sv2_listen_host));
+    toml.push_str(&format!("listen_port = {}\n", config.sv2_listen_port));
+    toml.push_str(&format!(
+        "authority_public_key = \"{}\"\n",
+        config.sv2_authority_public_key
     ));
+    toml.push_str(&format!(
+        "authority_secret_key = \"{}\"\n",
+        config.sv2_authority_secret_key
+    ));
+    toml.push_str(&format!("max_connections = {}\n", config.sv2_max_connections));
+    toml.push('\n');
 
-    let env_file_config = EnvFileConfig {
-        path: env_path.clone(),
-        contents: env_lines.join("\n") + "\n",
+    toml.push_str("[mint]\n");
+    toml.push_str(&format!("listen_host = \"{}\"\n", config.mint_listen_host));
+    toml.push_str(&format!("listen_port = {}\n", config.mint_listen_port));
+    toml.push_str(&format!("name = \"{}\"\n", config.mint_name));
+    toml.push_str(&format!("description = \"{}\"\n", config.mint_description));
+    toml.push_str(&format!("base_reward = {}\n", config.mint_base_reward));
+    toml.push_str(&format!(
+        "block_bonus_multiplier = {}\n",
+        config.mint_block_bonus_multiplier
+    ));
+    toml.push('\n');
+
+    toml.push_str("[database]\n");
+    toml.push_str("type = \"sqlite\"\n");
+    toml.push_str(&format!("path = \"{}\"\n", db_path));
+    toml.push('\n');
+
+    toml.push_str("[bitcoin_rpc]\n");
+    toml.push_str(&format!("url = \"{}\"\n", config.bitcoind_rpc_url));
+    if let Some(ref cookie) = config.cookie_path {
+        toml.push_str(&format!("cookie_file = \"{}\"\n", cookie.display()));
+    }
+    toml.push('\n');
+
+    toml.push_str("[keyset]\n");
+    toml.push_str("coinbase_maturity_blocks = 100\n");
+    toml.push_str("state_check_interval_secs = 60\n");
+    toml.push_str("melting_expiry_blocks = 144\n");
+    toml.push('\n');
+
+    toml.push_str("[[tranches]]\n");
+    toml.push_str("floor = 0.0\n");
+    toml.push_str("ceiling = 1.0\n");
+    toml.push_str(&format!("base_reward = {}\n", config.mint_base_reward));
+    toml.push_str("weight = 1\n");
+
+    let config_file = ConfigFileOutput {
+        path: config_path.clone(),
+        contents: toml,
     };
 
-    let mut units = Vec::new();
+    // Env file only for secrets that shouldn't be in the toml
+    // (keys are already in config.toml for now, env file is minimal)
+    let env_file_config = EnvFileConfig {
+        path: env_path.clone(),
+        contents: String::new(),
+    };
 
-    // ehash-mint.service
+    // ExecStart with -c pointing to config.toml
+    let exec_start = format!(
+        "{} -c {}",
+        config.mint_binary.display(),
+        config_path.display()
+    );
+
+    let mut units = Vec::new();
     units.push(UnitConfig {
         unit_name: "ehash-mint.service".into(),
         description: "ehash-mint SV2 pool daemon".into(),
-        exec_start: mint_binary.display().to_string(),
+        exec_start,
         environment_file: Some(env_path),
         after: vec!["bitcoind.service".into()],
         restart_policy: RestartPolicy::OnFailure { restart_sec: 5 },
@@ -76,6 +132,7 @@ pub fn generate_operator_units(
     GeneratedUnits {
         units,
         env_file: Some(env_file_config),
+        config_file: Some(config_file),
     }
 }
 
@@ -117,6 +174,7 @@ pub fn generate_miner_units(
     GeneratedUnits {
         units,
         env_file: None,
+        config_file: None,
     }
 }
 
@@ -165,13 +223,36 @@ pub fn render_unit_file(config: &UnitConfig) -> String {
     sections
 }
 
-/// Write all generated unit files and env file to disk, then reload and enable.
+/// Write all generated unit files, config file, and env file to disk, then reload and enable.
 pub async fn write_units(units: &GeneratedUnits) -> Result<()> {
     let user_unit_dir = systemd_user_dir();
     fs::create_dir_all(&user_unit_dir)
         .with_context(|| format!("failed to create {}", user_unit_dir.display()))?;
 
-    // Write env file first (mode 0600 for secrets).
+    // Write config.toml (mode 0600 — contains keys).
+    if let Some(ref config_file) = units.config_file {
+        if let Some(parent) = config_file.path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create {}", parent.display()))?;
+        }
+        use std::io::Write;
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&config_file.path)
+            .with_context(|| {
+                format!("failed to create config file {}", config_file.path.display())
+            })?;
+        f.write_all(config_file.contents.as_bytes())
+            .with_context(|| {
+                format!("failed to write config file {}", config_file.path.display())
+            })?;
+        info!("Wrote config file: {}", config_file.path.display());
+    }
+
+    // Write env file (mode 0600 for secrets).
     if let Some(ref env_file) = units.env_file {
         if let Some(parent) = env_file.path.parent() {
             fs::create_dir_all(parent)
@@ -267,4 +348,20 @@ fn systemd_user_dir() -> PathBuf {
 fn dirs_env_dir() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
     PathBuf::from(home).join(".config/ehash-mint")
+}
+
+/// Returns ~/.local/share/ehash-mint/
+fn dirs_data_dir() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    PathBuf::from(home).join(".local/share/ehash-mint")
+}
+
+/// Expand ~ to $HOME in a path string.
+fn shellexpand_tilde(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix("~/") {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+        format!("{}/{}", home, rest)
+    } else {
+        path.to_string()
+    }
 }

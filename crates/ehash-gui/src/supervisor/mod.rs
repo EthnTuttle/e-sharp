@@ -325,34 +325,25 @@ pub async fn supervisor_task(
                     }
                     Command::WriteUnitsAndLaunch {
                         role,
-                        mint_binary,
+                        operator_config,
                         translator_binary,
                         tunnel_binary,
-                        bitcoind_rpc_url,
-                        cookie_path,
                         remote_node_id,
-                        remote_relay_url: _,
                     } => {
                         // Generate and write unit files
                         let generated = match role {
                             Role::Operator => {
-                                let mint_path = match mint_binary {
-                                    Some(p) => p,
+                                let config = match operator_config {
+                                    Some(c) => c,
                                     None => {
                                         let _ = event_tx.send(Event::UnitWriteResult(
-                                            Err("No mint binary path provided".into())
+                                            Err("No operator config provided".into())
                                         ));
                                         ctx.request_repaint();
                                         continue;
                                     }
                                 };
-                                let authority_key = unit_gen::generate_authority_key();
-                                unit_gen::generate_operator_units(
-                                    &mint_path,
-                                    &bitcoind_rpc_url,
-                                    cookie_path.as_deref(),
-                                    &authority_key,
-                                )
+                                unit_gen::generate_operator_units(&config)
                             }
                             Role::Miner => {
                                 let tunnel_path = match tunnel_binary {

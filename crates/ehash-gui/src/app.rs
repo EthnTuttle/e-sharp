@@ -327,23 +327,17 @@ impl eframe::App for EhashGui {
                     }
                     crate::ui::setup_wizard::WizardAction::WriteAndLaunch {
                         role,
-                        mint_binary,
+                        operator_config,
                         translator_binary,
                         tunnel_binary,
-                        bitcoind_rpc_url,
-                        cookie_path,
                         remote_node_id,
-                        remote_relay_url,
                     } => {
                         self.send_command(Command::WriteUnitsAndLaunch {
                             role,
-                            mint_binary,
+                            operator_config,
                             translator_binary,
                             tunnel_binary,
-                            bitcoind_rpc_url,
-                            cookie_path,
                             remote_node_id,
-                            remote_relay_url,
                         });
                     }
                     crate::ui::setup_wizard::WizardAction::Complete => {
