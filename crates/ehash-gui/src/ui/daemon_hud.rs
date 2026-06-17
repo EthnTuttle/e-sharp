@@ -3,6 +3,7 @@ use std::time::Instant;
 use eframe::egui;
 
 use crate::app::EhashGui;
+use crate::supervisor::metrics_poller::ServiceMetrics;
 use crate::types::{ServiceId, ServiceState};
 use crate::ui::log_viewer::LogBuffer;
 
@@ -194,6 +195,31 @@ fn extract_after<'a>(line: &'a str, marker: &str) -> Option<&'a str> {
     }
 }
 
+impl DaemonMetrics {
+    /// Overlay structured API metrics on top of log-parsed metrics.
+    /// Structured values take precedence when available.
+    pub fn merge_structured(&mut self, structured: &ServiceMetrics) {
+        if let Some(v) = structured.block_height {
+            self.block_height = Some(v);
+        }
+        if let Some(v) = structured.peers {
+            self.peers = Some(v);
+        }
+        if let Some(v) = structured.shares_accepted {
+            self.shares_accepted = Some(v);
+        }
+        if let Some(v) = structured.connected_miners {
+            self.connected_miners = Some(v);
+        }
+        if let Some(v) = structured.upstream_connected {
+            self.upstream_connected = Some(v);
+        }
+        if let Some(v) = structured.active_keysets {
+            self.active_keysets = Some(v);
+        }
+    }
+}
+
 impl EhashGui {
     pub fn render_daemon_hud(&self, ui: &mut egui::Ui, service: ServiceId) {
         let state = self
@@ -202,7 +228,12 @@ impl EhashGui {
             .cloned()
             .unwrap_or(ServiceState::Stopped);
         let stats = self.resource_stats.get(&service);
-        let metrics = DaemonMetrics::parse_from_logs(service, &self.log_buffer);
+
+        // Start with log-parsed metrics as fallback, then overlay structured API data.
+        let mut metrics = DaemonMetrics::parse_from_logs(service, &self.log_buffer);
+        if let Some(structured) = self.structured_metrics.get(&service) {
+            metrics.merge_structured(structured);
+        }
 
         egui::Frame::new()
             .fill(ui.visuals().faint_bg_color)

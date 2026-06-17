@@ -1,5 +1,6 @@
 pub mod discovery;
 pub mod log_tailer;
+pub mod metrics_poller;
 pub mod monitor;
 pub mod rpc_check;
 pub mod systemd;
@@ -19,6 +20,7 @@ use eframe::egui;
 use crate::channels::{Command, Event};
 use crate::persistence::config::AppConfig;
 use crate::supervisor::log_tailer::{log_tailer_task, TailerCommand};
+use crate::supervisor::metrics_poller::{metrics_poller_task, PollerConfig};
 use crate::supervisor::monitor::{read_process_stats, ProcessStats};
 use crate::supervisor::systemd::UnitFileState;
 use crate::types::{ServiceId, ServiceState};
@@ -263,6 +265,15 @@ pub async fn supervisor_task(
     let tailer_event_tx = event_tx.clone();
     let tailer_ctx = ctx.clone();
     tokio::spawn(log_tailer_task(tailer_event_tx, tailer_rx, tailer_ctx));
+
+    // Spawn the structured metrics poller as a sibling task.
+    let poller_config = PollerConfig::from_env(
+        config.env_file.as_deref(),
+        config.mint_url.as_deref(),
+    );
+    let poller_event_tx = event_tx.clone();
+    let poller_ctx = ctx.clone();
+    tokio::spawn(metrics_poller_task(poller_config, poller_event_tx, poller_ctx));
 
     let mut supervisor = Supervisor::new(config, event_tx.clone(), tailer_tx, ctx.clone());
 
