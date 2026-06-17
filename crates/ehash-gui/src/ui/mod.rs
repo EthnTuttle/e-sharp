@@ -5,6 +5,7 @@ pub mod daemon_hud;
 pub mod left_panel;
 pub mod log_viewer;
 pub mod mining_view;
+pub mod setup_wizard;
 pub mod slot_config;
 pub mod top_panel;
 pub mod tranche_config;

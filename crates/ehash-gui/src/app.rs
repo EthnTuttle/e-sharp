@@ -15,6 +15,7 @@ use crate::supervisor::supervisor_task;
 use crate::types::{ServiceId, ServiceState};
 use crate::ui::alerts::{Alert, AlertLevel, AlertRing};
 use crate::ui::log_viewer::LogBuffer;
+use crate::ui::setup_wizard::SetupWizard;
 use crate::wallet::balance::empty_wallet;
 use crate::wallet::melt::MeltForm;
 use crate::wallet::task::{wallet_task, WalletCommand};
@@ -53,6 +54,7 @@ pub struct EhashGui {
     pub persistence: std::sync::Arc<Persistence>,
     pub service_started_at: HashMap<ServiceId, Instant>,
     pub alerts: AlertRing,
+    pub setup_wizard: Option<SetupWizard>,
 
     event_rx: Receiver<Event>,
     cmd_tx: tokio_mpsc::UnboundedSender<Command>,
@@ -106,6 +108,9 @@ impl EhashGui {
         let config_path = persistence.config_path();
         runtime.spawn(config_watcher_task(config_path, watcher_event_tx, watcher_ctx));
 
+        // Trigger setup detection on startup.
+        let _ = cmd_tx.send(Command::RunSetupDetection);
+
         Self {
             active_view: ActiveView::Stack,
             forge_sub_tab: ForgeSubTab::Ingots,
@@ -123,6 +128,7 @@ impl EhashGui {
             persistence,
             service_started_at: HashMap::new(),
             alerts: AlertRing::new(),
+            setup_wizard: None,
             event_rx,
             cmd_tx,
             wallet_cmd_tx,
@@ -194,6 +200,95 @@ impl EhashGui {
                 Event::ConfigReloaded(new_config) => {
                     self.config = new_config;
                 }
+                Event::SetupDetection { .. } => {
+                    // Legacy detection event — superseded by SetupNeeded.
+                }
+                Event::SetupNeeded(needed) => {
+                    if needed && self.setup_wizard.is_none() {
+                        // Initialize wizard with default unit states (will be detected).
+                        self.setup_wizard = Some(SetupWizard::new(
+                            crate::supervisor::systemd::UnitFileState::NotFound,
+                            crate::supervisor::systemd::UnitFileState::NotFound,
+                        ));
+                    }
+                }
+                Event::BinaryDiscovered { name, info } => {
+                    if let Some(wizard) = &mut self.setup_wizard {
+                        match name.as_str() {
+                            "ehash-mint" => {
+                                wizard.mint_binary = match info {
+                                    Some(i) => crate::ui::setup_wizard::AsyncStatus::Success(i),
+                                    None => crate::ui::setup_wizard::AsyncStatus::Failed(
+                                        "Not found in any known location".into(),
+                                    ),
+                                };
+                            }
+                            "translator-sv2" => {
+                                wizard.translator_binary = match info {
+                                    Some(i) => crate::ui::setup_wizard::AsyncStatus::Success(i),
+                                    None => crate::ui::setup_wizard::AsyncStatus::Failed(
+                                        "Not found in any known location".into(),
+                                    ),
+                                };
+                            }
+                            "iroh-tunnel" => {
+                                wizard.tunnel_binary = match info {
+                                    Some(i) => crate::ui::setup_wizard::AsyncStatus::Success(i),
+                                    None => crate::ui::setup_wizard::AsyncStatus::Failed(
+                                        "Not found in any known location".into(),
+                                    ),
+                                };
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Event::BitcoindRpcResult(result) => {
+                    if let Some(wizard) = &mut self.setup_wizard {
+                        wizard.bitcoind_status = match result {
+                            Ok(status) => crate::ui::setup_wizard::AsyncStatus::Success(status),
+                            Err(e) => crate::ui::setup_wizard::AsyncStatus::Failed(e),
+                        };
+                    }
+                }
+                Event::IrohConnectionResult(result) => {
+                    if let Some(wizard) = &mut self.setup_wizard {
+                        wizard.remote_connection_status = match result {
+                            Ok(()) => crate::ui::setup_wizard::AsyncStatus::Success(()),
+                            Err(e) => crate::ui::setup_wizard::AsyncStatus::Failed(e),
+                        };
+                    }
+                }
+                Event::UnitWriteResult(result) => {
+                    if let Some(wizard) = &mut self.setup_wizard {
+                        if let Err(e) = result {
+                            // Mark all launch items as failed
+                            for (_name, status) in &mut wizard.launch_status {
+                                *status = crate::ui::setup_wizard::AsyncStatus::Failed(
+                                    format!("Unit write failed: {}", e),
+                                );
+                            }
+                        }
+                    }
+                }
+                Event::ServiceLaunchProgress { service, success } => {
+                    if let Some(wizard) = &mut self.setup_wizard {
+                        for (name, status) in &mut wizard.launch_status {
+                            if *name == service {
+                                *status = if success {
+                                    crate::ui::setup_wizard::AsyncStatus::Success(())
+                                } else {
+                                    crate::ui::setup_wizard::AsyncStatus::Failed(
+                                        "Failed to start".into(),
+                                    )
+                                };
+                            }
+                        }
+                    }
+                }
+                Event::SetupComplete => {
+                    // The wizard will dismiss itself via the Complete action.
+                }
             }
         }
     }
@@ -202,6 +297,53 @@ impl EhashGui {
 impl eframe::App for EhashGui {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_events();
+
+        if let Some(wizard) = &mut self.setup_wizard {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                wizard.render(ui);
+            });
+            // Drain wizard actions and dispatch as commands
+            let actions: Vec<_> = wizard.actions.drain(..).collect();
+            for action in actions {
+                match action {
+                    crate::ui::setup_wizard::WizardAction::DiscoverBinaries(names) => {
+                        self.send_command(Command::DiscoverBinaries { names });
+                    }
+                    crate::ui::setup_wizard::WizardAction::TestBitcoindRpc { url, cookie_path } => {
+                        self.send_command(Command::TestBitcoindRpc { url, cookie_path });
+                    }
+                    crate::ui::setup_wizard::WizardAction::TestIrohConnection { node_id, relay_url } => {
+                        self.send_command(Command::TestIrohConnection { node_id, relay_url });
+                    }
+                    crate::ui::setup_wizard::WizardAction::WriteAndLaunch {
+                        role,
+                        mint_binary,
+                        translator_binary,
+                        tunnel_binary,
+                        bitcoind_rpc_url,
+                        cookie_path,
+                        remote_node_id,
+                        remote_relay_url,
+                    } => {
+                        self.send_command(Command::WriteUnitsAndLaunch {
+                            role,
+                            mint_binary,
+                            translator_binary,
+                            tunnel_binary,
+                            bitcoind_rpc_url,
+                            cookie_path,
+                            remote_node_id,
+                            remote_relay_url,
+                        });
+                    }
+                    crate::ui::setup_wizard::WizardAction::Complete => {
+                        self.setup_wizard = None;
+                        return;
+                    }
+                }
+            }
+            return;
+        }
 
         self.render_top_panel(ctx);
         self.render_bottom_panel(ctx);

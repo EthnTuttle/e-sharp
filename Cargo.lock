@@ -3466,6 +3466,7 @@ dependencies = [
  "eframe",
  "ehash-cli",
  "ehash-core",
+ "ehash-iroh",
  "libc",
  "nix",
  "notify",

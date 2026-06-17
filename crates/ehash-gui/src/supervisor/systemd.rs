@@ -2,6 +2,49 @@ use anyhow::{Context, Result};
 use tokio::process::Command;
 use tracing::{debug, info, warn};
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum UnitFileState {
+    Enabled,
+    Disabled,
+    NotFound,
+    Error(String),
+}
+
+/// Check whether a systemd user unit file is installed and its enablement state.
+pub async fn unit_file_state(unit: &str) -> UnitFileState {
+    debug!("Running: systemctl --user list-unit-files {}", unit);
+
+    let output = Command::new("systemctl")
+        .args(["--user", "list-unit-files", unit])
+        .output()
+        .await;
+
+    match output {
+        Ok(o) => {
+            if !o.status.success() {
+                return UnitFileState::NotFound;
+            }
+            let stdout = String::from_utf8_lossy(&o.stdout);
+            // Output format is a table with header and footer lines.
+            // Look for a line containing the unit name and its state.
+            for line in stdout.lines() {
+                if line.contains(unit) {
+                    if line.contains("enabled") {
+                        return UnitFileState::Enabled;
+                    } else if line.contains("disabled") {
+                        return UnitFileState::Disabled;
+                    }
+                }
+            }
+            UnitFileState::NotFound
+        }
+        Err(e) => {
+            warn!("Failed to run systemctl --user list-unit-files {}: {}", unit, e);
+            UnitFileState::Error(e.to_string())
+        }
+    }
+}
+
 /// Start a systemd user service by unit name (e.g. "bitcoind.service").
 pub async fn start(unit: &str) -> Result<()> {
     debug!("Running: systemctl --user start {}", unit);

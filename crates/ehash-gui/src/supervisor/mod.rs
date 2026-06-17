@@ -1,8 +1,13 @@
+pub mod discovery;
 pub mod log_tailer;
 pub mod monitor;
+pub mod remote_poller;
+pub mod rpc_check;
 pub mod systemd;
+pub mod unit_gen;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
@@ -16,7 +21,9 @@ use crate::channels::{Command, Event};
 use crate::persistence::config::AppConfig;
 use crate::supervisor::log_tailer::{log_tailer_task, TailerCommand};
 use crate::supervisor::monitor::{read_process_stats, ProcessStats};
+use crate::supervisor::systemd::UnitFileState;
 use crate::types::{ServiceId, ServiceState};
+use crate::ui::setup_wizard::Role;
 
 /// Minimal tracking struct for a running service managed by systemd.
 struct ActiveService {
@@ -257,6 +264,119 @@ pub async fn supervisor_task(
                     Command::SaveShutdownState => {
                         // Not handled by supervisor.
                     }
+                    Command::RunSetupDetection => {
+                        let needed = detect_setup_needed().await;
+                        let _ = event_tx.send(Event::SetupNeeded(needed));
+                        ctx.request_repaint();
+                    }
+                    Command::DiscoverBinaries { names } => {
+                        for name in names {
+                            let info = discovery::locate_binary(&name).await;
+                            let _ = event_tx.send(Event::BinaryDiscovered {
+                                name,
+                                info,
+                            });
+                            ctx.request_repaint();
+                        }
+                    }
+                    Command::TestBitcoindRpc { url, cookie_path } => {
+                        let result = rpc_check::check_bitcoind_rpc(
+                            &url,
+                            cookie_path.as_deref(),
+                        ).await;
+                        let _ = event_tx.send(Event::BitcoindRpcResult(
+                            result.map_err(|e| e.to_string())
+                        ));
+                        ctx.request_repaint();
+                    }
+                    Command::TestIrohConnection { node_id, relay_url: _ } => {
+                        let result = test_iroh_connection(&node_id).await;
+                        let _ = event_tx.send(Event::IrohConnectionResult(
+                            result.map_err(|e| e.to_string())
+                        ));
+                        ctx.request_repaint();
+                    }
+                    Command::WriteUnitsAndLaunch {
+                        role,
+                        mint_binary,
+                        translator_binary,
+                        tunnel_binary,
+                        bitcoind_rpc_url,
+                        cookie_path,
+                        remote_node_id,
+                        remote_relay_url: _,
+                    } => {
+                        // Generate and write unit files
+                        let generated = match role {
+                            Role::Operator => {
+                                let mint_path = match mint_binary {
+                                    Some(p) => p,
+                                    None => {
+                                        let _ = event_tx.send(Event::UnitWriteResult(
+                                            Err("No mint binary path provided".into())
+                                        ));
+                                        ctx.request_repaint();
+                                        continue;
+                                    }
+                                };
+                                let authority_key = unit_gen::generate_authority_key();
+                                unit_gen::generate_operator_units(
+                                    &mint_path,
+                                    &translator_binary,
+                                    tunnel_binary.as_deref(),
+                                    &bitcoind_rpc_url,
+                                    cookie_path.as_deref(),
+                                    &authority_key,
+                                )
+                            }
+                            Role::Miner => {
+                                let tunnel_path = match tunnel_binary {
+                                    Some(p) => p,
+                                    None => {
+                                        let _ = event_tx.send(Event::UnitWriteResult(
+                                            Err("No tunnel binary path provided".into())
+                                        ));
+                                        ctx.request_repaint();
+                                        continue;
+                                    }
+                                };
+                                unit_gen::generate_miner_units(
+                                    &translator_binary,
+                                    &tunnel_path,
+                                    &remote_node_id,
+                                )
+                            }
+                        };
+
+                        // Write units to disk
+                        if let Err(e) = unit_gen::write_units(&generated).await {
+                            let _ = event_tx.send(Event::UnitWriteResult(
+                                Err(e.to_string())
+                            ));
+                            ctx.request_repaint();
+                            continue;
+                        }
+                        let _ = event_tx.send(Event::UnitWriteResult(Ok(())));
+                        ctx.request_repaint();
+
+                        // Start each service
+                        for unit_config in &generated.units {
+                            let unit_name = &unit_config.unit_name;
+                            let result = systemd::start(unit_name).await;
+                            let success = result.is_ok();
+                            let _ = event_tx.send(Event::ServiceLaunchProgress {
+                                service: unit_name.clone(),
+                                success,
+                            });
+                            ctx.request_repaint();
+                        }
+
+                        // Write marker file to indicate setup is complete
+                        write_setup_complete_marker();
+
+                        let _ = event_tx.send(Event::SetupComplete);
+                        ctx.request_repaint();
+                    }
                 }
             }
             _ = death_check.tick() => {
@@ -273,4 +393,92 @@ pub async fn supervisor_task(
             }
         }
     }
+}
+
+/// Write the marker file that indicates setup has been completed.
+/// Prevents the wizard from showing again on subsequent launches.
+fn write_setup_complete_marker() {
+    use directories::ProjectDirs;
+
+    let marker_path = if let Some(dirs) = ProjectDirs::from("com", "ehash", "ehash-gui") {
+        dirs.config_dir().join("setup_complete")
+    } else {
+        PathBuf::from(
+            std::env::var("HOME").unwrap_or_else(|_| "/tmp".into()),
+        )
+        .join(".config/ehash-gui/setup_complete")
+    };
+
+    if let Some(parent) = marker_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&marker_path, "1");
+    info!("Wrote setup complete marker: {}", marker_path.display());
+}
+
+/// Returns true if the setup wizard should be shown.
+/// Triggers when BOTH ehash-mint and translator units are either not installed or not active.
+/// Returns false if the marker file ~/.config/ehash-gui/setup_complete exists.
+pub async fn detect_setup_needed() -> bool {
+    use directories::ProjectDirs;
+
+    // Check marker file first — if it exists, setup has already been completed.
+    let marker_path = if let Some(dirs) = ProjectDirs::from("com", "ehash", "ehash-gui") {
+        dirs.config_dir().join("setup_complete")
+    } else {
+        PathBuf::from(
+            std::env::var("HOME")
+                .unwrap_or_else(|_| "/tmp".into()),
+        )
+        .join(".config/ehash-gui/setup_complete")
+    };
+
+    if marker_path.exists() {
+        return false;
+    }
+
+    // Check unit file states.
+    let mint_unit = systemd::unit_file_state("ehash-mint.service").await;
+    let translator_unit = systemd::unit_file_state("ehash-translator.service").await;
+
+    // If both units are not found, setup is needed.
+    if mint_unit == UnitFileState::NotFound && translator_unit == UnitFileState::NotFound {
+        return true;
+    }
+
+    // Check if both services are inactive.
+    let mint_active = systemd::is_active("ehash-mint.service").await;
+    let translator_active = systemd::is_active("ehash-translator.service").await;
+
+    if !mint_active && !translator_active {
+        return true;
+    }
+
+    false
+}
+
+/// Test connectivity to an Iroh remote node by establishing an ephemeral connection.
+async fn test_iroh_connection(node_id_str: &str) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    use ehash_iroh::IrohClient;
+    use ehash_iroh::EndpointId;
+
+    let remote_id: EndpointId = node_id_str.parse()
+        .context("invalid node ID format")?;
+
+    let client = IrohClient::new().await
+        .context("failed to create Iroh client")?;
+
+    // Attempt to connect with a timeout
+    let conn = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        client.connect(remote_id),
+    ).await
+        .map_err(|_| anyhow::anyhow!("connection timed out after 10s"))?
+        .context("Iroh connection failed")?;
+
+    // If we get a connection, the node is reachable. Close cleanly.
+    conn.close(ehash_iroh::conn::VarInt::from_u32(0), b"test-complete");
+
+    Ok(())
 }

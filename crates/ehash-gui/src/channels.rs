@@ -1,6 +1,12 @@
+use std::path::PathBuf;
+
 use crate::persistence::config::AppConfig;
+use crate::supervisor::discovery::BinaryInfo;
 use crate::supervisor::monitor::ProcessStats;
+use crate::supervisor::rpc_check::BitcoindStatus;
+use crate::supervisor::systemd::UnitFileState;
 use crate::types::{ServiceId, ServiceState};
+use crate::ui::setup_wizard::Role;
 
 #[derive(Debug, Clone)]
 pub enum Command {
@@ -10,6 +16,22 @@ pub enum Command {
     StopAll,
     RestartService(ServiceId),
     SaveShutdownState,
+
+    // Wizard commands
+    RunSetupDetection,
+    DiscoverBinaries { names: Vec<String> },
+    TestBitcoindRpc { url: String, cookie_path: Option<PathBuf> },
+    TestIrohConnection { node_id: String, relay_url: String },
+    WriteUnitsAndLaunch {
+        role: Role,
+        mint_binary: Option<PathBuf>,
+        translator_binary: PathBuf,
+        tunnel_binary: Option<PathBuf>,
+        bitcoind_rpc_url: String,
+        cookie_path: Option<PathBuf>,
+        remote_node_id: String,
+        remote_relay_url: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -20,6 +42,21 @@ pub enum Event {
     Error { msg: String },
     ResourceUpdate { service: ServiceId, stats: ProcessStats },
     ConfigReloaded(AppConfig),
+    SetupDetection {
+        mint_unit: UnitFileState,
+        translator_unit: UnitFileState,
+        mint_active: bool,
+        translator_active: bool,
+    },
+
+    // Wizard events
+    SetupNeeded(bool),
+    BinaryDiscovered { name: String, info: Option<BinaryInfo> },
+    BitcoindRpcResult(Result<BitcoindStatus, String>),
+    IrohConnectionResult(Result<(), String>),
+    UnitWriteResult(Result<(), String>),
+    ServiceLaunchProgress { service: String, success: bool },
+    SetupComplete,
 }
 
 #[derive(Debug, Clone, Default)]
