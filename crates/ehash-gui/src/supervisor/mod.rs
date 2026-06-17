@@ -279,6 +279,14 @@ pub async fn supervisor_task(
                             ctx.request_repaint();
                         }
                     }
+                    Command::BuildFromSource { name } => {
+                        let result = discovery::build_from_source(&name).await;
+                        let _ = event_tx.send(Event::BuildFromSourceResult {
+                            name,
+                            result: result.map_err(|e| e.to_string()),
+                        });
+                        ctx.request_repaint();
+                    }
                     Command::TestBitcoindRpc { url, cookie_path } => {
                         let result = rpc_check::check_bitcoind_rpc(
                             &url,

@@ -10,6 +10,7 @@ use crate::supervisor::systemd::UnitFileState;
 #[derive(Debug, Clone)]
 pub enum WizardAction {
     DiscoverBinaries(Vec<String>),
+    BuildFromSource { name: String },
     TestBitcoindRpc { url: String, cookie_path: Option<PathBuf> },
     TestIrohConnection { node_id: String, relay_url: String },
     WriteAndLaunch {
@@ -111,6 +112,9 @@ pub struct SetupWizard {
     pub mint_binary: AsyncStatus<BinaryInfo>,
     pub translator_binary: AsyncStatus<BinaryInfo>,
     pub tunnel_binary: AsyncStatus<BinaryInfo>,
+    pub mint_build_status: AsyncStatus<()>,
+    pub translator_build_status: AsyncStatus<()>,
+    pub tunnel_build_status: AsyncStatus<()>,
     pub is_nixos: bool,
     pub manual_mint_path: String,
     pub manual_translator_path: String,
@@ -149,6 +153,9 @@ impl SetupWizard {
             mint_binary: AsyncStatus::Idle,
             translator_binary: AsyncStatus::Idle,
             tunnel_binary: AsyncStatus::Idle,
+            mint_build_status: AsyncStatus::Idle,
+            translator_build_status: AsyncStatus::Idle,
+            tunnel_build_status: AsyncStatus::Idle,
             is_nixos: crate::supervisor::discovery::is_nixos(),
             manual_mint_path: String::new(),
             manual_translator_path: String::new(),
@@ -386,10 +393,31 @@ impl SetupWizard {
     }
 
     fn render_binary_row(&mut self, ui: &mut egui::Ui, name: &str, slot: BinarySlot) {
-        let (status, manual_path) = match slot {
-            BinarySlot::Mint => (&self.mint_binary, &mut self.manual_mint_path),
-            BinarySlot::Translator => (&self.translator_binary, &mut self.manual_translator_path),
-            BinarySlot::Tunnel => (&self.tunnel_binary, &mut self.manual_tunnel_path),
+        let is_success = match slot {
+            BinarySlot::Mint => self.mint_binary.is_success(),
+            BinarySlot::Translator => self.translator_binary.is_success(),
+            BinarySlot::Tunnel => self.tunnel_binary.is_success(),
+        };
+        let is_building = match slot {
+            BinarySlot::Mint => matches!(self.mint_build_status, AsyncStatus::InProgress),
+            BinarySlot::Translator => {
+                matches!(self.translator_build_status, AsyncStatus::InProgress)
+            }
+            BinarySlot::Tunnel => matches!(self.tunnel_build_status, AsyncStatus::InProgress),
+        };
+        let build_error: Option<String> = match slot {
+            BinarySlot::Mint => match &self.mint_build_status {
+                AsyncStatus::Failed(e) => Some(e.clone()),
+                _ => None,
+            },
+            BinarySlot::Translator => match &self.translator_build_status {
+                AsyncStatus::Failed(e) => Some(e.clone()),
+                _ => None,
+            },
+            BinarySlot::Tunnel => match &self.tunnel_build_status {
+                AsyncStatus::Failed(e) => Some(e.clone()),
+                _ => None,
+            },
         };
 
         ui.group(|ui| {
@@ -397,40 +425,97 @@ impl SetupWizard {
                 ui.strong(name);
                 ui.add_space(12.0);
 
-                match status {
-                    AsyncStatus::Idle => {
-                        ui.colored_label(egui::Color32::GRAY, "Not searched yet");
-                    }
-                    AsyncStatus::InProgress => {
-                        ui.spinner();
-                        ui.label("Searching...");
-                    }
-                    AsyncStatus::Success(info) => {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(100, 200, 100),
-                            "Found",
-                        );
-                        ui.label(info.path.display().to_string());
-                        if let Some(ref ver) = info.version {
-                            ui.colored_label(egui::Color32::GRAY, format!("({})", ver));
+                match slot {
+                    BinarySlot::Mint => match &self.mint_binary {
+                        AsyncStatus::Idle => {
+                            ui.colored_label(egui::Color32::GRAY, "Not searched yet");
                         }
-                        ui.colored_label(
-                            egui::Color32::GRAY,
-                            format!("[{}]", discovery_source_label(&info.source)),
-                        );
-                    }
-                    AsyncStatus::Failed(err) => {
-                        ui.colored_label(egui::Color32::from_rgb(255, 100, 100), "Not found");
-                        ui.label(err);
-                    }
+                        AsyncStatus::InProgress => {
+                            ui.spinner();
+                            ui.label("Searching...");
+                        }
+                        AsyncStatus::Success(info) => {
+                            render_binary_found(ui, info);
+                        }
+                        AsyncStatus::Failed(err) => {
+                            render_binary_not_found(ui, err);
+                        }
+                    },
+                    BinarySlot::Translator => match &self.translator_binary {
+                        AsyncStatus::Idle => {
+                            ui.colored_label(egui::Color32::GRAY, "Not searched yet");
+                        }
+                        AsyncStatus::InProgress => {
+                            ui.spinner();
+                            ui.label("Searching...");
+                        }
+                        AsyncStatus::Success(info) => {
+                            render_binary_found(ui, info);
+                        }
+                        AsyncStatus::Failed(err) => {
+                            render_binary_not_found(ui, err);
+                        }
+                    },
+                    BinarySlot::Tunnel => match &self.tunnel_binary {
+                        AsyncStatus::Idle => {
+                            ui.colored_label(egui::Color32::GRAY, "Not searched yet");
+                        }
+                        AsyncStatus::InProgress => {
+                            ui.spinner();
+                            ui.label("Searching...");
+                        }
+                        AsyncStatus::Success(info) => {
+                            render_binary_found(ui, info);
+                        }
+                        AsyncStatus::Failed(err) => {
+                            render_binary_not_found(ui, err);
+                        }
+                    },
                 }
             });
 
-            // Manual path override
-            if !status.is_success() {
+            if !is_success {
+                ui.add_space(4.0);
+
+                ui.horizontal(|ui| {
+                    if is_building {
+                        ui.spinner();
+                        ui.label("Building from source...");
+                    } else {
+                        if ui.button("Build from source").clicked() {
+                            self.actions.push(WizardAction::BuildFromSource {
+                                name: name.to_string(),
+                            });
+                            match slot {
+                                BinarySlot::Mint => {
+                                    self.mint_build_status = AsyncStatus::InProgress;
+                                }
+                                BinarySlot::Translator => {
+                                    self.translator_build_status = AsyncStatus::InProgress;
+                                }
+                                BinarySlot::Tunnel => {
+                                    self.tunnel_build_status = AsyncStatus::InProgress;
+                                }
+                            }
+                        }
+
+                        if let Some(ref err) = build_error {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(255, 100, 100),
+                                format!("Build failed: {}", err),
+                            );
+                        }
+                    }
+                });
+
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label("Manual path:");
+                    let manual_path = match slot {
+                        BinarySlot::Mint => &mut self.manual_mint_path,
+                        BinarySlot::Translator => &mut self.manual_translator_path,
+                        BinarySlot::Tunnel => &mut self.manual_tunnel_path,
+                    };
                     ui.text_edit_singleline(manual_path);
                 });
             }
@@ -889,6 +974,23 @@ impl SetupWizard {
 }
 
 // --- Helpers ---
+
+fn render_binary_found(ui: &mut egui::Ui, info: &BinaryInfo) {
+    ui.colored_label(egui::Color32::from_rgb(100, 200, 100), "Found");
+    ui.label(info.path.display().to_string());
+    if let Some(ref ver) = info.version {
+        ui.colored_label(egui::Color32::GRAY, format!("({})", ver));
+    }
+    ui.colored_label(
+        egui::Color32::GRAY,
+        format!("[{}]", discovery_source_label(&info.source)),
+    );
+}
+
+fn render_binary_not_found(ui: &mut egui::Ui, err: &str) {
+    ui.colored_label(egui::Color32::from_rgb(255, 100, 100), "Not found");
+    ui.label(err);
+}
 
 enum BinarySlot {
     Mint,
