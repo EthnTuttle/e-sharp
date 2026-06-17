@@ -1,7 +1,6 @@
 pub mod discovery;
 pub mod log_tailer;
 pub mod monitor;
-pub mod remote_poller;
 pub mod rpc_check;
 pub mod systemd;
 pub mod unit_gen;

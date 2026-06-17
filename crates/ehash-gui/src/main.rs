@@ -1,9 +1,7 @@
 mod app;
 mod channels;
-mod forge;
 mod persistence;
 mod supervisor;
-mod transport;
 mod types;
 mod ui;
 mod wallet;
