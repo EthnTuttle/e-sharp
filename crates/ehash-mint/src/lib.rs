@@ -255,42 +255,61 @@ impl EhashMintDaemon {
                     "Initializing LDK Lightning node"
                 );
                 
-                match ldk::create_ldk_node(ldk_config, rpc_config) {
-                    Ok(node) => {
-                        match ldk::start_ldk_node(node).await {
-                            Ok(started_node) => {
-                                info!("LDK Lightning node started - melt payouts enabled");
-                                
-                                // Try to create BOLT12 offer now; if it fails (no channel yet),
-                                // a background task will retry until it succeeds.
-                                match ldk::create_bolt12_offer(
-                                    &started_node,
-                                    "ehash mint - fund miner payouts",
-                                ) {
-                                    Ok(offer_info) => {
-                                        info!(
-                                            offer = %offer_info.offer,
-                                            "BOLT12 offer created - any payment triggers keyset rotation"
-                                        );
-                                        bolt12_state.set_offer(offer_info).await;
-                                    }
-                                    Err(e) => {
-                                        warn!(error = %e, "Failed to create BOLT12 offer at startup - will retry when a channel is available");
-                                    }
-                                }
+                {
+                    const MAX_LDK_ATTEMPTS: u32 = 3;
+                    const LDK_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
+                    let mut started: Option<std::sync::Arc<cdk_ldk_node::CdkLdkNode>> = None;
 
-                                Some(started_node)
+                    for attempt in 1..=MAX_LDK_ATTEMPTS {
+                        let node = match ldk::create_ldk_node(ldk_config, rpc_config) {
+                            Ok(n) => n,
+                            Err(e) => {
+                                warn!(error = %e, attempt, "Failed to create LDK node");
+                                if attempt < MAX_LDK_ATTEMPTS {
+                                    info!("Retrying LDK startup in {}s...", LDK_RETRY_DELAY.as_secs());
+                                    tokio::time::sleep(LDK_RETRY_DELAY).await;
+                                }
+                                continue;
+                            }
+                        };
+
+                        match ldk::start_ldk_node(node).await {
+                            Ok(node_arc) => {
+                                info!("LDK Lightning node started - melt payouts enabled");
+                                started = Some(node_arc);
+                                break;
                             }
                             Err(e) => {
-                                warn!(error = %e, "Failed to start LDK node - melt payouts disabled");
-                                None
+                                warn!(error = %e, attempt, "Failed to start LDK node");
+                                if attempt < MAX_LDK_ATTEMPTS {
+                                    info!("Retrying LDK startup in {}s... (fee estimates may not be ready yet)", LDK_RETRY_DELAY.as_secs());
+                                    tokio::time::sleep(LDK_RETRY_DELAY).await;
+                                }
                             }
                         }
                     }
-                    Err(e) => {
-                        warn!(error = %e, "Failed to create LDK node - melt payouts disabled");
-                        None
+
+                    if let Some(ref started_node) = started {
+                        match ldk::create_bolt12_offer(
+                            started_node,
+                            "ehash mint - fund miner payouts",
+                        ) {
+                            Ok(offer_info) => {
+                                info!(
+                                    offer = %offer_info.offer,
+                                    "BOLT12 offer created - any payment triggers keyset rotation"
+                                );
+                                bolt12_state.set_offer(offer_info).await;
+                            }
+                            Err(e) => {
+                                warn!(error = %e, "Failed to create BOLT12 offer at startup - will retry when a channel is available");
+                            }
+                        }
+                    } else {
+                        warn!("LDK node failed to start after {MAX_LDK_ATTEMPTS} attempts - melt payouts disabled");
                     }
+
+                    started
                 }
             } else {
                 if self.settings.ldk.as_ref().map(|c| c.enabled).unwrap_or(false) {

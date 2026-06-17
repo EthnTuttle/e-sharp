@@ -39,6 +39,7 @@ impl KeysetStore {
         let conn = Connection::open(&db_path).map_err(StoreError::from_db)?;
         configure(&conn)?;
         create_tables(&conn)?;
+        migrate(&conn)?;
         info!("Keyset store opened at {:?}", db_path);
         Ok(Self { conn: Mutex::new(conn) })
     }
@@ -518,6 +519,36 @@ fn create_tables(conn: &Connection) -> Result<(), StoreError> {
         ",
     )
     .map_err(StoreError::from_db)
+}
+
+fn migrate(conn: &Connection) -> Result<(), StoreError> {
+    let has_tranche_index: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('ehash_keysets') WHERE name = 'tranche_index'")
+        .map_err(StoreError::from_db)?
+        .exists([])
+        .map_err(StoreError::from_db)?;
+
+    if !has_tranche_index {
+        info!("Migrating ehash_keysets: adding tranche_index column");
+        conn.execute_batch(
+            "ALTER TABLE ehash_keysets ADD COLUMN tranche_index INTEGER NOT NULL DEFAULT 0;",
+        )
+        .map_err(StoreError::from_db)?;
+    }
+
+    let has_notes: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('ehash_keysets') WHERE name = 'notes'")
+        .map_err(StoreError::from_db)?
+        .exists([])
+        .map_err(StoreError::from_db)?;
+
+    if !has_notes {
+        info!("Migrating ehash_keysets: adding notes column");
+        conn.execute_batch("ALTER TABLE ehash_keysets ADD COLUMN notes TEXT;")
+            .map_err(StoreError::from_db)?;
+    }
+
+    Ok(())
 }
 
 fn get_with_conn(
