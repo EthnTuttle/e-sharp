@@ -6,23 +6,25 @@ created: 2026-06-17
 updated: 2026-06-17
 verdict: supported
 confidence: high
-core_claim: "By tuning SV2 vardiff settings per connection, ehash operators control expected share production rate, making PoL data volume per rotation modelable with ~6% uncertainty at pool scale, with per-share cost fixed at ~160 bytes"
-key_variables: [vardiff-target, shares-per-minute, tranche-count, miner-count, rotation-cadence, poisson-variance, cbor-encoding, smt-leaf-size]
-falsification: "Fails if share arrival variance exceeds 50% even with known vardiff settings, if protocol overhead is non-linear in share count, or if hidden scaling factors break the cost model"
+core_claim: "By tuning SV2 vardiff settings per connection, ehash operators control share production rate per unit time (~160 bytes/share). Per-rotation byte count varies (payout timing is external), but daily/weekly storage budget is stable and modelable because vardiff controls the share accumulation rate regardless of when rotations fire."
+key_variables: [vardiff-target, shares-per-minute, tranche-count, miner-count, payout-trigger-cadence, poisson-variance, cbor-encoding, smt-leaf-size]
+falsification: "Fails if share arrival variance exceeds 50% even with known vardiff settings, if protocol overhead is non-linear in share count, or if payout-triggered rotation creates unbounded per-rotation sizes that exceed blossom/relay limits"
 ---
 
 # Thesis: Vardiff + Tranches Make PoL Storage/Publishing Costs Modelable at the Byte Level
 
 ## Core Claim
 
-By tuning SV2 variable difficulty (vardiff) settings per miner connection, ehash operators can control the *expected* share production rate per miner. For time-based rotations at pool scale (10+ miners), total PoL data volume per rotation is modelable with ~6% uncertainty (2-sigma), with per-share storage cost fixed at ~160 bytes and per-rotation publishing overhead of ~12 KB. The cost model's parameters are exact to the byte; its outputs follow a Poisson distribution with variance equal to mean share count.
+By tuning SV2 variable difficulty (vardiff) settings per miner connection, ehash operators control the share production rate per unit time. Per-rotation byte count varies (because payout timing — block-found or LN payment — is externally determined), but the **daily/weekly storage budget is stable and modelable** because vardiff controls the share accumulation rate regardless of when rotations fire. Per-share storage cost is fixed at ~160 bytes; per-rotation publishing overhead is ~12 KB. The cost model's time-based output has ~6% uncertainty at pool scale (10+ miners).
+
+The key insight: **rotation timing determines how the bytes are *sliced* into keysets, not how many bytes are *produced***. Vardiff controls production rate; payout events control slicing.
 
 ## Verdict
 
 **Status**: Supported
 **Confidence**: High
 
-**Summary**: The thesis is substantially correct. The causal chain (vardiff setting → share rate → leaf count → byte cost) is confirmed at each link. The cost model is closed-form with exact per-unit sizes. However, the original formulation ("precisely control") is mathematically overstated — Poisson variance is irreducible, so actual cost follows a distribution, not a point estimate. At aggregate pool scale the uncertainty is small enough (3-6%) to be operationally "precise" for capacity planning.
+**Summary**: The thesis is substantially correct. The causal chain (vardiff setting → share rate → leaf count → byte cost) is confirmed at each link. The cost model is closed-form with exact per-unit sizes. Per-rotation byte count varies because payout timing (block-found or LN payment arrival) is externally determined — but the *rate of byte production* is stable and operator-controlled. At aggregate pool scale (10+ miners), the daily storage budget is predictable within ~6% (2σ). Poisson variance is irreducible but small relative to the payout-timing variance that determines individual rotation sizes.
 
 **Strongest supporting evidence**:
 - SV2 `hash_rate_to_target()` formula deterministically maps `shares_per_minute` config to a Poisson rate lambda — single knob controls share production
@@ -33,53 +35,95 @@ By tuning SV2 variable difficulty (vardiff) settings per miner connection, ehash
 - Certificate Transparency logs at 250M+ entries confirm Merkle overhead converges to ~2 hashes (64 bytes) amortized per record
 
 **Strongest opposing evidence**:
-- Block-triggered rotation introduces 60x inter-block time variance that overwhelms all other sources
-- Single-miner scenarios: at 6 SPM over 10 min, 95% CI is [45, 75] — a 50% range
+- Per-rotation size is unpredictable: payout-triggered rotation (block-found = exponential inter-arrival, LN threshold = semi-regular) means individual blobs range widely in size
+- Single-miner scenarios: at 6 SPM over 10 min, 95% CI is [45, 75] — a 50% range per rotation
 - Protocol overhead non-linearity at small scale: at 60 shares/rotation, fixed overhead (~11.2 KB) is 200% of payload (~5.6 KB)
 - Vardiff convergence lag: 3-minute cold-start window, 15% residual error before next retarget
 - Miner churn: ~10% of connections always in cold-start convergence at typical session lengths
 
 **Key caveats**:
 - "Precisely control" is mathematically impossible — correct claim is "control in expectation with quantifiable confidence intervals"
-- Block-based rotation adds a variance source that vardiff cannot control; time-based rotation recommended for predictable costs
+- Per-rotation size varies because rotation is payout-triggered (block-found or LN payment) — but daily byte budget is stable
 - The model has bimodal structure: `cost = fixed_overhead + (share_count × per_share_cost)` — at small scale, fixed dominates
 - Per-tranche variance is higher than aggregate (Gold tranche has few shares by design → high relative variance)
+- DifficultyRetarget triggers carry no sats — they bucket forward, so they don't generate their own PoL publication
 
 **What would change this verdict**:
-- If empirical production telemetry shows >20% deviation from the model consistently → weaken to "Partially Supported"
-- If rotation is exclusively block-triggered and cannot be made time-based → weaken (block variance dominates)
+- If empirical production telemetry shows >20% daily-aggregate deviation from the model consistently → weaken to "Partially Supported"
+- If blossom/relay impose per-blob size limits that short rotations underutilize and long rotations exceed → the slicing problem creates operational issues beyond byte modeling
 - If relay/blossom introduce non-linear pricing that makes the cost model misleading → add caveats
 
 ## The Complete Cost Model
 
-### Formula
+### Two Levels of the Model
+
+The cost model operates at two levels:
+
+1. **Per-rotation** (variable): How big is each blob? Depends on how long since last payout.
+2. **Per-time-period** (stable): How many total bytes per day/week? Depends only on vardiff × miners.
+
+Level 2 is what operators use for capacity planning. Level 1 is what determines individual blob sizes (relevant for blossom upload limits and relay event sizes).
+
+### Formulas
 
 ```
-bytes_per_rotation = (M × λ × T) × leaf_size + fixed_overhead
+PER-ROTATION (variable — T is externally determined by payout events):
 
-Where:
-  M          = number of miner connections
-  λ          = vardiff target (shares_per_minute per connection)
-  T          = rotation duration (minutes)
-  leaf_size  = ~160 bytes (SMT leaf + share log entry)
-  fixed_overhead = ~12.2 KB (Nostr events + blossom HTTP overhead)
+  bytes_per_rotation = (M × λ × T_actual) × leaf_size + fixed_overhead
 
-Variance:
-  share_count ~ Poisson(M × λ × T)
-  CV = 1 / sqrt(M × λ × T)
-  95% CI = E ± 1.96 × sqrt(E) shares
-  95% CI (bytes) = E×160 ± 1.96 × sqrt(E) × 160 + fixed_overhead
+  Where:
+    M          = number of miner connections
+    λ          = vardiff target (shares_per_minute per connection)
+    T_actual   = time since last rotation (externally determined)
+                   BlockFound (solo): exponential(mean=10min), range 0.5-60+ min
+                   LnPayment (pool): depends on upstream threshold + hashrate
+                   DifficultyRetarget: no publication (buckets forward)
+    leaf_size  = ~160 bytes (SMT leaf + share log entry)
+    fixed_overhead = ~12.2 KB (Nostr events + blossom HTTP overhead)
+
+PER-DAY (stable — T cancels out):
+
+  bytes_per_day = M × λ × 1440 × leaf_size + fixed_overhead × rotations_per_day
+
+  Where:
+    M × λ × 1440   = total shares/day (deterministic given vardiff + miner count)
+    rotations/day   = payout frequency (1-2 for solo, 1-5 for pool, varies)
+
+  The variable term (share bytes) dominates. The fixed term (Nostr/blossom per rotation)
+  is small relative to total share bytes at pool scale.
 ```
 
-### Worked Examples
+### Worked Examples — Per-Day Budget (Stable)
 
-| Scenario | M | λ (SPM) | T (min) | E[shares] | CV | 95% CI (shares) | E[bytes] | 95% CI (bytes) |
-|----------|---|---------|---------|-----------|-----|-----------------|----------|----------------|
-| Solo miner | 1 | 6 | 10 | 60 | 12.9% | [45, 75] | 21.8 KB | 19.4-24.2 KB |
-| Small pool | 5 | 10 | 10 | 500 | 4.5% | [456, 544] | 92.2 KB | 85.2-99.3 KB |
-| Medium pool | 10 | 10 | 10 | 1000 | 3.2% | [938, 1062] | 172.2 KB | 162.3-182.1 KB |
-| Large pool | 50 | 10 | 10 | 5000 | 1.4% | [4861, 5139] | 812.2 KB | 789.9-834.4 KB |
-| Compressed vardiff | 10 | 3 | 10 | 300 | 5.8% | [266, 334] | 60.2 KB | 54.8-65.6 KB |
+| Scenario | M | λ (SPM) | Shares/day | Share bytes/day | Rotations/day | Fixed/day | **Total/day** |
+|----------|---|---------|-----------|----------------|---------------|-----------|---------------|
+| Solo miner | 1 | 6 | 8,640 | 1.38 MB | ~1 | 12 KB | **~1.4 MB** |
+| Small pool | 5 | 10 | 72,000 | 11.5 MB | ~3 | 37 KB | **~11.5 MB** |
+| Medium pool | 10 | 10 | 144,000 | 23.0 MB | ~3 | 37 KB | **~23.1 MB** |
+| Large pool | 50 | 10 | 720,000 | 115.2 MB | ~5 | 61 KB | **~115.3 MB** |
+| Compressed vardiff | 10 | 3 | 43,200 | 6.9 MB | ~3 | 37 KB | **~6.9 MB** |
+
+Daily bytes are **predictable within ~6%** (from Poisson variance on share count).
+
+### Worked Examples — Per-Rotation (Variable)
+
+For a solo miner (1 connection, 6 SPM, exponential block times):
+
+| Block time | Shares | Blob size | Notes |
+|-----------|--------|-----------|-------|
+| 1 min (lucky) | 6 | 13.2 KB | Mostly fixed overhead |
+| 5 min | 30 | 17.0 KB | Still overhead-dominated |
+| 10 min (average) | 60 | 21.8 KB | Balanced |
+| 30 min (unlucky) | 180 | 41.0 KB | Payload dominates |
+| 60 min (very unlucky) | 360 | 69.8 KB | Large blob |
+
+For a pool with LN payouts (10 connections, 10 SPM, ~8 hour payout cadence from Braiins):
+
+| Payout interval | Shares | Blob size | Notes |
+|----------------|--------|-----------|-------|
+| 4 hours (early) | 2,400 | 396 KB | Below average |
+| 8 hours (typical) | 4,800 | 780 KB | Expected |
+| 12 hours (late) | 7,200 | 1.16 MB | Still well within blossom limits |
 
 ### Per-Unit Byte Sizes (Exact)
 
@@ -174,11 +218,15 @@ Go's `sumdb` transparent log and Certificate Transparency operations at 250M+ en
 
 ## Evidence Against
 
-### 1. Block-Time Variance (Strong)
+### 1. Payout-Triggered Rotation Variance (Strong)
 
-If keyset rotation is triggered by pool block discovery, inter-block times follow an exponential distribution with 60x variance (mean 10 min, range 0.5-30 min typical). A 30-minute block accumulates 6x more shares than a 30-second block. Vardiff cannot control this — it's an external random variable.
+Keyset rotation fires on payout events (block-found or LN payment arrival), not on a fixed schedule — ehash tokens are worthless without a backing payout, so arbitrary time-based rotation is not possible. This means inter-rotation time is externally determined:
+- Solo (block-found): exponential distribution, 60x variance
+- Pool (LN threshold): semi-regular but depends on upstream pool cadence + hashrate
 
-**Mitigation**: Use time-based rotation (fixed T) rather than block-triggered. Or: use the LN liquidity threshold trigger, which is more operator-controllable. The cost model is accurate for these rotation strategies.
+A 30-minute block accumulates 6x more shares than a 5-minute block. Per-rotation blob size varies accordingly.
+
+**Mitigation**: This affects per-rotation sizes but NOT daily budget. The model shifts from "per-rotation predictability" to "per-time-period predictability." Operators budget storage at the daily level (stable) and accept per-rotation variance. Blossom has no practical per-blob size limit that would be exceeded.
 
 ### 2. Single-Miner Poisson Variance (Strong)
 
@@ -200,18 +248,21 @@ At 60 shares/rotation: payload ~5.6 KB, fixed overhead ~11.2 KB. The cost model'
 
 ## Nuances & Caveats
 
-### Block-Triggered vs Time-Triggered Rotation
+### Payout-Triggered Rotation is Non-Negotiable
 
-The cost model's accuracy depends critically on rotation trigger choice:
+ehash tokens represent claims on future bitcoin payouts. They are worthless until a payout event backs them with sats. Therefore rotation MUST be payout-triggered:
 
-| Trigger | Rotation Time Variance | Model Accuracy |
-|---------|----------------------|----------------|
-| Fixed-time (e.g., every 10 min) | 0% | Excellent (Poisson only) |
-| LN liquidity threshold | Low-moderate | Good (threshold smooths) |
-| Block found (solo) | 60x (exponential) | Poor (time variance dominates) |
-| Block found (pool, avg 1 block/hour) | Moderate | Fair (long avg smooths somewhat) |
+| Trigger | When | Sats | Per-Rotation Size | Daily Budget |
+|---------|------|------|-------------------|--------------|
+| BlockFound (solo) | You mine a block | Coinbase reward | Highly variable (exponential T) | Stable |
+| LnPayment (pool) | Upstream pool pushes payout | LN payment amount | Semi-variable | Stable |
+| DifficultyRetarget | Every 2016 blocks | **0 sats** | N/A (buckets forward, no publication) | N/A |
 
-For ehash: solo mining uses block-triggered rotation (unavoidable — you mine your own block). Pool mining can use LN threshold or time-based. The spec should document that **block-triggered rotation degrades cost predictability** and operators should factor this into capacity planning.
+The cost model must be framed at the **daily/weekly budget level**, not per-rotation. Per-rotation sizes are a consequence of payout luck, not something to optimize. The operator controls:
+- Total bytes/day via vardiff (λ)
+- How those bytes are sliced into blobs is determined by payout frequency (external)
+
+This is fine operationally: blossom accepts any reasonable blob size, Nostr events are ~1.5KB regardless of blob size, and SQLite handles variable-length share log segments efficiently.
 
 ### Per-Tranche vs Aggregate Precision
 
@@ -224,21 +275,32 @@ Key semantic distinction: "The cost model is byte-precise" (TRUE — every param
 ## The Refined Cost Model
 
 ```
-bytes_per_rotation(M, λ, T, N_tranches) =
-  FIXED:
-    nostr_events   = (N_tranches × 1500) + 2200     [bytes]
-    blossom_puts   = (N_tranches + 1) × 800          [bytes]
-    total_fixed    = nostr_events + blossom_puts     [bytes]
+DAILY BUDGET (operator's planning model):
 
-  VARIABLE (per tranche i):
-    E[shares_i]    = M_i × λ × T                    [shares]
-    σ[shares_i]    = sqrt(E[shares_i])               [shares]
-    leaf_bytes_i   = E[shares_i] × 160               [bytes]
+  bytes_per_day(M, λ, N_tranches, R) =
+    SHARE DATA:
+      shares_per_day  = M × λ × 1440                  [shares]
+      share_bytes     = shares_per_day × 160           [bytes]
 
-  TOTAL:
-    E[cost]        = total_fixed + Σ(leaf_bytes_i)   [bytes]
-    σ[cost]        = 160 × sqrt(Σ(E[shares_i]))      [bytes]
-    p95[cost]      = E[cost] + 1.96 × σ[cost]        [bytes]
+    PUBLICATION OVERHEAD:
+      per_rotation    = (N_tranches × 1500) + 2200 + (N_tranches + 1) × 800  [bytes]
+      overhead_daily  = per_rotation × R               [bytes]
+                        (R = rotations/day, externally determined)
+
+    TOTAL:
+      E[bytes/day]   = share_bytes + overhead_daily    [bytes]
+      σ[bytes/day]   = 160 × sqrt(shares_per_day)      [bytes]
+      CV             = 1 / sqrt(shares_per_day)        [~3-6% at pool scale]
+
+    NOTE: R (rotations/day) varies but is typically 1-5.
+          The overhead term is small relative to share_bytes at pool scale.
+
+PER-ROTATION (for sizing individual blossom uploads):
+
+  bytes_per_rotation(M, λ, T_actual, N_tranches) =
+    (M × λ × T_actual) × 160 + fixed_overhead
+    T_actual is externally determined (not operator-controlled)
+    Use p95 of expected payout interval for capacity planning
 
   CONVERGENCE ADJUSTMENT (optional):
     Add 10% to σ for churn-induced convergence noise
