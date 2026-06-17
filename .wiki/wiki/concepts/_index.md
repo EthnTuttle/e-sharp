@@ -95,8 +95,18 @@ Last updated: 2026-06-17
 | [cicd-pipeline](cicd-pipeline.md) | The missing CI: fmt/clippy/test + Nix cache + cargo-deny + cargo-dist release, with submodules | ci-cd, github-actions | 2026-05-27 |
 | [reverse-proxy-and-network-exposure](reverse-proxy-and-network-exposure.md) | TLS-proxy the HTTP Cashu API + LNURL endpoints; the Noise Sv2 port isn't HTTP and must be firewalled | reverse-proxy, tls | 2026-05-27 |
 
+### Fork management & maintenance (2026-06-17)
+
+| File | Summary | Tags | Updated |
+|------|---------|------|---------|
+| [fork-submodule-maintenance-patterns](fork-submodule-maintenance-patterns.md) | Five established patterns for maintaining forked dependencies: merging-rebase, vendor branch, trunk+LTS fork, graduated integration, classify+track | fork-management, git-submodules, patterns | 2026-06-17 |
+| [fork-sync-automation](fork-sync-automation.md) | Automating the fork sync lifecycle from detection through rebase to PR creation, with Gitea-compatible tooling | automation, renovate, gitea-actions | 2026-06-17 |
+| [llm-assisted-fork-rebase](llm-assisted-fork-rebase.md) | Using Claude Code for rebasing forked dependencies onto restructured upstreams: understand-spec-port-verify cycle | llm, claude-code, rebase | 2026-06-17 |
+| [cargo-patch-failure-modes](cargo-patch-failure-modes.md) | Six failure modes when maintaining Rust forks via [patch]: silent bypass, diamond deps, trait coherence, API drift, feature unification, FFI ODR | cargo, rust, diagnostics | 2026-06-17 |
+
 ## Categories
 
+- **fork-management**: fork-submodule-maintenance-patterns, fork-sync-automation, llm-assisted-fork-rebase, cargo-patch-failure-modes
 - **mining-economics**: mining-pool-payout-scheme-mathematics, mining-pool-payout-attacks-and-risks, share-tokenization-landscape
 - **lnurl-spec**: lnurl-pay-spec, lightning-address, lnurl-extensions-and-pitfalls, lud-21-payment-verification
 - **lnurl-impl-and-decision**: lnurl-payments-implementation-rust, bolt12-vs-lnurl-receive-rails, mining-pool-ln-payout-flows, ldk-node-payment-event-glue, mint-liquidity-threshold-tuning, bip-322-signing-for-ocean
@@ -111,6 +121,7 @@ Last updated: 2026-06-17
 
 ## Recent Changes
 
+- 2026-06-17: 4 new concept articles — fork submodule maintenance patterns, fork sync automation, LLM-assisted fork rebase, cargo [patch] failure modes (5 research agents, 8 sources ingested)
 - 2026-06-17: 1 new concept article — tranche difficulty band calibration (5 research agents, 5 sources ingested: Rosenfeld 2011, Schrijvers et al. 2016, OCEAN DATUM vardiff, SV2 target formulas, Chang SWH 2020)
 - 2026-06-06: 3 new concept articles — tranche configuration UI patterns, mobile patterns, financial interface evolution (8 deep agents, 10 sources ingested)
 - 2026-06-05: 3 new concept articles — mining pool payout mathematics, payout attacks & risks, share tokenization landscape (5 agents, 8 sources)

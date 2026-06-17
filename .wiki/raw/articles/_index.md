@@ -159,8 +159,26 @@ Last updated: 2026-06-05
 | [dmnd-slice-payout-scheme](2026-06-05-dmnd-slice-payout-scheme.md) | SLICE: MEV-aware PPLNS with MMEV normalization, JD fee-value rewards, demand-response friendly | DMND, SLICE, MEV, job-declaration | 2026-06-05 |
 | [luxor-hashrate-derivatives](2026-06-05-luxor-hashrate-derivatives.md) | Institutional hashrate market: NDFs, DFs, $500M+ OTC, 120+ participants, forward curve information | luxor, derivatives, hashprice | 2026-06-05 |
 
+### Fork management & maintenance (2026-06-17)
+
+| File | Summary | Tags | Updated |
+|------|---------|------|---------|
+| [git-for-windows-merging-rebase-pattern](2026-06-17-git-for-windows-merging-rebase-pattern.md) | Git for Windows' "merging rebase" pattern: fake-merge previous state for fast-forward compat while rebasing topic branches onto upstream | fork-management, git, rebase | 2026-06-17 |
+| [freebsd-vendor-branch-workflow](2026-06-17-freebsd-vendor-branch-workflow.md) | FreeBSD vendor/ branches as clean upstream staging areas, integrated via subtree merge | vendor-branch, freebsd, subtree-merge | 2026-06-17 |
+| [android-common-kernels-fork-lifecycle](2026-06-17-android-common-kernels-fork-lifecycle.md) | Android ACK trunk-based model with lifecycle phases and upstream-first philosophy | android, kernel, lifecycle | 2026-06-17 |
+| [chromium-autoroll-dependency-management](2026-06-17-chromium-autoroll-dependency-management.md) | Chromium AutoRoll + DEPS: continuous monitoring, three rolling strategies, dependency classification | chromium, autoroll, automation | 2026-06-17 |
+| [renovate-bot-git-submodules-gitea](2026-06-17-renovate-bot-git-submodules-gitea.md) | Renovate git-submodules manager with native Gitea platform support for change detection | renovate, gitea, automation | 2026-06-17 |
+| [llm-assisted-code-porting-rebase](2026-06-17-llm-assisted-code-porting-rebase.md) | Practical patterns for LLM-assisted rebasing: spec-driven porting, fan-out, feedback sensors | llm, rebase, migration | 2026-06-17 |
+| [cargo-patch-failure-modes-diagnostics](2026-06-17-cargo-patch-failure-modes-diagnostics.md) | Six failure modes with [patch] sections and diagnostic commands for each | cargo, patch, diagnostics | 2026-06-17 |
+| [yocto-auto-upgrade-helper-patch-rebase](2026-06-17-yocto-auto-upgrade-helper-patch-rebase.md) | Yocto AUH + devtool: most mature automated patch-rebase-against-new-upstream workflow | yocto, automation, patch-rebase | 2026-06-17 |
+
+## Categories
+
+- **fork-management**: git-for-windows-merging-rebase-pattern, freebsd-vendor-branch-workflow, android-common-kernels-fork-lifecycle, chromium-autoroll-dependency-management, renovate-bot-git-submodules-gitea, llm-assisted-code-porting-rebase, cargo-patch-failure-modes-diagnostics, yocto-auto-upgrade-helper-patch-rebase
+
 ## Recent Changes
 
+- 2026-06-17: 8 articles for fork management & submodule maintenance research (5 parallel agents)
 - 2026-06-06: 11 articles for tranche configuration UI/UX patterns research (8 deep agents)
 - 2026-06-05: 5 articles for mining pool payout economics & share tokenization research
 - 2026-06-05: 7 articles for ecash mint security / rate limiting / DoS protection research
