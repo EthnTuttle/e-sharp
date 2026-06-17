@@ -1,7 +1,7 @@
 use eframe::egui;
 
 use crate::app::EhashGui;
-use crate::channels::Command;
+use crate::channels::{Command, KeysetLifecycle};
 use crate::types::{ServiceId, ServiceState};
 use crate::ui::log_viewer::render_log_viewer;
 use crate::wallet::task::WalletCommand;
@@ -101,6 +101,7 @@ impl EhashGui {
                     .map(|s| matches!(s, ServiceState::Running))
                     .unwrap_or(false);
                 if mint_running {
+                    self.render_wallet_section(ui);
                     self.render_lightning_section(ui);
                 }
             }
@@ -116,6 +117,144 @@ impl EhashGui {
                 }
             });
         }
+    }
+
+    fn render_wallet_section(&self, ui: &mut egui::Ui) {
+        egui::CollapsingHeader::new("Wallet")
+            .default_open(true)
+            .show(ui, |ui| {
+                let ws = &self.wallet_state;
+
+                // Total Cashu balance
+                egui::Frame::new()
+                    .fill(ui.visuals().faint_bg_color)
+                    .inner_margin(10.0)
+                    .corner_radius(4.0)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Cashu Balance").strong());
+                            ui.add_space(12.0);
+                            ui.label(
+                                egui::RichText::new(format!("{} ehash", ws.total_balance))
+                                    .monospace()
+                                    .size(16.0),
+                            );
+                        });
+                    });
+
+                ui.add_space(8.0);
+
+                // Per-keyset breakdown
+                if !ws.keysets.is_empty() {
+                    ui.strong("Keysets");
+                    ui.add_space(4.0);
+                    egui::Grid::new("wallet_keyset_grid")
+                        .striped(true)
+                        .num_columns(4)
+                        .spacing([16.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new("Keyset ID").strong().small());
+                            ui.label(egui::RichText::new("Balance").strong().small());
+                            ui.label(egui::RichText::new("State").strong().small());
+                            ui.label(egui::RichText::new("Tranche").strong().small());
+                            ui.end_row();
+
+                            for ks in &ws.keysets {
+                                // Truncated keyset ID
+                                let short_id = if ks.keyset_id.len() > 12 {
+                                    format!("{}...", &ks.keyset_id[..12])
+                                } else {
+                                    ks.keyset_id.clone()
+                                };
+                                ui.label(
+                                    egui::RichText::new(&short_id).monospace(),
+                                ).on_hover_text(&ks.keyset_id);
+
+                                ui.label(
+                                    egui::RichText::new(format!("{}", ks.balance)).monospace(),
+                                );
+
+                                let (state_label, state_color) = match &ks.state {
+                                    KeysetLifecycle::Active => (
+                                        "Active",
+                                        egui::Color32::from_rgb(80, 200, 120),
+                                    ),
+                                    KeysetLifecycle::Calculating => (
+                                        "Calculating",
+                                        egui::Color32::from_rgb(255, 200, 50),
+                                    ),
+                                    KeysetLifecycle::Melting => (
+                                        "Melting",
+                                        egui::Color32::from_rgb(100, 180, 255),
+                                    ),
+                                    KeysetLifecycle::Expired => (
+                                        "Expired",
+                                        egui::Color32::from_rgb(158, 158, 158),
+                                    ),
+                                };
+                                ui.colored_label(state_color, state_label);
+
+                                ui.label(format!("#{}", ks.tranche_index));
+                                ui.end_row();
+                            }
+                        });
+
+                    ui.add_space(8.0);
+                }
+
+                // LDK balances from node_info
+                if let Some(ref info) = ws.node_info {
+                    ui.strong("LDK Balances");
+                    ui.add_space(4.0);
+                    egui::Grid::new("wallet_ldk_grid")
+                        .num_columns(2)
+                        .spacing([16.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new("On-chain").strong().small());
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} sats",
+                                    info.ldk_onchain_balance_sats
+                                ))
+                                .monospace(),
+                            );
+                            ui.end_row();
+
+                            ui.label(egui::RichText::new("Lightning").strong().small());
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} sats",
+                                    info.ldk_ln_balance_sats
+                                ))
+                                .monospace(),
+                            );
+                            ui.end_row();
+                        });
+
+                    ui.add_space(8.0);
+
+                    // Combined total
+                    let total_sats =
+                        info.ldk_onchain_balance_sats + info.ldk_ln_balance_sats;
+                    egui::Frame::new()
+                        .fill(ui.visuals().faint_bg_color)
+                        .inner_margin(10.0)
+                        .corner_radius(4.0)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("Total Combined").strong());
+                                ui.add_space(12.0);
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} ehash + {} sats",
+                                        ws.total_balance, total_sats
+                                    ))
+                                    .monospace(),
+                                );
+                            });
+                        });
+                }
+            });
     }
 
     fn render_lightning_section(&mut self, ui: &mut egui::Ui) {
