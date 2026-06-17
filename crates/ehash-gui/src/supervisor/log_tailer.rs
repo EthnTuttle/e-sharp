@@ -7,24 +7,22 @@ use tokio::process::{Child, Command};
 use tokio::sync::mpsc as tokio_mpsc;
 use tracing::{debug, error, warn};
 
-use crate::channels::SlotEvent;
-use crate::supervisor::systemd::unit_name;
-use crate::types::{ServiceId, SlotId};
+use crate::channels::Event;
+use crate::types::ServiceId;
 
 /// Commands sent to the log tailer to register/unregister journalctl streams.
 #[derive(Debug)]
 pub enum TailerCommand {
-    /// Start watching journal output for the given service.
-    Watch { service: ServiceId, slot_id: SlotId },
+    /// Start watching journal output for the given service unit.
+    Watch { service: ServiceId, unit_name: String },
     /// Stop watching the journal output for the given service.
     Unwatch { service: ServiceId },
 }
 
 /// Runs the log tailing loop. Spawns journalctl processes for each watched service
-/// and reads their stdout line-by-line, sending each line as a `SlotEvent::LogLine`.
+/// and reads their stdout line-by-line, sending each line as an `Event::LogLine`.
 pub async fn log_tailer_task(
-    slot: SlotId,
-    event_tx: Sender<SlotEvent>,
+    event_tx: Sender<Event>,
     mut cmd_rx: tokio_mpsc::UnboundedReceiver<TailerCommand>,
     ctx: egui::Context,
 ) {
@@ -35,20 +33,19 @@ pub async fn log_tailer_task(
         // Drain any pending commands (non-blocking)
         loop {
             match cmd_rx.try_recv() {
-                Ok(TailerCommand::Watch { service, slot_id }) => {
+                Ok(TailerCommand::Watch { service, unit_name }) => {
                     // Kill existing journalctl for this service if any
                     if let Some(mut old_child) = children.remove(&service) {
                         let _ = old_child.kill().await;
                     }
                     readers.remove(&service);
 
-                    let unit = unit_name(slot_id, service);
-                    debug!("Tailer watching journalctl for unit {}", unit);
+                    debug!("Tailer watching journalctl for unit {}", unit_name);
 
                     match Command::new("journalctl")
                         .args([
                             "--user-unit",
-                            &unit,
+                            &unit_name,
                             "-f",
                             "-n",
                             "50",
@@ -100,10 +97,8 @@ pub async fn log_tailer_task(
         for service in services {
             if let Some(reader) = readers.get_mut(&service) {
                 let mut line = String::new();
-                // Try to read lines that are immediately available
                 loop {
                     line.clear();
-                    // Use poll-based reading via tokio timeout of zero duration
                     let read_result = tokio::time::timeout(
                         std::time::Duration::from_millis(1),
                         reader.read_line(&mut line),
@@ -123,8 +118,7 @@ pub async fn log_tailer_task(
                         Ok(Ok(_n)) => {
                             let trimmed = line.trim_end().to_string();
                             if !trimmed.is_empty() {
-                                let _ = event_tx.send(SlotEvent::LogLine {
-                                    slot,
+                                let _ = event_tx.send(Event::LogLine {
                                     service,
                                     line: trimmed,
                                 });

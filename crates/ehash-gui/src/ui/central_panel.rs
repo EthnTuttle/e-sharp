@@ -1,7 +1,7 @@
 use eframe::egui;
 
 use crate::app::{ActiveView, EhashGui, ForgeSubTab};
-use crate::channels::SlotCommand;
+use crate::channels::Command;
 use crate::ui::log_viewer::render_log_viewer;
 
 impl EhashGui {
@@ -170,42 +170,37 @@ impl EhashGui {
         // Show restart-required banner for wallet-bearing services
         let mut clear_restart = false;
         let mut restart_service = None;
-        if let Some((slot, service, ref reason)) = self.restart_required {
-            if slot == self.active_slot {
-                ui.add_space(8.0);
-                egui::Frame::new()
-                    .fill(egui::Color32::from_rgb(50, 30, 30))
-                    .inner_margin(12.0)
-                    .corner_radius(4.0)
-                    .show(ui, |ui| {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(255, 100, 100),
-                            format!("{} crashed", service.display_name()),
-                        );
-                        ui.label(reason);
-                        ui.add_space(4.0);
-                        ui.label(
-                            "Review logs before restarting. LDK channel state may need verification.",
-                        );
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("Restart").clicked() {
-                                restart_service = Some(service);
-                                clear_restart = true;
-                            }
-                            if ui.button("Dismiss").clicked() {
-                                clear_restart = true;
-                            }
-                        });
+        if let Some((service, ref reason)) = self.restart_required {
+            ui.add_space(8.0);
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgb(50, 30, 30))
+                .inner_margin(12.0)
+                .corner_radius(4.0)
+                .show(ui, |ui| {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(255, 100, 100),
+                        format!("{} crashed", service.display_name()),
+                    );
+                    ui.label(reason);
+                    ui.add_space(4.0);
+                    ui.label(
+                        "Review logs before restarting. LDK channel state may need verification.",
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Restart").clicked() {
+                            restart_service = Some(service);
+                            clear_restart = true;
+                        }
+                        if ui.button("Dismiss").clicked() {
+                            clear_restart = true;
+                        }
                     });
-                ui.add_space(8.0);
-            }
+                });
+            ui.add_space(8.0);
         }
         if let Some(service) = restart_service {
-            self.send_command(SlotCommand::StartService {
-                slot: self.active_slot,
-                service,
-            });
+            self.send_command(Command::StartService(service));
         }
         if clear_restart {
             self.restart_required = None;
@@ -219,8 +214,16 @@ impl EhashGui {
 
             // Config section for mint
             if service == crate::types::ServiceId::EhashMint {
-                let config_path = self.persistence.slot_data_dir(self.active_slot)
-                    .join("mint").join("config.toml");
+                let data_dir = std::env::var("XDG_DATA_HOME")
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|_| {
+                        let home = std::env::var("HOME").unwrap_or_else(|_| "/root".to_string());
+                        std::path::PathBuf::from(home).join(".local").join("share")
+                    });
+                let config_path = data_dir
+                    .join("ehash-mint")
+                    .join("mainnet")
+                    .join("config.toml");
                 if config_path.exists() {
                     egui::CollapsingHeader::new("Config")
                         .default_open(false)
@@ -250,7 +253,7 @@ impl EhashGui {
                 ui.label("Use the left panel to start, stop, and monitor services.");
                 ui.add_space(8.0);
                 if ui.button("Start All").clicked() {
-                    self.send_command(SlotCommand::StartAll { slot: self.active_slot });
+                    self.send_command(Command::StartAll);
                 }
             });
         }

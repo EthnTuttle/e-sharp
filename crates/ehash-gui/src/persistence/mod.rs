@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use directories::ProjectDirs;
 use tempfile::NamedTempFile;
 
-use self::config::GuiConfig;
+use self::config::AppConfig;
 use self::state::RuntimeState;
 
 pub struct Persistence {
@@ -42,25 +42,17 @@ impl Persistence {
         self.state_dir.join("state.json")
     }
 
-    pub fn slot_data_dir(&self, slot: usize) -> PathBuf {
-        self.state_dir.join(format!("slot-{}", slot))
-    }
-
-    pub fn slot_logs_dir(&self, slot: usize) -> PathBuf {
-        self.slot_data_dir(slot).join("logs")
-    }
-
-    pub fn load_config(&self) -> Result<GuiConfig> {
+    pub fn load_config(&self) -> Result<AppConfig> {
         let path = self.config_path();
         if path.exists() {
             let content = std::fs::read_to_string(&path)?;
             Ok(serde_json::from_str(&content)?)
         } else {
-            Ok(GuiConfig::default())
+            Ok(AppConfig::default())
         }
     }
 
-    pub fn save_config(&self, config: &GuiConfig) -> Result<()> {
+    pub fn save_config(&self, config: &AppConfig) -> Result<()> {
         atomic_write(&self.config_path(), config)
     }
 
@@ -76,12 +68,6 @@ impl Persistence {
 
     pub fn save_state(&self, state: &RuntimeState) -> Result<()> {
         atomic_write(&self.state_path(), state)
-    }
-
-    pub fn ensure_slot_dirs(&self, slot: usize) -> Result<()> {
-        let logs_dir = self.slot_logs_dir(slot);
-        std::fs::create_dir_all(&logs_dir)?;
-        Ok(())
     }
 }
 

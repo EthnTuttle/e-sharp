@@ -1,14 +1,12 @@
 use eframe::egui;
 
 use crate::app::EhashGui;
-use crate::channels::SlotCommand;
+use crate::channels::Command;
 use crate::types::{ServiceId, ServiceState};
 use crate::ui::daemon_hud::DaemonMetrics;
 
 impl EhashGui {
     pub fn render_mining_view(&mut self, ui: &mut egui::Ui) {
-        let slot = self.active_slot;
-
         // Gather metrics from miner and related services
         let mujina_metrics = DaemonMetrics::parse_from_logs(ServiceId::Mujina, &self.log_buffer);
         let translator_metrics =
@@ -21,7 +19,7 @@ impl EhashGui {
             .iter()
             .any(|svc| {
                 self.service_states
-                    .get(&(slot, *svc))
+                    .get(svc)
                     .map(|s| s.is_running())
                     .unwrap_or(false)
             });
@@ -122,7 +120,7 @@ impl EhashGui {
 
                     let iroh_state = self
                         .service_states
-                        .get(&(slot, ServiceId::IrohTunnel))
+                        .get(&ServiceId::IrohTunnel)
                         .cloned()
                         .unwrap_or(ServiceState::Stopped);
 
@@ -139,29 +137,10 @@ impl EhashGui {
                         ui.colored_label(color, label);
                     });
 
-                    // Show remote node ID (truncated)
-                    if let Some(remote_id) = self
-                        .config
-                        .slots
-                        .get(slot)
-                        .and_then(|s| s.iroh_remote_node_id.as_ref())
-                    {
-                        let truncated = if remote_id.len() > 16 {
-                            format!("{}...{}", &remote_id[..8], &remote_id[remote_id.len() - 8..])
-                        } else {
-                            remote_id.clone()
-                        };
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new("Remote: ").small().weak(),
-                            );
-                            ui.label(
-                                egui::RichText::new(&truncated).small().monospace(),
-                            );
-                        });
-                    } else {
+                    // Show TCP connection count if available
+                    if let Some(conns) = iroh_metrics.connections {
                         ui.label(
-                            egui::RichText::new("No remote node configured")
+                            egui::RichText::new(format!("TCP connections: {}", conns))
                                 .small()
                                 .weak(),
                         );
@@ -186,7 +165,7 @@ impl EhashGui {
                         ] {
                             let state = self
                                 .service_states
-                                .get(&(slot, *svc))
+                                .get(svc)
                                 .cloned()
                                 .unwrap_or(ServiceState::Stopped);
                             let dot_color = match &state {
@@ -221,7 +200,7 @@ impl EhashGui {
                     )
                     .min_size(egui::vec2(160.0, 40.0));
                     if ui.add(button).clicked() {
-                        self.send_command(SlotCommand::StartAll { slot });
+                        self.send_command(Command::StartAll);
                     }
                 });
             }

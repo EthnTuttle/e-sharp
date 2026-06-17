@@ -15,7 +15,7 @@ use ehash_cli::melt::{calculate_meltable_balance, KeysetLifecycleInfo, TrancheCo
 use ehash_cli::mint::token_store_path;
 use ehash_cli::wallet::wallet_path;
 
-use crate::channels::{ChannelInfo, KeysetBalance, KeysetLifecycle, NodeInfo, PendingMelt, SlotEvent, TrancheConfig, TrancheDisplay, WalletState};
+use crate::channels::{ChannelInfo, Event, KeysetBalance, KeysetLifecycle, NodeInfo, PendingMelt, TrancheConfig, TrancheDisplay, WalletState};
 
 /// Commands sent from the UI to the wallet background task.
 #[derive(Debug, Clone)]
@@ -55,7 +55,7 @@ pub enum WalletCommand {
 /// token store to build a `WalletState`. Also handles melt commands.
 pub async fn wallet_task(
     mint_url: String,
-    event_tx: Sender<SlotEvent>,
+    event_tx: Sender<Event>,
     mut cmd_rx: tokio_mpsc::UnboundedReceiver<WalletCommand>,
     ctx: egui::Context,
 ) {
@@ -78,7 +78,7 @@ pub async fn wallet_task(
         tokio::select! {
             _ = poll_interval.tick() => {
                 let state = refresh_wallet_state(&client, &token_path).await;
-                let _ = event_tx.send(SlotEvent::WalletUpdate(state));
+                let _ = event_tx.send(Event::WalletUpdate(state));
                 ctx.request_repaint();
             }
             cmd = cmd_rx.recv() => {
@@ -86,7 +86,7 @@ pub async fn wallet_task(
                     Some(WalletCommand::RefreshBalance) => {
                         debug!("Manual wallet refresh requested");
                         let state = refresh_wallet_state(&client, &token_path).await;
-                        let _ = event_tx.send(SlotEvent::WalletUpdate(state));
+                        let _ = event_tx.send(Event::WalletUpdate(state));
                         ctx.request_repaint();
                     }
                     Some(WalletCommand::ExecuteMelt { keyset_id, amount, invoice }) => {
@@ -364,7 +364,7 @@ fn build_keyset_balances_local(token_store: &TokenStore) -> Vec<KeysetBalance> {
 async fn handle_melt(
     client: &MintClient,
     token_path: &PathBuf,
-    event_tx: &Sender<SlotEvent>,
+    event_tx: &Sender<Event>,
     ctx: &egui::Context,
     keyset_id: String,
     amount: u64,
@@ -377,7 +377,7 @@ async fn handle_melt(
         invoice: invoice.clone(),
         estimated_sats: 0,
     };
-    let _ = event_tx.send(SlotEvent::WalletUpdate(WalletState {
+    let _ = event_tx.send(Event::WalletUpdate(WalletState {
         total_balance: 0, // will be corrected on next refresh
         keysets: Vec::new(),
         pending_melt: Some(pending),
@@ -455,7 +455,7 @@ async fn handle_melt(
                 client,
                 token_path,
             ).await;
-            let _ = event_tx.send(SlotEvent::WalletUpdate(state));
+            let _ = event_tx.send(Event::WalletUpdate(state));
             ctx.request_repaint();
         }
         Err(e) => {
@@ -466,9 +466,8 @@ async fn handle_melt(
 }
 
 /// Send an error state back to the UI via the wallet update channel.
-fn send_melt_error(event_tx: &Sender<SlotEvent>, ctx: &egui::Context, msg: &str) {
-    let _ = event_tx.send(SlotEvent::Error {
-        slot: 0,
+fn send_melt_error(event_tx: &Sender<Event>, ctx: &egui::Context, msg: &str) {
+    let _ = event_tx.send(Event::Error {
         msg: msg.to_string(),
     });
     ctx.request_repaint();
@@ -489,7 +488,7 @@ fn ldk_base_url(client: &MintClient) -> String {
 /// Handle a connect-peer command via the LDK management API.
 async fn handle_connect_peer(
     client: &MintClient,
-    event_tx: &Sender<SlotEvent>,
+    event_tx: &Sender<Event>,
     ctx: &egui::Context,
     node_id: String,
     address: String,
@@ -521,14 +520,14 @@ async fn handle_connect_peer(
         Err(e) => (false, format!("Request failed: {}", e)),
     };
 
-    let _ = event_tx.send(SlotEvent::LnOperationResult { success, message });
+    let _ = event_tx.send(Event::LnOperationResult { success, message });
     ctx.request_repaint();
 }
 
 /// Handle an open-channel command via the LDK management API.
 async fn handle_open_channel(
     client: &MintClient,
-    event_tx: &Sender<SlotEvent>,
+    event_tx: &Sender<Event>,
     ctx: &egui::Context,
     node_id: String,
     address: String,
@@ -563,14 +562,14 @@ async fn handle_open_channel(
         Err(e) => (false, format!("Request failed: {}", e)),
     };
 
-    let _ = event_tx.send(SlotEvent::LnOperationResult { success, message });
+    let _ = event_tx.send(Event::LnOperationResult { success, message });
     ctx.request_repaint();
 }
 
 /// Handle a close-channel command via the LDK management API.
 async fn handle_close_channel(
     client: &MintClient,
-    event_tx: &Sender<SlotEvent>,
+    event_tx: &Sender<Event>,
     ctx: &egui::Context,
     channel_id: String,
     counterparty_node_id: String,
@@ -605,14 +604,14 @@ async fn handle_close_channel(
         Err(e) => (false, format!("Request failed: {}", e)),
     };
 
-    let _ = event_tx.send(SlotEvent::LnOperationResult { success, message });
+    let _ = event_tx.send(Event::LnOperationResult { success, message });
     ctx.request_repaint();
 }
 
 /// Handle a get-funding-address command via the LDK management API.
 async fn handle_get_funding_address(
     client: &MintClient,
-    event_tx: &Sender<SlotEvent>,
+    event_tx: &Sender<Event>,
     ctx: &egui::Context,
 ) {
     let base = ldk_base_url(client);
@@ -629,23 +628,23 @@ async fn handle_get_funding_address(
             let body: serde_json::Value = resp.json().await.unwrap_or_default();
             if status.is_success() {
                 if let Some(address) = body["address"].as_str() {
-                    let _ = event_tx.send(SlotEvent::FundingAddress(address.to_string()));
+                    let _ = event_tx.send(Event::FundingAddress(address.to_string()));
                 } else {
-                    let _ = event_tx.send(SlotEvent::LnOperationResult {
+                    let _ = event_tx.send(Event::LnOperationResult {
                         success: false,
                         message: "No address in response".to_string(),
                     });
                 }
             } else {
                 let err = body["error"].as_str().unwrap_or("Unknown error");
-                let _ = event_tx.send(SlotEvent::LnOperationResult {
+                let _ = event_tx.send(Event::LnOperationResult {
                     success: false,
                     message: format!("Get funding address failed: {}", err),
                 });
             }
         }
         Err(e) => {
-            let _ = event_tx.send(SlotEvent::LnOperationResult {
+            let _ = event_tx.send(Event::LnOperationResult {
                 success: false,
                 message: format!("Request failed: {}", e),
             });

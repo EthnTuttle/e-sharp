@@ -1,81 +1,30 @@
-use crate::persistence::config::GuiConfig;
+use crate::persistence::config::AppConfig;
 use crate::supervisor::monitor::ProcessStats;
-use crate::types::{ServiceId, ServiceState, SlotId};
-
-/// Metrics retrieved from a remote daemon via Iroh RPC.
-#[derive(Debug, Clone, Default)]
-pub struct RemoteMetrics {
-    pub connected: bool,
-    pub translator_miners: Option<u32>,
-    pub translator_upstream: Option<bool>,
-    pub translator_uptime_secs: Option<u64>,
-    pub mint_active_keysets: Option<u32>,
-    pub mint_shares_minted: Option<u64>,
-}
+use crate::types::{ServiceId, ServiceState};
 
 #[derive(Debug, Clone)]
-pub enum SlotCommand {
-    StartService { slot: SlotId, service: ServiceId },
-    StopService { slot: SlotId, service: ServiceId },
-    StartAll { slot: SlotId },
-    StopAll { slot: SlotId },
-    RestartSlot(SlotId),
+pub enum Command {
+    StartService(ServiceId),
+    StopService(ServiceId),
+    StartAll,
+    StopAll,
+    RestartService(ServiceId),
     RefreshWallet,
-    /// GUI is shutting down — save runtime state without killing processes.
     SaveShutdownState,
 }
 
 #[derive(Debug, Clone)]
-pub enum SlotEvent {
-    ServiceStateChanged {
-        slot: SlotId,
-        service: ServiceId,
-        state: ServiceState,
-    },
-    LogLine {
-        slot: SlotId,
-        service: ServiceId,
-        line: String,
-    },
+pub enum Event {
+    ServiceStateChanged { service: ServiceId, state: ServiceState },
+    LogLine { service: ServiceId, line: String },
     WalletUpdate(WalletState),
-    Error {
-        slot: SlotId,
-        msg: String,
-    },
-    /// Resource usage update for a running service.
-    ResourceUpdate {
-        slot: SlotId,
-        service: ServiceId,
-        stats: ProcessStats,
-    },
-    /// Configuration file was reloaded from disk.
-    ConfigReloaded(GuiConfig),
-    /// Bitcoind sync progress for a slot (IBD gate).
-    SyncProgress {
-        slot: SlotId,
-        progress: f64,
-        blocks: u64,
-        headers: u64,
-        synced: bool,
-    },
-    /// A wallet-bearing service died and requires operator confirmation before restart.
-    RestartRequired {
-        slot: SlotId,
-        service: ServiceId,
-        reason: String,
-    },
-    /// Result of a Lightning channel management operation (connect, open, close).
-    LnOperationResult {
-        success: bool,
-        message: String,
-    },
-    /// A new on-chain funding address was received from the LDK node.
+    Error { msg: String },
+    ResourceUpdate { service: ServiceId, stats: ProcessStats },
+    ConfigReloaded(AppConfig),
+    SyncProgress { progress: f64, blocks: u64, headers: u64, synced: bool },
+    RestartRequired { service: ServiceId, reason: String },
+    LnOperationResult { success: bool, message: String },
     FundingAddress(String),
-    /// Remote daemon metrics received via Iroh RPC polling.
-    RemoteMetrics {
-        slot: SlotId,
-        metrics: RemoteMetrics,
-    },
 }
 
 #[derive(Debug, Clone, Default)]

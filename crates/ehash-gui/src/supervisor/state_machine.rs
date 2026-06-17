@@ -1,14 +1,6 @@
 use crate::types::ServiceState;
 
 impl ServiceState {
-    pub fn can_start(&self) -> bool {
-        matches!(self, ServiceState::Stopped | ServiceState::Failed(_))
-    }
-
-    pub fn can_stop(&self) -> bool {
-        matches!(self, ServiceState::Running)
-    }
-
     pub fn transition_to_starting(&self) -> Option<ServiceState> {
         if self.can_start() {
             Some(ServiceState::Starting)

@@ -13,7 +13,6 @@ path = "src/main.rs"
 # Internal crates
 ehash-core = { workspace = true }
 ehash-cli = { workspace = true }
-portalloc = { workspace = true }
 refiner-fire = { workspace = true }
 
 # GUI
@@ -41,16 +40,6 @@ directories = "6"
 # Async utilities
 async-trait = { workspace = true }
 
-# Remote connectivity (Phase 4)
-keyring = { version = "3", optional = true }
-openssh = { version = "0.11", features = ["native-mux"], optional = true }
-
-# Iroh P2P transport (Phase 5)
-ehash-iroh = { workspace = true, optional = true }
-
-# Dockable panels (Phase 5)
-egui_dock = { version = "0.15", optional = true }
-
 # File watching (Phase 3)
 notify = { version = "7", default-features = false, features = ["macos_kqueue"] }
 
@@ -62,9 +51,3 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
 chrono = { version = "0.4", features = ["serde"] }
-
-[features]
-default = ["ssh", "dock"]
-ssh = ["dep:openssh", "dep:keyring"]
-dock = ["dep:egui_dock"]
-iroh = ["dep:ehash-iroh"]

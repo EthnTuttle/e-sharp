@@ -4,8 +4,8 @@ use std::time::{Duration, SystemTime};
 
 use tracing::{info, warn};
 
-use crate::channels::SlotEvent;
-use crate::persistence::config::GuiConfig;
+use crate::channels::Event;
+use crate::persistence::config::AppConfig;
 
 /// A polling-based config file watcher.
 /// Checks the config file's mtime every `poll_interval` and sends a
@@ -30,7 +30,7 @@ impl ConfigWatcher {
     }
 
     /// Check if the config file has changed. Returns Some(config) if reloaded.
-    pub fn poll(&mut self) -> Option<GuiConfig> {
+    pub fn poll(&mut self) -> Option<AppConfig> {
         let current_mtime = match std::fs::metadata(&self.config_path) {
             Ok(m) => m.modified().ok(),
             Err(_) => return None,
@@ -45,7 +45,7 @@ impl ConfigWatcher {
         if changed {
             self.last_mtime = current_mtime;
             match std::fs::read_to_string(&self.config_path) {
-                Ok(content) => match serde_json::from_str::<GuiConfig>(&content) {
+                Ok(content) => match serde_json::from_str::<AppConfig>(&content) {
                     Ok(config) => {
                         info!("Config file changed, reloaded successfully");
                         Some(config)
@@ -73,7 +73,7 @@ impl ConfigWatcher {
 /// Background task that polls the config file and sends events on change.
 pub async fn config_watcher_task(
     config_path: PathBuf,
-    event_tx: Sender<SlotEvent>,
+    event_tx: Sender<Event>,
     ctx: eframe::egui::Context,
 ) {
     let mut watcher = ConfigWatcher::new(config_path);
@@ -83,7 +83,7 @@ pub async fn config_watcher_task(
         tokio::time::sleep(interval).await;
 
         if let Some(config) = watcher.poll() {
-            let _ = event_tx.send(SlotEvent::ConfigReloaded(config));
+            let _ = event_tx.send(Event::ConfigReloaded(config));
             ctx.request_repaint();
         }
     }

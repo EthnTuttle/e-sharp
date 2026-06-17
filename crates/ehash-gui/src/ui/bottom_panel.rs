@@ -13,17 +13,15 @@ impl EhashGui {
                 let running_count = self
                     .service_states
                     .iter()
-                    .filter(|((slot, _), state)| {
-                        *slot == self.active_slot && matches!(state, ServiceState::Running)
-                    })
+                    .filter(|(_, state)| matches!(state, ServiceState::Running))
                     .count();
 
                 let total_count = self
                     .config
-                    .slots
-                    .get(self.active_slot)
-                    .map(|s| s.services.len())
-                    .unwrap_or(0);
+                    .services
+                    .iter()
+                    .filter(|(_, svc)| svc.enabled)
+                    .count();
 
                 let dot_color = if running_count == total_count && total_count > 0 {
                     egui::Color32::from_rgb(76, 175, 80)

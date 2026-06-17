@@ -329,10 +329,10 @@ impl EhashGui {
     pub fn render_daemon_hud(&self, ui: &mut egui::Ui, service: ServiceId) {
         let state = self
             .service_states
-            .get(&(self.active_slot, service))
+            .get(&service)
             .cloned()
             .unwrap_or(ServiceState::Stopped);
-        let stats = self.resource_stats.get(&(self.active_slot, service));
+        let stats = self.resource_stats.get(&service);
         let metrics = DaemonMetrics::parse_from_logs(service, &self.log_buffer);
 
         egui::Frame::new()
@@ -366,7 +366,7 @@ impl EhashGui {
 
                 // Uptime display (only when Running)
                 if state == ServiceState::Running {
-                    if let Some(started) = self.service_started_at.get(&(self.active_slot, service)) {
+                    if let Some(started) = self.service_started_at.get(&service) {
                         let elapsed = Instant::now().duration_since(*started);
                         let total_secs = elapsed.as_secs();
                         let uptime_str = if total_secs >= 3600 {
@@ -399,7 +399,6 @@ impl EhashGui {
                 metrics_grid(ui, "bitcoind_hud", &[
                     ("Block Height", metrics.block_height.map(|h| format!("{}", h))),
                     ("Peers", metrics.peers.map(|p| format!("{}", p))),
-                    ("RPC Port", Some(format!("{}", self.port_base_for_slot() ))),
                 ]);
             }
             ServiceId::Pool => {
@@ -407,7 +406,6 @@ impl EhashGui {
                     ("Connected Miners", metrics.connected_miners.map(|n| format!("{}", n))),
                     ("Shares Accepted", metrics.shares_accepted.map(|n| format!("{}", n))),
                     ("Upstream", metrics.upstream_connected.map(|c| if c { "Connected".into() } else { "Disconnected".into() })),
-                    ("Listen Port", Some(format!("{}", self.port_base_for_slot() + 5))),
                 ]);
             }
             ServiceId::Translator => {
@@ -415,15 +413,12 @@ impl EhashGui {
                     ("Downstream Miners", metrics.connected_miners.map(|n| format!("{}", n))),
                     ("Shares Submitted", metrics.shares_accepted.map(|n| format!("{}", n))),
                     ("Upstream", metrics.upstream_connected.map(|c| if c { "Connected".into() } else { "Disconnected".into() })),
-                    ("Listen Port", Some(format!("{}", self.port_base_for_slot() + 8))),
                 ]);
             }
             ServiceId::EhashMint => {
                 metrics_grid(ui, "mint_hud", &[
                     ("Active Keysets", metrics.active_keysets.map(|n| format!("{}", n))),
                     ("Shares Minted", metrics.shares_accepted.map(|n| format!("{}", n))),
-                    ("HTTP Port", Some(format!("{}", self.port_base_for_slot() + 10))),
-                    ("SV2 Port", Some(format!("{}", self.port_base_for_slot() + 9))),
                     ("Iroh NodeId", metrics.iroh_node_id.clone()),
                     ("LDK NodeId", metrics.ldk_node_id.clone()),
                     ("LDK P2P", metrics.ldk_listen_addr.clone()),
@@ -441,56 +436,32 @@ impl EhashGui {
             ServiceId::Jdc => {
                 metrics_grid(ui, "jdc_hud", &[
                     ("Upstream", metrics.upstream_connected.map(|c| if c { "Connected".into() } else { "Disconnected".into() })),
-                    ("Listen Port", Some(format!("{}", self.port_base_for_slot() + 7))),
                 ]);
             }
             ServiceId::Jds => {
                 metrics_grid(ui, "jds_hud", &[
                     ("Connections", metrics.connections.map(|n| format!("{}", n))),
-                    ("Listen Port", Some(format!("{}", self.port_base_for_slot() + 6))),
                 ]);
             }
             ServiceId::Lnd => {
                 metrics_grid(ui, "lnd_hud", &[
                     ("Block Height", metrics.block_height.map(|h| format!("{}", h))),
                     ("Peers", metrics.peers.map(|p| format!("{}", p))),
-                    ("RPC Port", Some(format!("{}", self.port_base_for_slot() + 14))),
                 ]);
             }
             ServiceId::Cln => {
                 metrics_grid(ui, "cln_hud", &[
                     ("Block Height", metrics.block_height.map(|h| format!("{}", h))),
                     ("Peers", metrics.peers.map(|p| format!("{}", p))),
-                    ("Listen Port", Some(format!("{}", self.port_base_for_slot() + 16))),
                 ]);
             }
             ServiceId::IrohTunnel => {
-                let remote_id = self.config.slots.get(self.active_slot)
-                    .and_then(|s| s.iroh_remote_node_id.as_ref())
-                    .map(|id| if id.len() > 16 {
-                        format!("{}...{}", &id[..8], &id[id.len()-8..])
-                    } else {
-                        id.clone()
-                    });
-                let remote_uptime = self.remote_metrics.translator_uptime_secs.map(|secs| {
-                    let h = secs / 3600;
-                    let m = (secs % 3600) / 60;
-                    let s = secs % 60;
-                    format!("{:02}:{:02}:{:02}", h, m, s)
-                });
                 metrics_grid(ui, "iroh_tunnel_hud", &[
-                    ("Remote Node", remote_id),
-                    ("Remote Connected", metrics.upstream_connected.map(|c| if c { "Yes".into() } else { "No".into() })),
-                    ("Remote Miners", self.remote_metrics.translator_miners.map(|n| format!("{}", n))),
-                    ("Remote Uptime", remote_uptime),
-                    ("Listen Port", Some(format!("{}", self.port_base_for_slot() + 2))),
+                    ("Connected", metrics.upstream_connected.map(|c| if c { "Yes".into() } else { "No".into() })),
+                    ("TCP Connections", metrics.connections.map(|n| format!("{}", n))),
                 ]);
             }
         }
-    }
-
-    fn port_base_for_slot(&self) -> u16 {
-        self.port_base + (self.active_slot as u16 * 17)
     }
 }
 
@@ -518,7 +489,7 @@ fn metrics_grid(ui: &mut egui::Ui, id: &str, items: &[(&str, Option<String>)]) {
                     }
                     None => {
                         ui.label(
-                            egui::RichText::new("—")
+                            egui::RichText::new("\u{2014}")
                                 .weak()
                                 .italics(),
                         );

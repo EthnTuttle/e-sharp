@@ -2,16 +2,16 @@ use std::collections::HashMap;
 
 use tracing::{info, warn};
 
-use crate::persistence::state::{RuntimeState, ServiceRuntimeState, SlotRuntimeState};
+use crate::persistence::state::{RuntimeState, ServiceRuntimeState};
 use crate::persistence::Persistence;
 use crate::supervisor::process::{is_pid_alive, validate_pid};
-use crate::types::{ServiceId, ServiceState, SlotId};
+use crate::types::{ServiceId, ServiceState};
 
 /// Result of recovery: reconciled state plus a map of services that are still running.
 pub struct RecoveryResult {
     pub state: RuntimeState,
-    /// Map of (slot, service) -> ServiceRuntimeState for services confirmed alive.
-    pub alive_services: HashMap<(SlotId, ServiceId), ServiceRuntimeState>,
+    /// Services confirmed to still be alive from a previous session.
+    pub alive_services: HashMap<ServiceId, ServiceRuntimeState>,
 }
 
 /// Recover runtime state from disk, validating that previously-running processes are still alive.
@@ -35,10 +35,42 @@ pub fn recover_state(persistence: &Persistence) -> RecoveryResult {
         }
     };
 
-    let mut alive_services: HashMap<(SlotId, ServiceId), ServiceRuntimeState> = HashMap::new();
+    let mut alive_services: HashMap<ServiceId, ServiceRuntimeState> = HashMap::new();
 
-    for (slot_id, slot_state) in state.slots.iter_mut() {
-        reconcile_slot(*slot_id, slot_state, &mut alive_services);
+    for (service_id, svc_state) in state.services.iter_mut() {
+        if svc_state.state != ServiceState::Running {
+            continue;
+        }
+
+        let pid = svc_state.pid;
+        let expected_binary = service_id.name();
+
+        if !is_pid_alive(pid) {
+            warn!(
+                "Recovery: {} (PID {}) is no longer alive, marking stopped",
+                service_id.display_name(),
+                pid,
+            );
+            svc_state.state = ServiceState::Stopped;
+            continue;
+        }
+
+        if !validate_pid(pid, expected_binary) {
+            warn!(
+                "Recovery: PID {} is alive but not {}, marking stopped",
+                pid,
+                service_id.display_name()
+            );
+            svc_state.state = ServiceState::Stopped;
+            continue;
+        }
+
+        info!(
+            "Recovery: {} (PID {}) is still running, reconnecting",
+            service_id.display_name(),
+            pid,
+        );
+        alive_services.insert(*service_id, svc_state.clone());
     }
 
     let alive_count = alive_services.len();
@@ -54,50 +86,5 @@ pub fn recover_state(persistence: &Persistence) -> RecoveryResult {
     RecoveryResult {
         state,
         alive_services,
-    }
-}
-
-fn reconcile_slot(
-    slot_id: SlotId,
-    slot_state: &mut SlotRuntimeState,
-    alive_services: &mut HashMap<(SlotId, ServiceId), ServiceRuntimeState>,
-) {
-    for (service_id, svc_state) in slot_state.services.iter_mut() {
-        if svc_state.state != ServiceState::Running {
-            continue;
-        }
-
-        let pid = svc_state.pid;
-        let expected_binary = service_id.name();
-
-        if !is_pid_alive(pid) {
-            warn!(
-                "Recovery: {} (PID {}) in slot {} is no longer alive, marking stopped",
-                service_id.display_name(),
-                pid,
-                slot_id
-            );
-            svc_state.state = ServiceState::Stopped;
-            continue;
-        }
-
-        if !validate_pid(pid, expected_binary) {
-            warn!(
-                "Recovery: PID {} in slot {} is alive but not {}, marking stopped",
-                pid,
-                slot_id,
-                service_id.display_name()
-            );
-            svc_state.state = ServiceState::Stopped;
-            continue;
-        }
-
-        info!(
-            "Recovery: {} (PID {}) in slot {} is still running, reconnecting",
-            service_id.display_name(),
-            pid,
-            slot_id
-        );
-        alive_services.insert((slot_id, *service_id), svc_state.clone());
     }
 }

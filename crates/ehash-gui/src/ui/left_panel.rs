@@ -1,8 +1,7 @@
 use eframe::egui;
 
 use crate::app::EhashGui;
-use crate::channels::SlotCommand;
-use crate::persistence::config::SlotProfile;
+use crate::channels::Command;
 use crate::types::{ServiceId, ServiceState};
 use crate::ui::widgets::status_dot;
 
@@ -25,36 +24,20 @@ impl EhashGui {
 
                 ui.horizontal(|ui| {
                     if ui.button("Start All").clicked() {
-                        self.send_command(SlotCommand::StartAll {
-                            slot: self.active_slot,
-                        });
+                        self.send_command(Command::StartAll);
                     }
                     if ui.button("Stop All").clicked() {
-                        self.send_command(SlotCommand::StopAll {
-                            slot: self.active_slot,
-                        });
+                        self.send_command(Command::StopAll);
                     }
                 });
 
                 ui.separator();
 
-                let slot_def = self.config.slots.get(self.active_slot);
-                let slot_services: Vec<ServiceId> = match slot_def {
-                    Some(s) => match s.profile {
-                        SlotProfile::Miner => {
-                            let miner_set = ServiceId::miner_services();
-                            s.services.iter().filter(|svc| miner_set.contains(svc)).cloned().collect()
-                        }
-                        SlotProfile::Operator | SlotProfile::Custom => s.services.clone(),
-                    },
-                    None => ServiceId::ALL.to_vec(),
-                };
-
                 let startup_tiers = ServiceId::startup_order();
                 for (tier_idx, tier) in startup_tiers.iter().enumerate() {
                     let tier_services: Vec<&ServiceId> = tier
                         .iter()
-                        .filter(|s| slot_services.contains(s))
+                        .filter(|s| self.config.is_enabled(**s))
                         .collect();
 
                     if tier_services.is_empty() {
@@ -72,7 +55,7 @@ impl EhashGui {
                     for &service in &tier_services {
                         let state = self
                             .service_states
-                            .get(&(self.active_slot, *service))
+                            .get(service)
                             .cloned()
                             .unwrap_or(ServiceState::Stopped);
 
@@ -115,27 +98,14 @@ impl EhashGui {
                             ui.horizontal(|ui| {
                                 ui.add_space(24.0);
                                 if state.can_start() && ui.small_button("Start").clicked() {
-                                    self.send_command(SlotCommand::StartService {
-                                        slot: self.active_slot,
-                                        service: *service,
-                                    });
+                                    self.send_command(Command::StartService(*service));
                                 }
                                 if state.can_stop() && ui.small_button("Stop").clicked() {
-                                    self.send_command(SlotCommand::StopService {
-                                        slot: self.active_slot,
-                                        service: *service,
-                                    });
+                                    self.send_command(Command::StopService(*service));
                                 }
                                 if matches!(state, ServiceState::Running) {
                                     if ui.small_button("Restart").clicked() {
-                                        self.send_command(SlotCommand::StopService {
-                                            slot: self.active_slot,
-                                            service: *service,
-                                        });
-                                        self.send_command(SlotCommand::StartService {
-                                            slot: self.active_slot,
-                                            service: *service,
-                                        });
+                                        self.send_command(Command::RestartService(*service));
                                     }
                                 }
                             });
