@@ -12,7 +12,7 @@ ehash-dev = { path = "../ehash-dev" }
 ehash-cli = { path = "../ehash-cli" }
 ehash-core = { path = "../ehash-core" }
 ehash-iroh = { path = "../ehash-iroh" }
-ehash-mint = { path = "../ehash-mint", optional = true, features = ["iroh-transport"] }
+ehash-mint = { path = "../ehash-mint", optional = true }
 ehash-mobile-core = { path = "../ehash-mobile-core" }
 portalloc = { path = "../portalloc" }
 
@@ -37,7 +37,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tempfile = "3"
 
 [features]
-default = []
+default = ["iroh-transport"]
 iroh-transport = ["dep:ehash-mint"]
 
 [dev-dependencies]
@@ -86,3 +86,7 @@ path = "tests/e2e_iroh_admission.rs"
 [[test]]
 name = "e2e_iroh_mint_rpc"
 path = "tests/e2e_iroh_mint_rpc.rs"
+
+[[test]]
+name = "e2e_lnurl_proxy"
+path = "tests/e2e_lnurl_proxy.rs"

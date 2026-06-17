@@ -75,7 +75,7 @@ minreq = { version = "2", features = ["https"] }
 ldk-node = "0.7.0"
 
 [features]
-default = []
+default = ["iroh-transport"]
 test-utils = []
 iroh-transport = ["dep:ehash-iroh"]
 

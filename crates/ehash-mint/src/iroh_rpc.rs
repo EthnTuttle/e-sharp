@@ -31,6 +31,11 @@ use ehash_iroh::types::{
 use ehash_iroh::conn::{Connection, SendStream, RecvStream, VarInt};
 use ehash_iroh::{IrohConfig, IrohEndpoint};
 
+use ldk_node::bitcoin::hashes::Hash;
+use ldk_node::lightning::ln::channelmanager::PaymentId;
+use ldk_node::lightning_invoice::{Bolt11InvoiceDescription, Sha256};
+use ldk_node::payment::{PaymentKind, PaymentStatus};
+
 use crate::sv2::listener::{BlockFoundEvent, ChainTipUpdateEvent, ShareReportEvent};
 
 /// Validity period for Noise certificates generated for Iroh SV2 connections.
@@ -53,10 +58,9 @@ pub struct Sv2IrohHandler {
 }
 
 /// RPC handler implementing `EhashMintService` for the mint daemon.
-///
-/// Currently returns stub/placeholder responses. Will be wired up to the
-/// real `QuoteManager` and `KeysetLifecycleManager` in a future iteration.
-pub struct MintRpcHandler;
+pub struct MintRpcHandler {
+    pub ldk_node: Option<Arc<cdk_ldk_node::CdkLdkNode>>,
+}
 
 #[async_trait]
 impl EhashMintService for MintRpcHandler {
@@ -114,22 +118,63 @@ impl EhashMintService for MintRpcHandler {
 
     async fn generate_bolt11(
         &self,
-        _req: GenerateBolt11Request,
+        req: GenerateBolt11Request,
     ) -> Result<GenerateBolt11Response> {
-        // Stub: real implementation will delegate to LDK invoice generation.
+        let ldk = self.ldk_node.as_ref()
+            .ok_or_else(|| anyhow::anyhow!("LDK node not available"))?;
+
+        let hash_bytes: [u8; 32] = hex::decode(&req.metadata_hash_hex)
+            .map_err(|e| anyhow::anyhow!("invalid metadata_hash_hex: {e}"))?
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("metadata_hash_hex must be 32 bytes"))?;
+        let btc_hash = ldk_node::bitcoin::hashes::sha256::Hash::from_byte_array(hash_bytes);
+        let description = Bolt11InvoiceDescription::Hash(Sha256(btc_hash));
+
+        let node = ldk.node();
+        let invoice = node
+            .bolt11_payment()
+            .receive(req.amount_msat, &description, req.expiry_secs)
+            .map_err(|e| anyhow::anyhow!("invoice creation failed: {e}"))?;
+
+        let payment_hash_hex = hex::encode(invoice.payment_hash().to_byte_array());
+        info!(payment_hash = %payment_hash_hex, amount_msat = req.amount_msat, "BOLT11 invoice generated via Iroh RPC");
+
         Ok(GenerateBolt11Response {
-            bolt11: "lnbc1stub".into(),
-            payment_hash: "0000000000000000000000000000000000000000000000000000000000000000"
-                .into(),
+            bolt11: invoice.to_string(),
+            payment_hash: payment_hash_hex,
         })
     }
 
-    async fn check_payment(&self, _req: CheckPaymentRequest) -> Result<CheckPaymentResponse> {
-        // Stub: real implementation will query LDK payment state.
-        Ok(CheckPaymentResponse {
-            settled: false,
-            preimage: None,
-        })
+    async fn check_payment(&self, req: CheckPaymentRequest) -> Result<CheckPaymentResponse> {
+        let ldk = self.ldk_node.as_ref()
+            .ok_or_else(|| anyhow::anyhow!("LDK node not available"))?;
+
+        let hash_bytes: [u8; 32] = hex::decode(&req.payment_hash)
+            .map_err(|e| anyhow::anyhow!("invalid payment_hash hex: {e}"))?
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("payment_hash must be 32 bytes"))?;
+        let payment_id = PaymentId(hash_bytes);
+
+        let node = ldk.node();
+        match node.payment(&payment_id) {
+            Some(details) if details.status == PaymentStatus::Succeeded => {
+                let preimage = match &details.kind {
+                    PaymentKind::Bolt11 { preimage, .. }
+                    | PaymentKind::Bolt11Jit { preimage, .. } => {
+                        preimage.as_ref().map(|p| hex::encode(p.0))
+                    }
+                    _ => None,
+                };
+                Ok(CheckPaymentResponse {
+                    settled: true,
+                    preimage,
+                })
+            }
+            _ => Ok(CheckPaymentResponse {
+                settled: false,
+                preimage: None,
+            }),
+        }
     }
 }
 

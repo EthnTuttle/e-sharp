@@ -458,7 +458,9 @@ impl EhashMintDaemon {
                 .to_path_buf();
             match iroh_rpc::start_iroh_endpoint(&config_dir).await {
                 Ok(endpoint) => {
-                    let handler = Arc::new(iroh_rpc::MintRpcHandler);
+                    let handler = Arc::new(iroh_rpc::MintRpcHandler {
+                        ldk_node: ldk_node.clone(),
+                    });
 
                     // Build SV2 handler so Iroh connections can enter the Noise
                     // pipeline alongside TCP connections.
