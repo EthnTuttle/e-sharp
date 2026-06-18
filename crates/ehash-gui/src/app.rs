@@ -398,6 +398,9 @@ impl eframe::App for EhashGui {
                     crate::ui::setup_wizard::WizardAction::EnableBitcoinIpc { service_path, bitcoin_node_bin } => {
                         self.send_command(Command::EnableBitcoinIpc { service_path, bitcoin_node_bin });
                     }
+                    crate::ui::setup_wizard::WizardAction::RestartBitcoinNode => {
+                        self.send_command(Command::RestartBitcoinNode);
+                    }
                     crate::ui::setup_wizard::WizardAction::WriteAndLaunch {
                         role,
                         operator_config,

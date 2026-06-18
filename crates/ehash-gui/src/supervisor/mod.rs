@@ -378,6 +378,13 @@ pub async fn supervisor_task(
                         ));
                         ctx.request_repaint();
                     }
+                    Command::RestartBitcoinNode => {
+                        let result = restart_bitcoin_node().await;
+                        if let Err(e) = result {
+                            let _ = event_tx.send(Event::Error { msg: format!("Failed to restart bitcoin-node: {}", e) });
+                        }
+                        ctx.request_repaint();
+                    }
                     Command::WriteUnitsAndLaunch {
                         role,
                         operator_config,
@@ -745,4 +752,36 @@ async fn enable_bitcoin_ipc(service_path: &std::path::Path, bitcoin_node_bin: &s
 
     info!("Updated {} to use bitcoin-node for IPC support", service_path.display());
     Ok(())
+}
+
+/// Restart the bitcoin node service via systemctl --user restart.
+/// Tries bitcoind.service first (common name even when binary is bitcoin-node).
+async fn restart_bitcoin_node() -> Result<()> {
+    use anyhow::Context as _;
+
+    // Try stopping first, then starting — restart can fail if service name changed
+    for unit in &["bitcoind.service", "bitcoin-node.service"] {
+        let check = tokio::process::Command::new("systemctl")
+            .args(["--user", "is-enabled", unit])
+            .output()
+            .await;
+        if let Ok(o) = check {
+            if o.status.success() {
+                info!("Restarting {}", unit);
+                let output = tokio::process::Command::new("systemctl")
+                    .args(["--user", "restart", unit])
+                    .output()
+                    .await
+                    .context(format!("failed to restart {}", unit))?;
+                if !output.status.success() {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    anyhow::bail!("systemctl restart {} failed: {}", unit, stderr);
+                }
+                info!("Restarted {} successfully", unit);
+                return Ok(());
+            }
+        }
+    }
+
+    anyhow::bail!("No enabled bitcoin service found (tried bitcoind.service, bitcoin-node.service)")
 }

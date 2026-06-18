@@ -126,6 +126,7 @@ pub enum Command {
     TestTpIpc { network: String, data_dir: String },
     CheckBitcoinIpc { network: String, data_dir: String },
     EnableBitcoinIpc { service_path: PathBuf, bitcoin_node_bin: PathBuf },
+    RestartBitcoinNode,
     WriteUnitsAndLaunch {
         role: Role,
         operator_config: Option<OperatorMintConfig>,

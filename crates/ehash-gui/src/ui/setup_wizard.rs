@@ -37,6 +37,7 @@ pub enum WizardAction {
     TestTpIpc { network: String, data_dir: String },
     CheckBitcoinIpc { network: String, data_dir: String },
     EnableBitcoinIpc { service_path: PathBuf, bitcoin_node_bin: PathBuf },
+    RestartBitcoinNode,
     WriteAndLaunch {
         role: Role,
         operator_config: Option<crate::channels::OperatorMintConfig>,
@@ -1036,8 +1037,11 @@ impl SetupWizard {
                                         AsyncStatus::Success(()) => {
                                             ui.colored_label(
                                                 egui::Color32::from_rgb(100, 200, 100),
-                                                "Service updated! Restart bitcoin to activate IPC.",
+                                                "Service updated.",
                                             );
+                                            if ui.button("Restart bitcoin-node").clicked() {
+                                                self.actions.push(WizardAction::RestartBitcoinNode);
+                                            }
                                         }
                                         AsyncStatus::Failed(err) => {
                                             ui.colored_label(
