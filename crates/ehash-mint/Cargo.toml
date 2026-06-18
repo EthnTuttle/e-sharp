@@ -58,6 +58,7 @@ rusqlite = { version = "0.31", features = ["bundled"] }
 
 # Utilities
 hex = "0.4"
+bs58 = { version = "0.4", features = ["check"] }
 rand = "0.8"
 thiserror = { workspace = true }
 anyhow = { workspace = true }

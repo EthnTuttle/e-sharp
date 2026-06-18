@@ -213,20 +213,42 @@ impl Sv2Config {
         format!("{}:{}", self.listen_host, self.listen_port)
     }
 
-    /// Parse the authority public key from hex
+    /// Parse the authority public key from hex or Base58Check.
+    /// Base58Check format: 2-byte LE version prefix (u16=1) + 32-byte x-only pubkey.
     pub fn authority_public_key_bytes(&self) -> Result<[u8; 32], crate::Error> {
-        let bytes = hex::decode(&self.authority_public_key)
-            .map_err(|e| crate::Error::InvalidPubkey(format!("Invalid hex: {}", e)))?;
-        bytes.try_into().map_err(|_| {
-            crate::Error::InvalidPubkey("Authority public key must be 32 bytes".to_string())
-        })
+        if let Ok(bytes) = hex::decode(&self.authority_public_key) {
+            return bytes.try_into().map_err(|_| {
+                crate::Error::InvalidPubkey("Authority public key must be 32 bytes".to_string())
+            });
+        }
+        let decoded = bs58::decode(&self.authority_public_key)
+            .with_check(None)
+            .into_vec()
+            .map_err(|e| crate::Error::InvalidPubkey(format!("Invalid key encoding: {}", e)))?;
+        if decoded.len() == 34 && decoded[0] == 1 && decoded[1] == 0 {
+            let mut out = [0u8; 32];
+            out.copy_from_slice(&decoded[2..]);
+            Ok(out)
+        } else {
+            Err(crate::Error::InvalidPubkey(
+                "Authority public key must be 32-byte hex or Base58Check (version=1)".to_string(),
+            ))
+        }
     }
 
-    /// Parse the authority secret key from hex
+    /// Parse the authority secret key from hex or Base58Check.
+    /// Base58Check format: raw 32-byte secret key.
     pub fn authority_secret_key_bytes(&self) -> Result<[u8; 32], crate::Error> {
-        let bytes = hex::decode(&self.authority_secret_key)
-            .map_err(|e| crate::Error::InvalidPubkey(format!("Invalid hex: {}", e)))?;
-        bytes.try_into().map_err(|_| {
+        if let Ok(bytes) = hex::decode(&self.authority_secret_key) {
+            return bytes.try_into().map_err(|_| {
+                crate::Error::InvalidPubkey("Authority secret key must be 32 bytes".to_string())
+            });
+        }
+        let decoded = bs58::decode(&self.authority_secret_key)
+            .with_check(None)
+            .into_vec()
+            .map_err(|e| crate::Error::InvalidPubkey(format!("Invalid key encoding: {}", e)))?;
+        decoded.try_into().map_err(|_| {
             crate::Error::InvalidPubkey("Authority secret key must be 32 bytes".to_string())
         })
     }

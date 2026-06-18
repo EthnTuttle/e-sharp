@@ -41,6 +41,8 @@
 
 ## [2026-06-17] thesis | "vardiff + tranches make PoL costs modelable at byte level" → wiki/theses/vardiff-pol-byte-cost-model.md (6 agents, 8 sources evaluated). Verdict: SUPPORTED (high confidence). Cost = ~160B/share + ~12KB fixed/rotation, CV=3-6% at pool scale. Key finding: block-triggered rotation adds 60x variance; time-based recommended for predictable costs.
 
+## [2026-06-17] research | "machine migration — moving ehash mint/JDC to another machine with minimal downtime using Iroh" --local → 5 agents, 5 sources ingested, 1 concept article compiled (machine-migration-via-iroh). Key findings: ~15-25s LAN downtime, JDC solo-mines during gap, 10K share buffer prevents loss, Iroh identity portable via 32-byte key copy.
+
 ## [2026-06-17] plan | "comprehensive review of GUI features" → output/plan-gui-features-review-roadmap-2026-06-17.md (12 articles consulted, 6 phases, full current-state audit)
 
 ## [2026-06-17] plan | "setup wizard for first-run daemon config" → output/plan-setup-wizard-2026-06-17.md (10 articles consulted, 5 decisions, 6 phases)
@@ -50,3 +52,5 @@
 ## [2026-06-17] assess | e# repo --local → 10 alignments, 8 research gaps, 10 opportunities, 11 market gaps. Competitors: Hashpool (shared lineage), OCEAN (transparency), DMND (Sv2 pool), Braidpool/P2Pool v2 (decentralized). Key emerging: Iroh 1.0.0 stable, NUT-20/29, BOLT12 maturity, LDK async payments. Report: output/assess-ehash-2026-06-17.md
 
 ## [2026-06-17] plan | "Iroh SV2 transport Translator↔JDC" → output/plan-iroh-sv2-transport-translator-jdc-2026-06-17.md (6 sources consulted, 4 decisions, 5 phases)
+
+## [2026-06-17] ll | "JDC startup crash chain & operator stack bootstrap" → raw/notes/2026-06-17-ll-jdc-startup-stack.md (6 lessons, 0 articles updated)

@@ -176,8 +176,23 @@ Last updated: 2026-06-05
 
 - **fork-management**: git-for-windows-merging-rebase-pattern, freebsd-vendor-branch-workflow, android-common-kernels-fork-lifecycle, chromium-autoroll-dependency-management, renovate-bot-git-submodules-gitea, llm-assisted-code-porting-rebase, cargo-patch-failure-modes-diagnostics, yocto-auto-upgrade-helper-patch-rebase
 
+### Machine migration via Iroh (2026-06-17)
+
+| File | Summary | Tags | Updated |
+|------|---------|------|---------|
+| [iroh-identity-portability-and-migration](2026-06-17-iroh-identity-portability-and-migration.md) | EndpointId fully portable via SecretKey copy. Discovery auto-publishes new addresses. Peers heal within ~5s. | iroh, migration, identity, discovery | 2026-06-17 |
+| [ldk-node-state-migration-safety](2026-06-17-ldk-node-state-migration-safety.md) | LDK migrate_kv_store_data(). Stale monitors = dangerous. Safe: stop → copy → start. Under 1hr HTLC-safe. | ldk, lightning, migration, safety | 2026-06-17 |
+| [sv2-reconnection-and-jdc-fallback](2026-06-17-sv2-reconnection-and-jdc-fallback.md) | JDC solo-mining fallback in ~2s. 10K share buffer with exponential backoff. No share loss for ehash-mint. | sv2, jdc, reconnection, fallback | 2026-06-17 |
+| [iroh-blobs-state-transfer](2026-06-17-iroh-blobs-state-transfer.md) | BLAKE3-verified streaming transfer over QUIC. Collections for directory-tree. ~6% overhead. No SSH needed. | iroh, blobs, transfer, blake3 | 2026-06-17 |
+| [sqlite-live-migration-techniques](2026-06-17-sqlite-live-migration-techniques.md) | WAL checkpoint before copy. VACUUM INTO for snapshots. Litestream for continuous replication. | sqlite, migration, backup, wal | 2026-06-17 |
+
+## Categories
+
+- **machine-migration**: iroh-identity-portability-and-migration, ldk-node-state-migration-safety, sv2-reconnection-and-jdc-fallback, iroh-blobs-state-transfer, sqlite-live-migration-techniques
+
 ## Recent Changes
 
+- 2026-06-17: 5 articles for machine migration via Iroh research (5 parallel agents)
 - 2026-06-17: 8 articles for fork management & submodule maintenance research (5 parallel agents)
 - 2026-06-06: 11 articles for tranche configuration UI/UX patterns research (8 deep agents)
 - 2026-06-05: 5 articles for mining pool payout economics & share tokenization research

@@ -95,6 +95,12 @@ Last updated: 2026-06-17
 | [cicd-pipeline](cicd-pipeline.md) | The missing CI: fmt/clippy/test + Nix cache + cargo-deny + cargo-dist release, with submodules | ci-cd, github-actions | 2026-05-27 |
 | [reverse-proxy-and-network-exposure](reverse-proxy-and-network-exposure.md) | TLS-proxy the HTTP Cashu API + LNURL endpoints; the Noise Sv2 port isn't HTTP and must be firewalled | reverse-proxy, tls | 2026-05-27 |
 
+### Machine migration via Iroh (2026-06-17)
+
+| File | Summary | Tags | Updated |
+|------|---------|------|---------|
+| [machine-migration-via-iroh](machine-migration-via-iroh.md) | Full migration playbook: copy Iroh key + state, clients auto-reconnect via discovery. ~15-25s LAN downtime. JDC solo-mines during gap. 10K share buffer prevents loss. | migration, iroh, ldk, sv2, operations | 2026-06-17 |
+
 ### Fork management & maintenance (2026-06-17)
 
 | File | Summary | Tags | Updated |
@@ -106,6 +112,7 @@ Last updated: 2026-06-17
 
 ## Categories
 
+- **machine-migration**: machine-migration-via-iroh
 - **fork-management**: fork-submodule-maintenance-patterns, fork-sync-automation, llm-assisted-fork-rebase, cargo-patch-failure-modes
 - **mining-economics**: mining-pool-payout-scheme-mathematics, mining-pool-payout-attacks-and-risks, share-tokenization-landscape
 - **lnurl-spec**: lnurl-pay-spec, lightning-address, lnurl-extensions-and-pitfalls, lud-21-payment-verification
@@ -121,6 +128,7 @@ Last updated: 2026-06-17
 
 ## Recent Changes
 
+- 2026-06-17: 1 new concept article — machine migration via Iroh playbook (5 research agents, 5 sources ingested)
 - 2026-06-17: 4 new concept articles — fork submodule maintenance patterns, fork sync automation, LLM-assisted fork rebase, cargo [patch] failure modes (5 research agents, 8 sources ingested)
 - 2026-06-17: 1 new concept article — tranche difficulty band calibration (5 research agents, 5 sources ingested: Rosenfeld 2011, Schrijvers et al. 2016, OCEAN DATUM vardiff, SV2 target formulas, Chang SWH 2020)
 - 2026-06-06: 3 new concept articles — tranche configuration UI patterns, mobile patterns, financial interface evolution (8 deep agents, 10 sources ingested)

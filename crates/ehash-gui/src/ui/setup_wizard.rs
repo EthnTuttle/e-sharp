@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
@@ -6,6 +6,25 @@ use crate::channels::{JdcConfig, JdcMode, JdcTpType, JdcUpstream};
 use crate::supervisor::discovery::{BinaryInfo, DiscoverySource};
 use crate::supervisor::rpc_check::BitcoindStatus;
 use crate::supervisor::systemd::UnitFileState;
+
+// ---------------------------------------------------------------------------
+// Preflight validation types
+// ---------------------------------------------------------------------------
+
+/// Result of a single preflight check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreflightStatus {
+    Pass,
+    Warn,
+    Fail,
+}
+
+/// A single preflight check result with a human-readable message.
+#[derive(Debug, Clone)]
+pub struct PreflightResult {
+    pub status: PreflightStatus,
+    pub message: String,
+}
 
 /// Actions emitted by the wizard that the app dispatches as commands.
 #[derive(Debug, Clone)]
@@ -1046,10 +1065,47 @@ impl SetupWizard {
         ui.label("Starting ehash services via systemd user units.");
         ui.add_space(16.0);
 
+        // --- Preflight checklist ---
+        let preflight_results = self.run_preflight_checks();
+        let has_failures = preflight_results
+            .iter()
+            .any(|r| r.status == PreflightStatus::Fail);
+
+        ui.group(|ui| {
+            ui.strong("Preflight Checks");
+            ui.add_space(4.0);
+            for result in &preflight_results {
+                ui.horizontal(|ui| {
+                    let (icon, color) = match result.status {
+                        PreflightStatus::Pass => {
+                            ("[PASS]", egui::Color32::from_rgb(100, 200, 100))
+                        }
+                        PreflightStatus::Warn => {
+                            ("[WARN]", egui::Color32::from_rgb(255, 200, 50))
+                        }
+                        PreflightStatus::Fail => {
+                            ("[FAIL]", egui::Color32::from_rgb(255, 100, 100))
+                        }
+                    };
+                    ui.colored_label(color, icon);
+                    ui.label(&result.message);
+                });
+            }
+        });
+
+        ui.add_space(12.0);
+
+        if has_failures {
+            ui.colored_label(
+                egui::Color32::from_rgb(255, 100, 100),
+                "Fix the failing checks above before launching.",
+            );
+            ui.add_space(8.0);
+        }
+
         if self.launch_status.is_empty() {
-            ui.label("Press the button below to start all configured services.");
-            ui.add_space(12.0);
-            if ui.button("Launch Stack").clicked() {
+            let button = egui::Button::new("Launch Stack");
+            if ui.add_enabled(!has_failures, button).clicked() {
                 // Populate launch_status based on role
                 let services = match &self.role {
                     Some(Role::Operator) => {
@@ -1439,6 +1495,309 @@ impl SetupWizard {
 
         None
     }
+
+    // ------------------------------------------------------------------
+    // Preflight validation — runs before launch to catch known footguns
+    // ------------------------------------------------------------------
+
+    /// Run all preflight checks relevant to the currently selected role.
+    /// Returns a list of results; a `Fail` means the launch button should be
+    /// disabled.
+    pub fn run_preflight_checks(&self) -> Vec<PreflightResult> {
+        match &self.role {
+            Some(Role::Operator) => self.preflight_operator(),
+            Some(Role::Miner) => self.preflight_miner(),
+            None => vec![PreflightResult {
+                status: PreflightStatus::Fail,
+                message: "No role selected".to_string(),
+            }],
+        }
+    }
+
+    fn preflight_operator(&self) -> Vec<PreflightResult> {
+        let mut results = Vec::new();
+
+        // 1. Mint authority keys must be valid Base58Check
+        results.push(self.check_base58check_key(
+            &self.sv2_authority_secret_key,
+            "Mint authority secret key",
+            32,
+        ));
+        results.push(self.check_base58check_key(
+            &self.sv2_authority_public_key,
+            "Mint authority public key",
+            34,
+        ));
+
+        // 2. JDC authority keys (if non-empty)
+        if !self.jdc_authority_secret_key.is_empty() {
+            results.push(self.check_base58check_key(
+                &self.jdc_authority_secret_key,
+                "JDC authority secret key",
+                32,
+            ));
+        }
+        if !self.jdc_authority_public_key.is_empty() {
+            results.push(self.check_base58check_key(
+                &self.jdc_authority_public_key,
+                "JDC authority public key",
+                34,
+            ));
+        }
+
+        // 3. Bitcoin RPC URL parses into valid host:port
+        results.push(self.check_rpc_url(&self.bitcoind_rpc_url));
+
+        // 4. Cookie file exists and is readable (if configured)
+        if !self.bitcoind_cookie_path.is_empty() {
+            results.push(self.check_cookie_file(&self.bitcoind_cookie_path));
+        }
+
+        // 5. IPC socket exists at expected path (if BitcoinCoreIpc selected)
+        if self.jdc_tp_type_selection == 1 {
+            results.push(self.check_ipc_socket(
+                &self.jdc_tp_network,
+                &self.jdc_tp_data_dir,
+            ));
+        }
+
+        // 6. Upstream pool addresses don't have protocol prefixes
+        for (i, upstream) in self.jdc_upstreams.iter().enumerate() {
+            results.push(self.check_pool_address(&upstream.pool_address, i + 1));
+        }
+
+        results
+    }
+
+    fn preflight_miner(&self) -> Vec<PreflightResult> {
+        let mut results = Vec::new();
+
+        // 1. Remote node ID is non-empty
+        if self.remote_node_id.trim().is_empty() {
+            results.push(PreflightResult {
+                status: PreflightStatus::Fail,
+                message: "Remote node ID is empty".to_string(),
+            });
+        } else {
+            results.push(PreflightResult {
+                status: PreflightStatus::Pass,
+                message: "Remote node ID is set".to_string(),
+            });
+        }
+
+        // 2. Translator binary found
+        let translator_found = self.translator_binary.is_success()
+            || !self.manual_translator_path.is_empty();
+        if translator_found {
+            // If manual path, check it exists on disk
+            if !self.translator_binary.is_success() && !self.manual_translator_path.is_empty() {
+                let path = Path::new(&self.manual_translator_path);
+                if path.exists() {
+                    results.push(PreflightResult {
+                        status: PreflightStatus::Pass,
+                        message: format!("Translator binary found: {}", self.manual_translator_path),
+                    });
+                } else {
+                    results.push(PreflightResult {
+                        status: PreflightStatus::Fail,
+                        message: format!(
+                            "Translator binary path does not exist: {}",
+                            self.manual_translator_path
+                        ),
+                    });
+                }
+            } else {
+                results.push(PreflightResult {
+                    status: PreflightStatus::Pass,
+                    message: "Translator binary discovered".to_string(),
+                });
+            }
+        } else {
+            results.push(PreflightResult {
+                status: PreflightStatus::Fail,
+                message: "Translator binary not found".to_string(),
+            });
+        }
+
+        results
+    }
+
+    /// Validate that a key string decodes as valid Base58Check with expected
+    /// payload length.
+    fn check_base58check_key(
+        &self,
+        key: &str,
+        label: &str,
+        expected_len: usize,
+    ) -> PreflightResult {
+        if key.is_empty() {
+            return PreflightResult {
+                status: PreflightStatus::Fail,
+                message: format!("{} is empty", label),
+            };
+        }
+
+        match bs58::decode(key).with_check(None).into_vec() {
+            Ok(decoded) if decoded.len() == expected_len => PreflightResult {
+                status: PreflightStatus::Pass,
+                message: format!("{} is valid Base58Check ({} bytes)", label, expected_len),
+            },
+            Ok(decoded) => PreflightResult {
+                status: PreflightStatus::Fail,
+                message: format!(
+                    "{} decoded but wrong length: got {} bytes, expected {}",
+                    label,
+                    decoded.len(),
+                    expected_len
+                ),
+            },
+            Err(_) => PreflightResult {
+                status: PreflightStatus::Fail,
+                message: format!(
+                    "{} is not valid Base58Check (hex keys will crash JDC — use Base58Check)",
+                    label
+                ),
+            },
+        }
+    }
+
+    /// Validate that the RPC URL can be decomposed into host:port.
+    fn check_rpc_url(&self, url: &str) -> PreflightResult {
+        // Expected format: http(s)://host:port or host:port
+        let stripped = url
+            .strip_prefix("https://")
+            .or_else(|| url.strip_prefix("http://"))
+            .unwrap_or(url);
+
+        // Remove trailing path segments
+        let authority = stripped.split('/').next().unwrap_or(stripped);
+
+        // Split host:port
+        if let Some(colon_pos) = authority.rfind(':') {
+            let host = &authority[..colon_pos];
+            let port_str = &authority[colon_pos + 1..];
+            if host.is_empty() {
+                return PreflightResult {
+                    status: PreflightStatus::Fail,
+                    message: "RPC URL has no host component".to_string(),
+                };
+            }
+            match port_str.parse::<u16>() {
+                Ok(_) => PreflightResult {
+                    status: PreflightStatus::Pass,
+                    message: format!("RPC URL parses to host={}, port={}", host, port_str),
+                },
+                Err(_) => PreflightResult {
+                    status: PreflightStatus::Fail,
+                    message: format!(
+                        "RPC URL port '{}' is not a valid port number (1-65535)",
+                        port_str
+                    ),
+                },
+            }
+        } else {
+            PreflightResult {
+                status: PreflightStatus::Fail,
+                message: "RPC URL missing port — expected format: http://host:port".to_string(),
+            }
+        }
+    }
+
+    /// Check that the cookie file exists and is readable.
+    fn check_cookie_file(&self, path_str: &str) -> PreflightResult {
+        let expanded = expand_tilde(path_str);
+        let path = Path::new(&expanded);
+        if !path.exists() {
+            return PreflightResult {
+                status: PreflightStatus::Fail,
+                message: format!("Cookie file not found: {}", path_str),
+            };
+        }
+        // Try reading a byte to confirm we have permission
+        match std::fs::File::open(path) {
+            Ok(_) => PreflightResult {
+                status: PreflightStatus::Pass,
+                message: format!("Cookie file readable: {}", path_str),
+            },
+            Err(e) => PreflightResult {
+                status: PreflightStatus::Fail,
+                message: format!("Cookie file not readable: {} ({})", path_str, e),
+            },
+        }
+    }
+
+    /// Check that the IPC socket `node.sock` exists at the expected path for
+    /// the given network and data_dir.
+    fn check_ipc_socket(&self, network: &str, data_dir: &str) -> PreflightResult {
+        let expanded_dir = expand_tilde(data_dir);
+        let network_subdir = match network {
+            "mainnet" | "main" => "", // mainnet lives directly in data_dir
+            other => other,
+        };
+        let sock_path = if network_subdir.is_empty() {
+            PathBuf::from(&expanded_dir).join("node.sock")
+        } else {
+            PathBuf::from(&expanded_dir).join(network_subdir).join("node.sock")
+        };
+
+        if sock_path.exists() {
+            PreflightResult {
+                status: PreflightStatus::Pass,
+                message: format!("IPC socket found: {}", sock_path.display()),
+            }
+        } else {
+            PreflightResult {
+                status: PreflightStatus::Fail,
+                message: format!(
+                    "IPC socket not found: {} — is bitcoin-node running (not bitcoind)?",
+                    sock_path.display()
+                ),
+            }
+        }
+    }
+
+    /// Check that a pool address does not include a protocol prefix.
+    fn check_pool_address(&self, address: &str, upstream_num: usize) -> PreflightResult {
+        let protocols = [
+            "stratum2+tcp://",
+            "stratum+tcp://",
+            "tcp://",
+            "http://",
+            "https://",
+        ];
+        for proto in &protocols {
+            if address.to_lowercase().starts_with(proto) {
+                return PreflightResult {
+                    status: PreflightStatus::Warn,
+                    message: format!(
+                        "Upstream #{} pool address has protocol prefix '{}' — strip it \
+                         (expected bare host or host:port)",
+                        upstream_num, proto
+                    ),
+                };
+            }
+        }
+        if address.trim().is_empty() {
+            return PreflightResult {
+                status: PreflightStatus::Fail,
+                message: format!("Upstream #{} pool address is empty", upstream_num),
+            };
+        }
+        PreflightResult {
+            status: PreflightStatus::Pass,
+            message: format!("Upstream #{} pool address OK", upstream_num),
+        }
+    }
+}
+
+/// Expand leading ~ to the user's home directory.
+fn expand_tilde(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME") {
+            return format!("{}/{}", home.to_string_lossy(), rest);
+        }
+    }
+    path.to_string()
 }
 
 // --- Helpers ---

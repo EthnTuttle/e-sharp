@@ -2543,6 +2543,7 @@ dependencies = [
  "binary_sv2 5.0.1",
  "bitcoin",
  "bitcoincore-rpc",
+ "bs58 0.4.0",
  "cdk",
  "cdk-axum",
  "cdk-common",

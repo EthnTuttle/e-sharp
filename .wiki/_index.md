@@ -10,8 +10,8 @@ This wiki is **repo-specific** to the e# project at `/home/ethan/code/e-sharp`. 
 
 ## Statistics
 
-- Sources: 105 raw documents (95 articles, 10 repos)
-- Articles: 46 compiled wiki articles (40 concepts, 4 topics, 2 references)
+- Sources: 110 raw documents (100 articles, 10 repos)
+- Articles: 47 compiled wiki articles (41 concepts, 4 topics, 2 references)
 - Outputs: 20 generated artifacts (2 assessments, 3 playbooks, 12 plans, 1 ADR, 3 specs)
 - Last compiled: 2026-06-17
 
