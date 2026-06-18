@@ -33,7 +33,8 @@ impl BitcoinRpcClient {
     /// Create a new Bitcoin RPC client.
     pub fn new(config: &BitcoinRpcConfig) -> Result<Self, BitcoinRpcError> {
         let url = config.url();
-        let auth = Auth::UserPass(config.user.clone(), config.password.clone());
+        let (user, password) = config.auth_credentials();
+        let auth = Auth::UserPass(user, password);
 
         let client =
             Client::new(&url, auth).map_err(|e| BitcoinRpcError::Connection(e.to_string()))?;

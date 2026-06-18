@@ -306,7 +306,13 @@ impl EhashMintDaemon {
                             }
                         }
                     } else {
-                        warn!("LDK node failed to start after {MAX_LDK_ATTEMPTS} attempts - melt payouts disabled");
+                        return Err(Error::Ldk(format!(
+                            "LDK node failed to start after {} attempts — \
+                             cannot provide coinbase script to JDC via MintConnectionSetup. \
+                             Ensure Bitcoin Core RPC is reachable at {}",
+                            MAX_LDK_ATTEMPTS,
+                            rpc_config.url()
+                        )));
                     }
 
                     started

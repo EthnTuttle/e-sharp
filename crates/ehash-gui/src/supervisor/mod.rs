@@ -352,6 +352,20 @@ pub async fn supervisor_task(
                         ));
                         ctx.request_repaint();
                     }
+                    Command::TestTpConnection { address } => {
+                        let result = test_tp_sv2_connection(&address).await;
+                        let _ = event_tx.send(Event::TpConnectionResult(
+                            result.map_err(|e| e.to_string())
+                        ));
+                        ctx.request_repaint();
+                    }
+                    Command::TestTpIpc { network, data_dir } => {
+                        let result = test_tp_ipc(&network, &data_dir).await;
+                        let _ = event_tx.send(Event::TpConnectionResult(
+                            result.map_err(|e| e.to_string())
+                        ));
+                        ctx.request_repaint();
+                    }
                     Command::WriteUnitsAndLaunch {
                         role,
                         operator_config,
@@ -540,6 +554,63 @@ async fn test_iroh_connection(node_id_str: &str) -> anyhow::Result<()> {
 
     // If we get a connection, the node is reachable. Close cleanly.
     conn.close(ehash_iroh::conn::VarInt::from_u32(0), b"test-complete");
+
+    Ok(())
+}
+
+async fn test_tp_sv2_connection(address: &str) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    use tokio::net::TcpStream;
+
+    let addr = address.to_string();
+    let stream = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        TcpStream::connect(&addr),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("connection timed out after 5s"))?
+    .context("failed to connect to SV2 template provider")?;
+
+    drop(stream);
+    Ok(())
+}
+
+async fn test_tp_ipc(network: &str, data_dir: &str) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    use std::os::unix::fs::FileTypeExt;
+
+    let base_dir = if data_dir.is_empty() {
+        format!(
+            "{}/.bitcoin",
+            std::env::var("HOME").unwrap_or_else(|_| "/root".to_string())
+        )
+    } else if data_dir.starts_with("~/") {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/root".to_string());
+        format!("{}/{}", home, &data_dir[2..])
+    } else {
+        data_dir.to_string()
+    };
+
+    let socket_path = match network {
+        "mainnet" => format!("{}/node.sock", base_dir),
+        other => format!("{}/{}/node.sock", base_dir, other),
+    };
+
+    let metadata = tokio::fs::metadata(&socket_path)
+        .await
+        .context(format!("IPC socket not found at {}", socket_path))?;
+
+    if !metadata.file_type().is_socket() && !metadata.file_type().is_fifo() {
+        anyhow::bail!("{} exists but is not a socket", socket_path);
+    }
+
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        tokio::net::UnixStream::connect(&socket_path),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("IPC connection timed out after 5s"))?
+    .context("failed to connect to Bitcoin Core IPC socket")?;
 
     Ok(())
 }

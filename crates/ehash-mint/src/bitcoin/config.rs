@@ -24,6 +24,10 @@ pub struct BitcoinRpcConfig {
     /// Password for Bitcoin RPC authentication.
     #[serde(default = "default_password")]
     pub password: String,
+
+    /// Path to .cookie file for cookie-based auth. Overrides user/password when set.
+    #[serde(default)]
+    pub cookie_file: Option<std::path::PathBuf>,
 }
 
 fn default_host() -> String {
@@ -54,6 +58,7 @@ impl Default for BitcoinRpcConfig {
             scheme: default_scheme(),
             user: default_user(),
             password: default_password(),
+            cookie_file: None,
         }
     }
 }
@@ -72,7 +77,21 @@ impl BitcoinRpcConfig {
             scheme: default_scheme(),
             user: user.into(),
             password: password.into(),
+            cookie_file: None,
         }
+    }
+
+    /// Returns (user, password) resolved from cookie_file if set, else the configured values.
+    pub fn auth_credentials(&self) -> (String, String) {
+        if let Some(ref path) = self.cookie_file {
+            if let Ok(contents) = std::fs::read_to_string(path) {
+                let contents = contents.trim();
+                if let Some((u, p)) = contents.split_once(':') {
+                    return (u.to_string(), p.to_string());
+                }
+            }
+        }
+        (self.user.clone(), self.password.clone())
     }
 
     /// Get the RPC URL.

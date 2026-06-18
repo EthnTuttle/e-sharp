@@ -306,6 +306,14 @@ impl EhashGui {
                         };
                     }
                 }
+                Event::TpConnectionResult(result) => {
+                    if let Some(wizard) = &mut self.setup_wizard {
+                        wizard.tp_connection_status = match result {
+                            Ok(()) => crate::ui::setup_wizard::AsyncStatus::Success(()),
+                            Err(e) => crate::ui::setup_wizard::AsyncStatus::Failed(e),
+                        };
+                    }
+                }
                 Event::UnitWriteResult(result) => {
                     if let Some(wizard) = &mut self.setup_wizard {
                         if let Err(e) = result {
@@ -364,6 +372,12 @@ impl eframe::App for EhashGui {
                     }
                     crate::ui::setup_wizard::WizardAction::TestIrohConnection { node_id, relay_url } => {
                         self.send_command(Command::TestIrohConnection { node_id, relay_url });
+                    }
+                    crate::ui::setup_wizard::WizardAction::TestTpConnection { address } => {
+                        self.send_command(Command::TestTpConnection { address });
+                    }
+                    crate::ui::setup_wizard::WizardAction::TestTpIpc { network, data_dir } => {
+                        self.send_command(Command::TestTpIpc { network, data_dir });
                     }
                     crate::ui::setup_wizard::WizardAction::WriteAndLaunch {
                         role,

@@ -83,11 +83,12 @@ pub fn create_ldk_node(
     let network = parse_network(&ldk_config.network)?;
     
     // Convert our BitcoinRpcConfig to LDK's format
+    let (rpc_user, rpc_password) = bitcoin_rpc_config.auth_credentials();
     let chain_source = ChainSource::BitcoinRpc(LdkBitcoinRpcConfig {
         host: bitcoin_rpc_config.host.clone(),
         port: bitcoin_rpc_config.port,
-        user: bitcoin_rpc_config.user.clone(),
-        password: bitcoin_rpc_config.password.clone(),
+        user: rpc_user,
+        password: rpc_password,
     });
     
     // Use P2P gossip for network topology

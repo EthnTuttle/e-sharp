@@ -42,7 +42,7 @@ impl JdcMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JdcTpType {
     Sv2Tp { address: String },
-    BitcoinCoreIpc { network: String },
+    BitcoinCoreIpc { network: String, data_dir: String },
 }
 
 /// A single upstream pool/JDS entry for JDC.
@@ -109,6 +109,8 @@ pub enum Command {
     DetectCookiePath,
     TestBitcoindRpc { url: String, cookie_path: Option<PathBuf> },
     TestIrohConnection { node_id: String, relay_url: String },
+    TestTpConnection { address: String },
+    TestTpIpc { network: String, data_dir: String },
     WriteUnitsAndLaunch {
         role: Role,
         operator_config: Option<OperatorMintConfig>,
@@ -144,6 +146,7 @@ pub enum Event {
     CookiePathDetected(Option<PathBuf>),
     BitcoindRpcResult(Result<BitcoindStatus, String>),
     IrohConnectionResult(Result<(), String>),
+    TpConnectionResult(Result<(), String>),
     UnitWriteResult(Result<(), String>),
     ServiceLaunchProgress { service: String, success: bool },
     SetupComplete,

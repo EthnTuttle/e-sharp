@@ -14,6 +14,8 @@ pub enum WizardAction {
     DetectCookiePath,
     TestBitcoindRpc { url: String, cookie_path: Option<PathBuf> },
     TestIrohConnection { node_id: String, relay_url: String },
+    TestTpConnection { address: String },
+    TestTpIpc { network: String, data_dir: String },
     WriteAndLaunch {
         role: Role,
         operator_config: Option<crate::channels::OperatorMintConfig>,
@@ -136,6 +138,7 @@ pub struct SetupWizard {
     pub db_path: String,
 
     // JDC Configuration (Operator only)
+    pub tp_connection_status: AsyncStatus<()>,
     pub jdc_listen_port: String,
     pub jdc_authority_secret_key: String,
     pub jdc_authority_public_key: String,
@@ -143,6 +146,7 @@ pub struct SetupWizard {
     pub jdc_tp_address: String,
     pub jdc_tp_type_selection: u8, // 0 = Sv2Tp, 1 = BitcoinCoreIpc
     pub jdc_tp_network: String,
+    pub jdc_tp_data_dir: String,
     pub jdc_upstreams: Vec<JdcUpstreamEntry>,
 
     // Step 5: Launch
@@ -191,13 +195,15 @@ impl SetupWizard {
             mint_block_bonus_multiplier: "100".to_string(),
             db_path: "~/.local/share/ehash-mint/ehash-mint.db".to_string(),
 
+            tp_connection_status: AsyncStatus::Idle,
             jdc_listen_port: "34265".to_string(),
             jdc_authority_secret_key: String::new(),
             jdc_authority_public_key: String::new(),
             jdc_mode: JdcMode::FullTemplate,
             jdc_tp_address: "127.0.0.1:8442".to_string(),
             jdc_tp_type_selection: 0,
-            jdc_tp_network: "bitcoin".to_string(),
+            jdc_tp_network: "mainnet".to_string(),
+            jdc_tp_data_dir: "~/.local/share/bitcoin".to_string(),
             jdc_upstreams: vec![JdcUpstreamEntry::default()],
 
             launch_status: Vec::new(),
@@ -310,79 +316,93 @@ impl SetupWizard {
         ui.label("How will you use ehash?");
         ui.add_space(12.0);
 
-        ui.horizontal(|ui| {
-            // Miner card
-            let miner_selected = self.role == Some(Role::Miner);
-            let miner_frame = egui::Frame::new()
-                .inner_margin(16.0)
-                .corner_radius(8.0)
-                .fill(if miner_selected {
-                    egui::Color32::from_rgb(30, 50, 30)
-                } else {
-                    egui::Color32::from_rgb(30, 30, 35)
-                })
-                .stroke(if miner_selected {
-                    egui::Stroke::new(2.0, egui::Color32::from_rgb(100, 200, 100))
-                } else {
-                    egui::Stroke::new(1.0, egui::Color32::DARK_GRAY)
-                });
+        // Miner card
+        let miner_selected = self.role == Some(Role::Miner);
+        let miner_frame = egui::Frame::new()
+            .inner_margin(16.0)
+            .corner_radius(8.0)
+            .fill(if miner_selected {
+                egui::Color32::from_rgb(30, 50, 30)
+            } else {
+                egui::Color32::from_rgb(30, 30, 35)
+            })
+            .stroke(if miner_selected {
+                egui::Stroke::new(2.0, egui::Color32::from_rgb(100, 200, 100))
+            } else {
+                egui::Stroke::new(1.0, egui::Color32::DARK_GRAY)
+            });
 
-            let miner_resp = miner_frame
-                .show(ui, |ui| {
-                    ui.set_min_width(200.0);
-                    ui.strong(egui::RichText::new("Miner").size(16.0));
-                    ui.add_space(8.0);
-                    ui.label("Connect to a remote pool operator.");
-                    ui.label("Runs: translator + iroh-tunnel");
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new("Best for: solo miners joining a pool")
-                            .color(egui::Color32::GRAY),
-                    );
-                })
-                .response;
+        let miner_resp = miner_frame
+            .show(ui, |ui| {
+                ui.set_min_width(400.0);
+                ui.strong(egui::RichText::new("Miner").size(16.0));
+                ui.add_space(8.0);
+                ui.label(
+                    "Point your hashrate at an ehash pool operator over an encrypted \
+                     Stratum V2 tunnel. The translator converts your miner's work into SV2 \
+                     messages, and iroh-tunnel punches through NATs so you can connect to \
+                     any operator without port forwarding.",
+                );
+                ui.add_space(8.0);
+                ui.label("Runs: ehash-translator + iroh-tunnel");
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Best for: miners who want to earn ecash shares from a remote pool"
+                    )
+                    .color(egui::Color32::GRAY),
+                );
+            })
+            .response;
 
-            if miner_resp.interact(egui::Sense::click()).clicked() {
-                self.role = Some(Role::Miner);
-            }
+        if miner_resp.interact(egui::Sense::click()).clicked() {
+            self.role = Some(Role::Miner);
+        }
 
-            ui.add_space(16.0);
+        ui.add_space(12.0);
 
-            // Operator card
-            let op_selected = self.role == Some(Role::Operator);
-            let op_frame = egui::Frame::new()
-                .inner_margin(16.0)
-                .corner_radius(8.0)
-                .fill(if op_selected {
-                    egui::Color32::from_rgb(30, 50, 30)
-                } else {
-                    egui::Color32::from_rgb(30, 30, 35)
-                })
-                .stroke(if op_selected {
-                    egui::Stroke::new(2.0, egui::Color32::from_rgb(100, 200, 100))
-                } else {
-                    egui::Stroke::new(1.0, egui::Color32::DARK_GRAY)
-                });
+        // Operator card
+        let op_selected = self.role == Some(Role::Operator);
+        let op_frame = egui::Frame::new()
+            .inner_margin(16.0)
+            .corner_radius(8.0)
+            .fill(if op_selected {
+                egui::Color32::from_rgb(30, 50, 30)
+            } else {
+                egui::Color32::from_rgb(30, 30, 35)
+            })
+            .stroke(if op_selected {
+                egui::Stroke::new(2.0, egui::Color32::from_rgb(100, 200, 100))
+            } else {
+                egui::Stroke::new(1.0, egui::Color32::DARK_GRAY)
+            });
 
-            let op_resp = op_frame
-                .show(ui, |ui| {
-                    ui.set_min_width(200.0);
-                    ui.strong(egui::RichText::new("Operator").size(16.0));
-                    ui.add_space(8.0);
-                    ui.label("Run the full ehash mint and pool.");
-                    ui.label("Runs: bitcoind + ehash-mint");
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new("Best for: pool operators with a Bitcoin node")
-                            .color(egui::Color32::GRAY),
-                    );
-                })
-                .response;
+        let op_resp = op_frame
+            .show(ui, |ui| {
+                ui.set_min_width(400.0);
+                ui.strong(egui::RichText::new("Operator").size(16.0));
+                ui.add_space(8.0);
+                ui.label(
+                    "Run your own ehash mint backed by a Bitcoin Core node. The mint issues \
+                     ecash tokens to connected miners proportional to their submitted shares, \
+                     and the JDC (Job Declarator Client) manages template distribution and \
+                     upstream pool connections using the full Stratum V2 protocol.",
+                );
+                ui.add_space(8.0);
+                ui.label("Runs: bitcoind + ehash-mint + ehash-jdc");
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Best for: pool operators who want to run an ecash-native mining pool"
+                    )
+                    .color(egui::Color32::GRAY),
+                );
+            })
+            .response;
 
-            if op_resp.interact(egui::Sense::click()).clicked() {
-                self.role = Some(Role::Operator);
-            }
-        });
+        if op_resp.interact(egui::Sense::click()).clicked() {
+            self.role = Some(Role::Operator);
+        }
     }
 
     fn render_binaries(&mut self, ui: &mut egui::Ui) {
@@ -870,8 +890,54 @@ impl SetupWizard {
                                 ui.label("Network:");
                                 ui.text_edit_singleline(&mut self.jdc_tp_network);
                                 ui.end_row();
+
+                                ui.label("Data dir:");
+                                ui.text_edit_singleline(&mut self.jdc_tp_data_dir);
+                                ui.end_row();
                             }
                         });
+
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let label = if self.jdc_tp_type_selection == 0 {
+                            "Test SV2 Connection"
+                        } else {
+                            "Test IPC Socket"
+                        };
+                        if ui.button(label).clicked() {
+                            self.tp_connection_status = AsyncStatus::InProgress;
+                            if self.jdc_tp_type_selection == 0 {
+                                self.actions.push(WizardAction::TestTpConnection {
+                                    address: self.jdc_tp_address.clone(),
+                                });
+                            } else {
+                                self.actions.push(WizardAction::TestTpIpc {
+                                    network: self.jdc_tp_network.clone(),
+                                    data_dir: self.jdc_tp_data_dir.clone(),
+                                });
+                            }
+                        }
+
+                        match &self.tp_connection_status {
+                            AsyncStatus::Idle => {}
+                            AsyncStatus::InProgress => {
+                                ui.spinner();
+                                ui.label("Connecting...");
+                            }
+                            AsyncStatus::Success(()) => {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(100, 200, 100),
+                                    "Template provider reachable",
+                                );
+                            }
+                            AsyncStatus::Failed(err) => {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(255, 100, 100),
+                                    format!("Failed: {}", err),
+                                );
+                            }
+                        }
+                    });
                 });
 
             ui.add_space(12.0);
@@ -1060,7 +1126,10 @@ impl SetupWizard {
                     let tp_type = if self.jdc_tp_type_selection == 0 {
                         JdcTpType::Sv2Tp { address: self.jdc_tp_address.clone() }
                     } else {
-                        JdcTpType::BitcoinCoreIpc { network: self.jdc_tp_network.clone() }
+                        JdcTpType::BitcoinCoreIpc {
+                            network: self.jdc_tp_network.clone(),
+                            data_dir: self.jdc_tp_data_dir.clone(),
+                        }
                     };
                     let upstreams = self.jdc_upstreams.iter().map(|u| JdcUpstream {
                         authority_pubkey: u.authority_pubkey.clone(),
@@ -1306,15 +1375,19 @@ impl SetupWizard {
         if self.sv2_authority_secret_key.is_empty() {
             return Some("Generate or provide authority keys".to_string());
         }
-        if self.sv2_authority_secret_key.len() != 64
-            || hex::decode(&self.sv2_authority_secret_key).is_err()
+        if bs58::decode(&self.sv2_authority_secret_key)
+            .with_check(None)
+            .into_vec()
+            .map_or(true, |v| v.len() != 32)
         {
-            return Some("Secret key must be 64 hex characters (32 bytes)".to_string());
+            return Some("Secret key must be a valid Base58Check-encoded 32-byte key".to_string());
         }
-        if self.sv2_authority_public_key.len() != 64
-            || hex::decode(&self.sv2_authority_public_key).is_err()
+        if bs58::decode(&self.sv2_authority_public_key)
+            .with_check(None)
+            .into_vec()
+            .map_or(true, |v| v.len() != 34)
         {
-            return Some("Public key must be 64 hex characters (32 bytes)".to_string());
+            return Some("Public key must be a valid Base58Check-encoded key".to_string());
         }
 
         // SV2 port
@@ -1371,7 +1444,7 @@ impl SetupWizard {
 // --- Helpers ---
 
 /// Generate a secp256k1 keypair for SV2 Noise authority.
-/// Returns (secret_key_hex, public_key_hex) where public is x-only (32 bytes).
+/// Returns (secret_key_b58check, public_key_b58check) matching the stratum-apps key_utils format.
 fn generate_noise_keypair() -> (String, String) {
     use secp256k1::{Secp256k1, SecretKey, XOnlyPublicKey};
     use std::io::Read;
@@ -1386,10 +1459,14 @@ fn generate_noise_keypair() -> (String, String) {
     let keypair = secp256k1::Keypair::from_secret_key(&secp, &sk);
     let (xonly, _parity) = XOnlyPublicKey::from_keypair(&keypair);
 
-    let secret_hex = hex::encode(sk.secret_bytes());
-    let public_hex = hex::encode(xonly.serialize());
+    let secret_b58 = bs58::encode(sk.secret_bytes()).with_check().into_string();
 
-    (secret_hex, public_hex)
+    let mut pub_with_version = [0u8; 34];
+    pub_with_version[0] = 1; // version prefix (LE u16 = 1)
+    pub_with_version[2..].copy_from_slice(&xonly.serialize());
+    let public_b58 = bs58::encode(&pub_with_version).with_check().into_string();
+
+    (secret_b58, public_b58)
 }
 
 fn render_binary_found(ui: &mut egui::Ui, info: &BinaryInfo) {

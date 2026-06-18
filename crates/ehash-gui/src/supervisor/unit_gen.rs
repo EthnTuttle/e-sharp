@@ -82,7 +82,12 @@ pub fn generate_operator_units(config: &OperatorMintConfig) -> GeneratedUnits {
     toml.push('\n');
 
     toml.push_str("[bitcoin_rpc]\n");
-    toml.push_str(&format!("url = \"{}\"\n", config.bitcoind_rpc_url));
+    let (rpc_host, rpc_port, rpc_scheme) = parse_rpc_url(&config.bitcoind_rpc_url);
+    toml.push_str(&format!("host = \"{}\"\n", rpc_host));
+    toml.push_str(&format!("port = {}\n", rpc_port));
+    if rpc_scheme == "https" {
+        toml.push_str("scheme = \"https\"\n");
+    }
     if let Some(ref cookie) = config.cookie_path {
         toml.push_str(&format!("cookie_file = \"{}\"\n", cookie.display()));
     }
@@ -252,9 +257,11 @@ pub fn generate_jdc_unit(config: &JdcConfig) -> GeneratedUnits {
             toml.push_str("[template_provider_type.Sv2Tp]\n");
             toml.push_str(&format!("address = \"{}\"\n", address));
         }
-        JdcTpType::BitcoinCoreIpc { network } => {
+        JdcTpType::BitcoinCoreIpc { network, data_dir } => {
             toml.push_str("[template_provider_type.BitcoinCoreIpc]\n");
             toml.push_str(&format!("network = \"{}\"\n", network));
+            let expanded = shellexpand_tilde(data_dir);
+            toml.push_str(&format!("data_dir = \"{}\"\n", expanded));
             toml.push_str("fee_threshold = 1000\n");
             toml.push_str("min_interval = 10\n");
         }
@@ -491,4 +498,23 @@ fn shellexpand_tilde(path: &str) -> String {
     } else {
         path.to_string()
     }
+}
+
+/// Parse a Bitcoin RPC URL like "http://127.0.0.1:8332" into (host, port, scheme).
+fn parse_rpc_url(url: &str) -> (String, u16, String) {
+    let scheme = if url.starts_with("https://") {
+        "https"
+    } else {
+        "http"
+    };
+    let without_scheme = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(url);
+    let (host, port) = if let Some((h, p)) = without_scheme.split_once(':') {
+        (h.to_string(), p.parse::<u16>().unwrap_or(8332))
+    } else {
+        (without_scheme.to_string(), 8332)
+    };
+    (host, port, scheme.to_string())
 }
