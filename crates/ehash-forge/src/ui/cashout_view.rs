@@ -3,6 +3,8 @@
 use eframe::egui;
 use tokio::sync::mpsc as tokio_mpsc;
 
+use crate::app::ConfirmMeltState;
+use crate::ui::theme;
 use crate::wallet_task::{KeysetLifecycle, WalletCommand, WalletState};
 
 /// Persistent form state for the melt/cashout view.
@@ -14,6 +16,8 @@ pub struct MeltForm {
     pub amount: String,
     /// BOLT11 invoice text.
     pub invoice: String,
+    /// Last melt preview result.
+    pub preview: Option<ehash_cli::melt::MeltPreviewResponse>,
 }
 
 /// Render the cashout (melt) view.
@@ -22,6 +26,7 @@ pub fn render(
     wallet_state: &WalletState,
     form: &mut MeltForm,
     cmd_tx: &tokio_mpsc::UnboundedSender<WalletCommand>,
+    confirm_melt: &mut ConfirmMeltState,
 ) {
     ui.heading("Cashout");
     ui.add_space(8.0);
@@ -45,10 +50,7 @@ pub fn render(
         .collect();
 
     if meltable_keysets.is_empty() {
-        ui.colored_label(
-            egui::Color32::from_rgb(180, 180, 100),
-            "No keysets are currently in the Melting phase.",
-        );
+        ui.colored_label(theme::WARNING, "No keysets are currently in the Melting phase.");
         ui.add_space(4.0);
         ui.label("Keysets enter the Melting phase after the calculating period ends. Check back later.");
         return;
@@ -113,7 +115,7 @@ pub fn render(
     // --- Validation ---
     let parsed_amount: Option<u64> = form.amount.trim().parse().ok();
     let amount_valid = parsed_amount.map(|a| a > 0 && a <= selected_balance).unwrap_or(false);
-    let invoice_trimmed = form.invoice.trim();
+    let invoice_trimmed = form.invoice.trim().to_string();
     let invoice_valid = invoice_trimmed.starts_with("lnbc")
         || invoice_trimmed.starts_with("lntb")
         || invoice_trimmed.starts_with("lnbcrt");
@@ -125,44 +127,69 @@ pub fn render(
     if !form.amount.is_empty() && !amount_valid {
         if let Some(a) = parsed_amount {
             if a == 0 {
-                ui.colored_label(egui::Color32::from_rgb(200, 100, 100), "Amount must be > 0");
+                ui.colored_label(theme::ERROR_SOFT, "Amount must be > 0");
             } else if a > selected_balance {
                 ui.colored_label(
-                    egui::Color32::from_rgb(200, 100, 100),
+                    theme::ERROR_SOFT,
                     format!("Amount exceeds available balance ({})", selected_balance),
                 );
             }
         } else {
-            ui.colored_label(
-                egui::Color32::from_rgb(200, 100, 100),
-                "Amount must be a valid number",
-            );
+            ui.colored_label(theme::ERROR_SOFT, "Amount must be a valid number");
         }
     }
 
     if !form.invoice.is_empty() && !invoice_valid {
-        ui.colored_label(
-            egui::Color32::from_rgb(200, 100, 100),
-            "Invoice must start with lnbc, lntb, or lnbcrt",
-        );
+        ui.colored_label(theme::ERROR_SOFT, "Invoice must start with lnbc, lntb, or lnbcrt");
+    }
+
+    // --- Preview result ---
+    if let Some(ref preview) = form.preview {
+        ui.add_space(8.0);
+        if preview.allowed {
+            ui.colored_label(
+                theme::SUCCESS,
+                format!(
+                    "{} ehash = {} sats ({:.4} sat/ehash)",
+                    preview.ehash_amount, preview.sat_amount, preview.ehash_to_sat_ratio
+                ),
+            );
+        } else {
+            let reason = preview.reason.as_deref().unwrap_or("not allowed");
+            ui.colored_label(theme::ERROR, format!("Melt not allowed: {}", reason));
+        }
     }
 
     ui.add_space(8.0);
 
-    // --- Execute button ---
-    let button = egui::Button::new("Execute Melt");
-    if ui.add_enabled(can_submit, button).clicked() {
-        if let Some(amount) = parsed_amount {
-            let _ = cmd_tx.send(WalletCommand::ExecuteMelt {
-                keyset_id: form.selected_keyset.clone(),
-                amount,
-                invoice: invoice_trimmed.to_string(),
-            });
-            // Clear the form after submission
-            form.amount.clear();
-            form.invoice.clear();
+    // --- Preview + Execute buttons ---
+    ui.horizontal(|ui| {
+        let can_preview = keyset_selected && parsed_amount.map(|a| a > 0).unwrap_or(false);
+        if ui.add_enabled(can_preview, egui::Button::new("Preview")).clicked() {
+            if let Some(amount) = parsed_amount {
+                form.preview = None;
+                let _ = cmd_tx.send(WalletCommand::MeltPreview {
+                    keyset_id: form.selected_keyset.clone(),
+                    amount,
+                });
+            }
         }
-    }
+
+        if ui.add_enabled(can_submit, egui::Button::new("Execute Melt")).clicked() {
+            if let Some(amount) = parsed_amount {
+                *confirm_melt = ConfirmMeltState {
+                    open: true,
+                    keyset_id: form.selected_keyset.clone(),
+                    amount,
+                    invoice: invoice_trimmed.to_string(),
+                    preview: form.preview.clone(),
+                };
+                form.amount.clear();
+                form.invoice.clear();
+                form.preview = None;
+            }
+        }
+    });
 }
 
 /// Truncate a keyset ID for display (show first 8 and last 4 chars).

@@ -14,6 +14,7 @@ use crate::ui::receive_view::ReceiveForm;
 use crate::ui::send_view::SendForm;
 use crate::ui::settings_view::SettingsForm;
 use crate::wallet_task::{WalletCommand, WalletEvent, WalletState};
+use ehash_cli::melt::MeltPreviewResponse;
 
 /// Which tab is currently active.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +27,43 @@ pub enum ActiveTab {
     Tranches,
     Translator,
     Settings,
+}
+
+/// Tracks which async operation is in-flight (for spinner overlay).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum BusyState {
+    Idle,
+    Sending,
+    Minting,
+    Melting,
+    Receiving,
+    GeneratingWallet,
+    ImportingWallet,
+}
+
+impl BusyState {
+    fn label(&self) -> &str {
+        match self {
+            Self::Idle => "",
+            Self::Sending => "Creating token...",
+            Self::Minting => "Minting tokens...",
+            Self::Melting => "Executing melt...",
+            Self::Receiving => "Receiving token...",
+            Self::GeneratingWallet => "Generating wallet...",
+            Self::ImportingWallet => "Importing wallet...",
+        }
+    }
+}
+
+/// State for the melt confirmation modal.
+#[derive(Debug, Clone, Default)]
+pub struct ConfirmMeltState {
+    pub open: bool,
+    pub keyset_id: String,
+    pub amount: u64,
+    pub invoice: String,
+    pub preview: Option<MeltPreviewResponse>,
 }
 
 /// Main application state.
@@ -46,6 +84,11 @@ pub struct ForgeApp {
     wallet_initialized: bool,
     /// The wallet's hpub (set after key is loaded).
     wallet_hpub: Option<String>,
+
+    /// Async operation in-flight indicator.
+    busy: BusyState,
+    /// Melt confirmation modal state.
+    confirm_melt: ConfirmMeltState,
 
     /// Receiver for wallet events from the background task.
     event_rx: mpsc::Receiver<WalletEvent>,
@@ -107,6 +150,8 @@ impl ForgeApp {
             config,
             wallet_initialized: false,
             wallet_hpub: None,
+            busy: BusyState::Idle,
+            confirm_melt: ConfirmMeltState::default(),
             event_rx,
             wallet_cmd_tx: cmd_tx,
             _runtime: runtime,
@@ -126,8 +171,8 @@ impl ForgeApp {
                 }
                 WalletEvent::Error(msg) => {
                     tracing::warn!("Wallet error: {}", msg);
+                    self.busy = BusyState::Idle;
                     self.onboarding_form.error_message = Some(msg.clone());
-                    // If we're on the receive tab, show error there too
                     if self.active_tab == ActiveTab::Receive {
                         self.receive_form.status = Some(
                             crate::ui::receive_view::ReceiveStatus::Error(msg),
@@ -135,23 +180,40 @@ impl ForgeApp {
                     }
                 }
                 WalletEvent::WalletLoaded { hpub } => {
+                    self.busy = BusyState::Idle;
                     self.wallet_initialized = true;
                     self.wallet_hpub = Some(hpub);
+                }
+                WalletEvent::WalletGenerated { hpub, secret_hex } => {
+                    self.busy = BusyState::Idle;
+                    self.wallet_hpub = Some(hpub);
+                    self.onboarding_form.generated_secret = Some(secret_hex);
                 }
                 WalletEvent::WalletMissing => {
                     self.wallet_initialized = false;
                     self.wallet_hpub = None;
                 }
                 WalletEvent::MintSuccess { amount, count } => {
+                    self.busy = BusyState::Idle;
                     tracing::info!(amount, count, "Mint success");
                 }
                 WalletEvent::SendSuccess { token } => {
+                    self.busy = BusyState::Idle;
                     self.send_form.last_token = Some(token);
                 }
                 WalletEvent::ReceiveSuccess { amount } => {
+                    self.busy = BusyState::Idle;
                     self.receive_form.status = Some(
                         crate::ui::receive_view::ReceiveStatus::Success(amount),
                     );
+                }
+                WalletEvent::MeltSuccess => {
+                    self.busy = BusyState::Idle;
+                    self.confirm_melt = ConfirmMeltState::default();
+                }
+                WalletEvent::MeltPreviewResult { preview } => {
+                    self.melt_form.preview = Some(preview.clone());
+                    self.confirm_melt.preview = Some(preview);
                 }
             }
         }
@@ -220,15 +282,17 @@ impl ForgeApp {
     }
 
     /// Handle ForgeEvents emitted by the refiner-fire widget.
-    fn handle_forge_events(&self, events: Vec<ForgeEvent>) {
+    fn handle_forge_events(&mut self, events: Vec<ForgeEvent>) {
         for event in events {
             match event {
                 ForgeEvent::MeltRequested { keyset_id, amount, invoice } => {
-                    let _ = self.wallet_cmd_tx.send(WalletCommand::ExecuteMelt {
+                    self.confirm_melt = ConfirmMeltState {
+                        open: true,
                         keyset_id,
                         amount,
                         invoice,
-                    });
+                        preview: None,
+                    };
                 }
                 ForgeEvent::RefreshRequested => {
                     let _ = self.wallet_cmd_tx.send(WalletCommand::RefreshBalance);
@@ -244,9 +308,13 @@ impl eframe::App for ForgeApp {
 
         // If wallet is not initialized, show onboarding instead of normal UI
         if !self.wallet_initialized {
+            let mut ready = false;
             egui::CentralPanel::default().show(ctx, |ui| {
-                ui::onboarding_view::render(ui, &mut self.onboarding_form, &self.wallet_cmd_tx);
+                ready = ui::onboarding_view::render(ui, &mut self.onboarding_form, &self.wallet_cmd_tx);
             });
+            if ready {
+                self.wallet_initialized = true;
+            }
             return;
         }
 
@@ -257,10 +325,13 @@ impl eframe::App for ForgeApp {
                 ui.selectable_value(&mut self.active_tab, ActiveTab::Send, "Send");
                 ui.selectable_value(&mut self.active_tab, ActiveTab::Receive, "Receive");
                 ui.selectable_value(&mut self.active_tab, ActiveTab::Cashout, "Cashout");
+
+                ui.separator();
+
                 ui.selectable_value(&mut self.active_tab, ActiveTab::Tranches, "Tranches");
                 ui.selectable_value(&mut self.active_tab, ActiveTab::Translator, "Translator");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.selectable_value(&mut self.active_tab, ActiveTab::Settings, "\u{2699} Settings");
+                    ui.selectable_value(&mut self.active_tab, ActiveTab::Settings, "\u{2699}");
                 });
             });
         });
@@ -272,9 +343,7 @@ impl eframe::App for ForgeApp {
                     ui.horizontal(|ui| {
                         ui.weak("hpub:");
                         ui.monospace(hpub);
-                        if ui.small_button("copy").clicked() {
-                            ui.ctx().copy_text(hpub.clone());
-                        }
+                        ui::theme::copy_button(ui, hpub);
                     });
                     ui.add_space(4.0);
                     ui.separator();
@@ -289,16 +358,22 @@ impl eframe::App for ForgeApp {
                     self.handle_forge_events(events);
                 }
                 ActiveTab::Mint => {
-                    ui::mint_view::render(ui, &self.wallet_state, &self.wallet_cmd_tx);
+                    if ui::mint_view::render(ui, &self.wallet_state, &self.wallet_cmd_tx) {
+                        self.busy = BusyState::Minting;
+                    }
                 }
                 ActiveTab::Send => {
-                    ui::send_view::render(ui, &self.wallet_state, &mut self.send_form, &self.wallet_cmd_tx);
+                    if ui::send_view::render(ui, &self.wallet_state, &mut self.send_form, &self.wallet_cmd_tx) {
+                        self.busy = BusyState::Sending;
+                    }
                 }
                 ActiveTab::Receive => {
-                    ui::receive_view::render(ui, &mut self.receive_form, &self.wallet_cmd_tx);
+                    if ui::receive_view::render(ui, &mut self.receive_form, &self.wallet_cmd_tx) {
+                        self.busy = BusyState::Receiving;
+                    }
                 }
                 ActiveTab::Cashout => {
-                    ui::cashout_view::render(ui, &self.wallet_state, &mut self.melt_form, &self.wallet_cmd_tx);
+                    ui::cashout_view::render(ui, &self.wallet_state, &mut self.melt_form, &self.wallet_cmd_tx, &mut self.confirm_melt);
                 }
                 ActiveTab::Tranches => {
                     ui::tranches_view::render(ui, &self.wallet_state);
@@ -311,6 +386,92 @@ impl eframe::App for ForgeApp {
                 }
             }
         });
+
+        // Melt confirmation modal
+        if self.confirm_melt.open {
+            self.render_confirm_melt_modal(ctx);
+        }
+
+        // Busy spinner overlay
+        if self.busy != BusyState::Idle {
+            let screen = ctx.screen_rect();
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new("busy_overlay"),
+            ));
+            painter.rect_filled(screen, 0.0, egui::Color32::from_black_alpha(120));
+
+            egui::Area::new(egui::Id::new("busy_spinner"))
+                .fixed_pos(screen.center() - egui::Vec2::new(60.0, 20.0))
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(self.busy.label());
+                    });
+                });
+        }
+    }
+}
+
+impl ForgeApp {
+    fn render_confirm_melt_modal(&mut self, ctx: &egui::Context) {
+        egui::Window::new("Confirm Melt")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label("You are about to melt tokens to Lightning:");
+                ui.add_space(8.0);
+
+                egui::Grid::new("confirm_melt_details")
+                    .num_columns(2)
+                    .spacing([8.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.strong("Keyset:");
+                        ui.monospace(&self.confirm_melt.keyset_id);
+                        ui.end_row();
+                        ui.strong("Amount:");
+                        ui.label(format!("{} ehash", self.confirm_melt.amount));
+                        ui.end_row();
+                        ui.strong("Invoice:");
+                        let inv = &self.confirm_melt.invoice;
+                        let display = if inv.len() > 40 {
+                            format!("{}...{}", &inv[..20], &inv[inv.len()-12..])
+                        } else {
+                            inv.clone()
+                        };
+                        ui.monospace(display);
+                        ui.end_row();
+                    });
+
+                if let Some(ref preview) = self.confirm_melt.preview {
+                    ui.add_space(8.0);
+                    ui.colored_label(
+                        ui::theme::SUCCESS,
+                        format!(
+                            "You will receive ~{} sats ({:.4} sat/ehash)",
+                            preview.sat_amount, preview.ehash_to_sat_ratio
+                        ),
+                    );
+                }
+
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Confirm").clicked() {
+                        self.busy = BusyState::Melting;
+                        let _ = self.wallet_cmd_tx.send(WalletCommand::ExecuteMelt {
+                            keyset_id: self.confirm_melt.keyset_id.clone(),
+                            amount: self.confirm_melt.amount,
+                            invoice: self.confirm_melt.invoice.clone(),
+                        });
+                        self.confirm_melt.open = false;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.confirm_melt = ConfirmMeltState::default();
+                    }
+                });
+            });
     }
 }
 

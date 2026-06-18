@@ -3,6 +3,7 @@
 use eframe::egui;
 use tokio::sync::mpsc as tokio_mpsc;
 
+use crate::ui::theme;
 use crate::wallet_task::WalletCommand;
 
 /// Form state for the import field.
@@ -10,14 +11,23 @@ use crate::wallet_task::WalletCommand;
 pub struct OnboardingForm {
     pub import_hex: String,
     pub error_message: Option<String>,
+    pub generated_secret: Option<String>,
+    pub backup_acknowledged: bool,
 }
 
 /// Render the onboarding (wallet init) view.
+///
+/// Returns `true` if the user has acknowledged the backup and is ready to proceed.
 pub fn render(
     ui: &mut egui::Ui,
     form: &mut OnboardingForm,
     cmd_tx: &tokio_mpsc::UnboundedSender<WalletCommand>,
-) {
+) -> bool {
+    // If a key was just generated, show the backup screen
+    if let Some(ref secret) = form.generated_secret.clone() {
+        return render_backup_screen(ui, form, secret);
+    }
+
     ui.vertical_centered(|ui| {
         ui.add_space(40.0);
         ui.heading("Welcome to ehash Forge");
@@ -58,15 +68,47 @@ pub fn render(
 
         if !form.import_hex.is_empty() && !hex_valid {
             ui.add_space(4.0);
-            ui.colored_label(
-                egui::Color32::from_rgb(200, 100, 100),
-                "Key must be exactly 64 hex characters",
-            );
+            ui.colored_label(theme::ERROR_SOFT, "Key must be exactly 64 hex characters");
         }
 
         if let Some(ref msg) = form.error_message {
             ui.add_space(8.0);
-            ui.colored_label(egui::Color32::from_rgb(220, 80, 80), msg);
+            ui.colored_label(theme::ERROR, msg);
         }
     });
+
+    false
+}
+
+fn render_backup_screen(ui: &mut egui::Ui, form: &mut OnboardingForm, secret: &str) -> bool {
+    ui.vertical_centered(|ui| {
+        ui.add_space(40.0);
+        ui.heading("Back Up Your Wallet Key");
+        ui.add_space(8.0);
+        ui.colored_label(
+            theme::WARNING,
+            "Write this down or store it securely. You cannot recover it later.",
+        );
+        ui.add_space(16.0);
+
+        ui.horizontal(|ui| {
+            ui.monospace(secret);
+            theme::copy_button(ui, secret);
+        });
+
+        ui.add_space(16.0);
+        ui.checkbox(&mut form.backup_acknowledged, "I have securely backed up this key");
+        ui.add_space(12.0);
+
+        if ui
+            .add_enabled(form.backup_acknowledged, egui::Button::new("Continue"))
+            .clicked()
+        {
+            form.generated_secret = None;
+            form.backup_acknowledged = false;
+        }
+    });
+
+    // Continue means wallet is ready
+    form.generated_secret.is_none() && form.backup_acknowledged == false
 }

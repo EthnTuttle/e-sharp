@@ -1,3 +1,4 @@
+pub mod theme;
 pub mod wallet_view;
 pub mod cashout_view;
 pub mod mint_view;

@@ -38,9 +38,11 @@ pub enum WalletCommand {
     /// Mint a single quote by ID.
     MintQuote { quote_id: String },
     /// Send tokens (export as cashuB string).
-    SendTokens { amount: u64 },
+    SendTokens { amount: u64, memo: Option<String> },
     /// Receive tokens (import from cashuB string).
     ReceiveToken { token_str: String },
+    /// Preview a melt operation (get sat conversion rate).
+    MeltPreview { keyset_id: String, amount: u64 },
 }
 
 /// Events sent from the background task to the UI.
@@ -52,8 +54,10 @@ pub enum WalletEvent {
     TranslatorStatus(TranslatorStatus),
     /// Error message.
     Error(String),
-    /// Wallet key loaded successfully.
+    /// Wallet key loaded successfully (existing key).
     WalletLoaded { hpub: String },
+    /// Wallet key generated — includes secret for backup display.
+    WalletGenerated { hpub: String, secret_hex: String },
     /// No wallet key found — onboarding needed.
     WalletMissing,
     /// Token minting succeeded.
@@ -62,6 +66,10 @@ pub enum WalletEvent {
     SendSuccess { token: String },
     /// Token receive succeeded.
     ReceiveSuccess { amount: u64 },
+    /// Melt executed successfully.
+    MeltSuccess,
+    /// Melt preview result.
+    MeltPreviewResult { preview: ehash_cli::melt::MeltPreviewResponse },
 }
 
 /// Keyset lifecycle state (mirrors ehash-gui's KeysetLifecycle).
@@ -99,12 +107,13 @@ pub struct TrancheConfig {
     pub melting_expiry_blocks: u64,
 }
 
-/// A pending PAID quote ready to be minted.
+/// A quote from the mint (may be in various states).
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct PendingQuote {
     pub quote_id: String,
     pub amount: u64,
+    pub state: String,
+    #[allow(dead_code)]
     pub created_at: u64,
 }
 
@@ -198,8 +207,9 @@ pub async fn wallet_task(
                         match wallet::save_wallet_to(&w, &wallet_file_path) {
                             Ok(()) => {
                                 let hpub = w.public_key_hpub();
+                                let secret_hex = hex::encode(w.secret_key().secret_bytes());
                                 info!(hpub = %hpub, "Wallet generated");
-                                let _ = event_tx.send(WalletEvent::WalletLoaded { hpub });
+                                let _ = event_tx.send(WalletEvent::WalletGenerated { hpub, secret_hex });
                                 wallet = Some(w);
                             }
                             Err(e) => {
@@ -243,11 +253,14 @@ pub async fn wallet_task(
                             ctx.request_repaint();
                         }
                     }
-                    Some(WalletCommand::SendTokens { amount }) => {
-                        handle_send(&wallet_file_path, &mint_url, amount, &event_tx, &ctx).await;
+                    Some(WalletCommand::SendTokens { amount, memo }) => {
+                        handle_send(&wallet_file_path, &mint_url, amount, memo, &event_tx, &ctx).await;
                     }
                     Some(WalletCommand::ReceiveToken { token_str }) => {
                         handle_receive(&wallet_file_path, &token_str, &event_tx, &ctx).await;
+                    }
+                    Some(WalletCommand::MeltPreview { keyset_id, amount }) => {
+                        handle_melt_preview(&client, &event_tx, &ctx, keyset_id, amount).await;
                     }
                     None => {
                         info!("Wallet command channel closed, exiting wallet task");
@@ -290,14 +303,15 @@ async fn refresh_wallet_state(client: &MintClient, token_path: &PathBuf, wallet:
         }
     };
 
-    // Query pending PAID quotes (requires wallet for NUT-28 auth)
+    // Query all quotes (requires wallet for NUT-28 auth)
     let pending_quotes = if let Some(w) = wallet {
-        match client.query_quotes_by_pubkey(w, Some("ehash"), QuoteState::Paid).await {
+        match client.query_quotes_by_pubkey(w, Some("ehash"), QuoteState::All).await {
             Ok(quotes) => quotes
                 .iter()
                 .map(|q| PendingQuote {
                     quote_id: q.quote.clone(),
                     amount: q.amount,
+                    state: q.state.clone(),
                     created_at: q.created_at
                         .map(|dt| dt.timestamp() as u64)
                         .unwrap_or(0),
@@ -561,10 +575,11 @@ async fn handle_send(
     wallet_file_path: &PathBuf,
     mint_url: &str,
     amount: u64,
+    memo: Option<String>,
     event_tx: &Sender<WalletEvent>,
     ctx: &egui::Context,
 ) {
-    match ehash_cli::send::execute(wallet_file_path, amount, None, Some(mint_url)).await {
+    match ehash_cli::send::execute(wallet_file_path, amount, memo, Some(mint_url)).await {
         Ok(token) => {
             info!(amount, "Send tokens created");
             let _ = event_tx.send(WalletEvent::SendSuccess { token });
@@ -675,6 +690,7 @@ async fn handle_melt(
             }
 
             // Refresh and send updated state
+            let _ = event_tx.send(WalletEvent::MeltSuccess);
             let state = refresh_wallet_state(client, token_path, None).await;
             let _ = event_tx.send(WalletEvent::StateUpdate(state));
             ctx.request_repaint();
@@ -685,4 +701,23 @@ async fn handle_melt(
             ctx.request_repaint();
         }
     }
+}
+
+/// Handle melt preview request.
+async fn handle_melt_preview(
+    client: &MintClient,
+    event_tx: &Sender<WalletEvent>,
+    ctx: &egui::Context,
+    keyset_id: String,
+    amount: u64,
+) {
+    match client.melt_preview(&keyset_id, amount).await {
+        Ok(preview) => {
+            let _ = event_tx.send(WalletEvent::MeltPreviewResult { preview });
+        }
+        Err(e) => {
+            let _ = event_tx.send(WalletEvent::Error(format!("Preview failed: {}", e)));
+        }
+    }
+    ctx.request_repaint();
 }

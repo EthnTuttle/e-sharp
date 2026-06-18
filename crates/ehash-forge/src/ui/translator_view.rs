@@ -4,6 +4,7 @@ use eframe::egui;
 
 use crate::config::ForgeConfig;
 use crate::translator::TranslatorStatus;
+use crate::ui::theme;
 
 /// Render the translator service monitor view.
 pub fn render(ui: &mut egui::Ui, status: &TranslatorStatus, config: &ForgeConfig) {
@@ -12,10 +13,7 @@ pub fn render(ui: &mut egui::Ui, status: &TranslatorStatus, config: &ForgeConfig
 
     // Display configured HPub
     if config.hpub.is_empty() {
-        ui.colored_label(
-            egui::Color32::from_rgb(200, 180, 60),
-            "Your HPub: (not set — configure in Settings)",
-        );
+        ui.colored_label(theme::WARNING, "Your HPub: (not set — configure in Settings)");
     } else {
         ui.horizontal(|ui| {
             ui.strong("Your HPub:");
@@ -27,11 +25,11 @@ pub fn render(ui: &mut egui::Ui, status: &TranslatorStatus, config: &ForgeConfig
     // Service status indicator
     ui.horizontal(|ui| {
         let (color, label) = if status.active {
-            (egui::Color32::from_rgb(80, 200, 80), "RUNNING")
+            (theme::SUCCESS, "RUNNING")
         } else if status.state == "unknown" {
-            (egui::Color32::from_rgb(150, 150, 150), "UNKNOWN")
+            (theme::MUTED, "UNKNOWN")
         } else {
-            (egui::Color32::from_rgb(200, 80, 80), "STOPPED")
+            (theme::ERROR, "STOPPED")
         };
 
         let (rect, _) = ui.allocate_exact_size(egui::Vec2::new(12.0, 12.0), egui::Sense::hover());
@@ -51,7 +49,7 @@ pub fn render(ui: &mut egui::Ui, status: &TranslatorStatus, config: &ForgeConfig
 
     // Error display
     if let Some(ref err) = status.error {
-        ui.colored_label(egui::Color32::from_rgb(220, 100, 80), format!("Error: {}", err));
+        ui.colored_label(theme::ERROR, format!("Error: {}", err));
         ui.add_space(8.0);
     }
 

@@ -52,6 +52,21 @@ impl LogBuffer {
     }
 }
 
+fn colorized_line(line: &str) -> egui::RichText {
+    let color = if line.contains("ERROR") {
+        egui::Color32::from_rgb(255, 80, 80)
+    } else if line.contains("WARN") {
+        egui::Color32::from_rgb(255, 200, 60)
+    } else if line.contains("DEBUG") {
+        egui::Color32::from_rgb(130, 170, 255)
+    } else if line.contains("TRACE") {
+        egui::Color32::from_rgb(140, 140, 140)
+    } else {
+        egui::Color32::from_rgb(210, 210, 210)
+    };
+    egui::RichText::new(line).color(color)
+}
+
 pub fn render_log_viewer(ui: &mut egui::Ui, service: ServiceId, buffer: &mut LogBuffer) {
     // Filter input and export button row
     ui.horizontal(|ui| {
@@ -87,12 +102,12 @@ pub fn render_log_viewer(ui: &mut egui::Ui, service: ServiceId, buffer: &mut Log
             if let Some(lines) = lines {
                 if filter_lower.is_empty() {
                     for line in lines.iter() {
-                        ui.label(line.as_str());
+                        ui.label(colorized_line(line));
                     }
                 } else {
                     for line in lines.iter() {
                         if line.to_lowercase().contains(&filter_lower) {
-                            ui.label(line.as_str());
+                            ui.label(colorized_line(line));
                         }
                     }
                 }

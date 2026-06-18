@@ -3,6 +3,7 @@
 use eframe::egui;
 
 use crate::config::ForgeConfig;
+use crate::ui::theme;
 
 /// Mutable state for the settings form fields.
 #[derive(Debug, Clone)]
@@ -60,9 +61,7 @@ pub fn render(ui: &mut egui::Ui, form: &mut SettingsForm, wallet_hpub: Option<&s
     if let Some(hpub) = wallet_hpub {
         ui.horizontal(|ui| {
             ui.monospace(hpub);
-            if ui.small_button("copy").clicked() {
-                ui.ctx().copy_text(hpub.to_string());
-            }
+            theme::copy_button(ui, hpub);
         });
         ui.add_space(2.0);
         ui.weak("Derived from wallet key. Use this in your SV2 translator config.");
@@ -71,19 +70,16 @@ pub fn render(ui: &mut egui::Ui, form: &mut SettingsForm, wallet_hpub: Option<&s
     }
     ui.add_space(16.0);
 
-    // Save button
-    if ui.button("Save").clicked() {
+    // Save button + Enter key
+    let enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter));
+    if ui.button("Save").clicked() || enter_pressed {
         form.save();
     }
 
     // Status message
     if let Some((ref msg, success)) = form.status_message {
         ui.add_space(8.0);
-        let color = if success {
-            egui::Color32::from_rgb(80, 200, 80)
-        } else {
-            egui::Color32::from_rgb(220, 100, 80)
-        };
+        let color = if success { theme::SUCCESS } else { theme::ERROR };
         ui.colored_label(color, msg);
     }
 }
