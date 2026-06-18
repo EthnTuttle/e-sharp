@@ -1277,8 +1277,20 @@ impl SetupWizard {
                     _ => {
                         ui.colored_label(
                             egui::Color32::from_rgb(255, 200, 50),
-                            "No wallet found at ~/.ehash/wallet.json — enter hpub manually or run: ehash wallet init",
+                            "No wallet found at ~/.ehash/wallet.json",
                         );
+                        ui.add_space(8.0);
+                        if ui.button("Create Wallet").clicked() {
+                            match create_wallet() {
+                                Ok(hpub) => {
+                                    self.miner_hpub = hpub.clone();
+                                    self.miner_wallet_status = AsyncStatus::Success(hpub);
+                                }
+                                Err(e) => {
+                                    self.miner_wallet_status = AsyncStatus::Failed(e);
+                                }
+                            }
+                        }
                     }
                 }
                 ui.add_space(8.0);
@@ -2240,6 +2252,14 @@ fn discovery_source_label(source: &DiscoverySource) -> &'static str {
         DiscoverySource::LocalBuild => "local build",
         DiscoverySource::Manual => "manual",
     }
+}
+
+/// Generate a new wallet keypair, save to ~/.ehash/wallet.json, and return the hpub.
+fn create_wallet() -> Result<String, String> {
+    let wallet = ehash_cli::wallet::Wallet::generate();
+    let path = ehash_cli::wallet::wallet_path().map_err(|e| e.to_string())?;
+    ehash_cli::wallet::save_wallet_to(&wallet, &path).map_err(|e| e.to_string())?;
+    Ok(wallet.public_key_hpub())
 }
 
 /// Try to load hpub from the wallet file at ~/.ehash/wallet.json.
