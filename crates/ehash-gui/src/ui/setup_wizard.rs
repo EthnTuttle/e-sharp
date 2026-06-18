@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
-use crate::channels::{JdcConfig, JdcMode, JdcTpType, JdcUpstream};
+use crate::channels::{BitcoinIpcDiagnosis, JdcConfig, JdcMode, JdcTpType, JdcUpstream};
 use crate::supervisor::discovery::{BinaryInfo, DiscoverySource};
 use crate::supervisor::rpc_check::BitcoindStatus;
 use crate::supervisor::systemd::UnitFileState;
@@ -35,6 +35,8 @@ pub enum WizardAction {
     TestIrohConnection { node_id: String, relay_url: String },
     TestTpConnection { address: String },
     TestTpIpc { network: String, data_dir: String },
+    CheckBitcoinIpc { network: String, data_dir: String },
+    EnableBitcoinIpc { service_path: PathBuf, bitcoin_node_bin: PathBuf },
     WriteAndLaunch {
         role: Role,
         operator_config: Option<crate::channels::OperatorMintConfig>,
@@ -158,6 +160,8 @@ pub struct SetupWizard {
 
     // JDC Configuration (Operator only)
     pub tp_connection_status: AsyncStatus<()>,
+    pub ipc_diagnosis: Option<BitcoinIpcDiagnosis>,
+    pub ipc_enable_status: AsyncStatus<()>,
     pub jdc_listen_port: String,
     pub jdc_authority_secret_key: String,
     pub jdc_authority_public_key: String,
@@ -231,6 +235,8 @@ impl SetupWizard {
             db_path: "~/.local/share/ehash-mint/ehash-mint.db".to_string(),
 
             tp_connection_status: AsyncStatus::Idle,
+            ipc_diagnosis: None,
+            ipc_enable_status: AsyncStatus::Idle,
             jdc_listen_port: "34265".to_string(),
             jdc_authority_secret_key: jdc_secret,
             jdc_authority_public_key: jdc_public,
@@ -962,6 +968,10 @@ impl SetupWizard {
                                     network: self.jdc_tp_network.clone(),
                                     data_dir: self.jdc_tp_data_dir.clone(),
                                 });
+                                self.actions.push(WizardAction::CheckBitcoinIpc {
+                                    network: self.jdc_tp_network.clone(),
+                                    data_dir: self.jdc_tp_data_dir.clone(),
+                                });
                             }
                         }
 
@@ -985,6 +995,76 @@ impl SetupWizard {
                             }
                         }
                     });
+
+                    // IPC diagnosis and fix prompt
+                    if self.jdc_tp_type_selection == 1 {
+                        if let Some(ref diagnosis) = self.ipc_diagnosis {
+                            ui.add_space(8.0);
+                            match diagnosis {
+                                BitcoinIpcDiagnosis::SocketReady => {
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(100, 200, 100),
+                                        "IPC socket detected.",
+                                    );
+                                }
+                                BitcoinIpcDiagnosis::NeedsSwitch { service_path: _, bitcoin_node_bin } => {
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(255, 200, 50),
+                                        "bitcoind.service found but not using bitcoin-node (IPC requires bitcoin-node).",
+                                    );
+                                    ui.label(format!(
+                                        "bitcoin-node available at: {}",
+                                        bitcoin_node_bin.display()
+                                    ));
+                                    ui.add_space(4.0);
+                                    match &self.ipc_enable_status {
+                                        AsyncStatus::Idle => {
+                                            if let BitcoinIpcDiagnosis::NeedsSwitch { service_path, bitcoin_node_bin } = diagnosis.clone() {
+                                                if ui.button("Update service to use bitcoin-node").clicked() {
+                                                    self.ipc_enable_status = AsyncStatus::InProgress;
+                                                    self.actions.push(WizardAction::EnableBitcoinIpc {
+                                                        service_path,
+                                                        bitcoin_node_bin,
+                                                    });
+                                                }
+                                            }
+                                        }
+                                        AsyncStatus::InProgress => {
+                                            ui.spinner();
+                                            ui.label("Updating service...");
+                                        }
+                                        AsyncStatus::Success(()) => {
+                                            ui.colored_label(
+                                                egui::Color32::from_rgb(100, 200, 100),
+                                                "Service updated! Restart bitcoin to activate IPC.",
+                                            );
+                                        }
+                                        AsyncStatus::Failed(err) => {
+                                            ui.colored_label(
+                                                egui::Color32::from_rgb(255, 100, 100),
+                                                format!("Failed to update: {}", err),
+                                            );
+                                        }
+                                    }
+                                }
+                                BitcoinIpcDiagnosis::NoServiceFound => {
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(255, 200, 50),
+                                        "No bitcoind.service or bitcoin-node.service found.",
+                                    );
+                                }
+                                BitcoinIpcDiagnosis::NotIpcCapable { service_path } => {
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(255, 100, 100),
+                                        format!(
+                                            "Service at {} does not include an IPC-capable bitcoin-node binary.",
+                                            service_path.display()
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                    }
                 });
 
             ui.add_space(12.0);
@@ -1775,9 +1855,9 @@ impl SetupWizard {
             }
         } else {
             PreflightResult {
-                status: PreflightStatus::Fail,
+                status: PreflightStatus::Warn,
                 message: format!(
-                    "IPC socket not found: {} — is bitcoin-node running (not bitcoind)?",
+                    "IPC socket not found: {} — ensure bitcoin-node is running before launch",
                     sock_path.display()
                 ),
             }

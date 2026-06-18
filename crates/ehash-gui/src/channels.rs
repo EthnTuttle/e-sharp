@@ -45,6 +45,19 @@ pub enum JdcTpType {
     BitcoinCoreIpc { network: String, data_dir: String },
 }
 
+/// Result of checking whether a bitcoin node systemd service supports IPC.
+#[derive(Debug, Clone)]
+pub enum BitcoinIpcDiagnosis {
+    /// IPC socket already exists and is connectable.
+    SocketReady,
+    /// Service found but uses `bitcoind` — `bitcoin-node` is available at this path.
+    NeedsSwitch { service_path: PathBuf, bitcoin_node_bin: PathBuf },
+    /// No bitcoin service found at all.
+    NoServiceFound,
+    /// Service found but binary is not from an IPC-capable build.
+    NotIpcCapable { service_path: PathBuf },
+}
+
 /// A single upstream pool/JDS entry for JDC.
 #[derive(Debug, Clone)]
 pub struct JdcUpstream {
@@ -111,6 +124,8 @@ pub enum Command {
     TestIrohConnection { node_id: String, relay_url: String },
     TestTpConnection { address: String },
     TestTpIpc { network: String, data_dir: String },
+    CheckBitcoinIpc { network: String, data_dir: String },
+    EnableBitcoinIpc { service_path: PathBuf, bitcoin_node_bin: PathBuf },
     WriteUnitsAndLaunch {
         role: Role,
         operator_config: Option<OperatorMintConfig>,
@@ -147,6 +162,8 @@ pub enum Event {
     BitcoindRpcResult(Result<BitcoindStatus, String>),
     IrohConnectionResult(Result<(), String>),
     TpConnectionResult(Result<(), String>),
+    BitcoinIpcCheckResult(BitcoinIpcDiagnosis),
+    BitcoinIpcEnableResult(Result<(), String>),
     UnitWriteResult(Result<(), String>),
     ServiceLaunchProgress { service: String, success: bool },
     SetupComplete,

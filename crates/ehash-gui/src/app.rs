@@ -314,6 +314,19 @@ impl EhashGui {
                         };
                     }
                 }
+                Event::BitcoinIpcCheckResult(diagnosis) => {
+                    if let Some(wizard) = &mut self.setup_wizard {
+                        wizard.ipc_diagnosis = Some(diagnosis);
+                    }
+                }
+                Event::BitcoinIpcEnableResult(result) => {
+                    if let Some(wizard) = &mut self.setup_wizard {
+                        wizard.ipc_enable_status = match result {
+                            Ok(()) => crate::ui::setup_wizard::AsyncStatus::Success(()),
+                            Err(e) => crate::ui::setup_wizard::AsyncStatus::Failed(e),
+                        };
+                    }
+                }
                 Event::UnitWriteResult(result) => {
                     if let Some(wizard) = &mut self.setup_wizard {
                         if let Err(e) = result {
@@ -378,6 +391,12 @@ impl eframe::App for EhashGui {
                     }
                     crate::ui::setup_wizard::WizardAction::TestTpIpc { network, data_dir } => {
                         self.send_command(Command::TestTpIpc { network, data_dir });
+                    }
+                    crate::ui::setup_wizard::WizardAction::CheckBitcoinIpc { network, data_dir } => {
+                        self.send_command(Command::CheckBitcoinIpc { network, data_dir });
+                    }
+                    crate::ui::setup_wizard::WizardAction::EnableBitcoinIpc { service_path, bitcoin_node_bin } => {
+                        self.send_command(Command::EnableBitcoinIpc { service_path, bitcoin_node_bin });
                     }
                     crate::ui::setup_wizard::WizardAction::WriteAndLaunch {
                         role,

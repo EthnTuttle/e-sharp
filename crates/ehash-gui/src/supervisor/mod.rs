@@ -366,6 +366,18 @@ pub async fn supervisor_task(
                         ));
                         ctx.request_repaint();
                     }
+                    Command::CheckBitcoinIpc { network, data_dir } => {
+                        let diagnosis = check_bitcoin_ipc_service(&network, &data_dir).await;
+                        let _ = event_tx.send(Event::BitcoinIpcCheckResult(diagnosis));
+                        ctx.request_repaint();
+                    }
+                    Command::EnableBitcoinIpc { service_path, bitcoin_node_bin } => {
+                        let result = enable_bitcoin_ipc(&service_path, &bitcoin_node_bin).await;
+                        let _ = event_tx.send(Event::BitcoinIpcEnableResult(
+                            result.map_err(|e| e.to_string())
+                        ));
+                        ctx.request_repaint();
+                    }
                     Command::WriteUnitsAndLaunch {
                         role,
                         operator_config,
@@ -612,5 +624,125 @@ async fn test_tp_ipc(network: &str, data_dir: &str) -> anyhow::Result<()> {
     .map_err(|_| anyhow::anyhow!("IPC connection timed out after 5s"))?
     .context("failed to connect to Bitcoin Core IPC socket")?;
 
+    Ok(())
+}
+
+use crate::channels::BitcoinIpcDiagnosis;
+
+/// Check if an existing bitcoin systemd service supports IPC.
+/// Looks for bitcoind.service or bitcoin-node.service and checks
+/// whether `bitcoin-node` is available alongside the configured binary.
+async fn check_bitcoin_ipc_service(network: &str, data_dir: &str) -> BitcoinIpcDiagnosis {
+    // First check if the IPC socket already exists
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/root".into());
+    let base_dir = if data_dir.is_empty() {
+        format!("{}/.bitcoin", home)
+    } else if data_dir.starts_with("~/") {
+        format!("{}/{}", home, &data_dir[2..])
+    } else {
+        data_dir.to_string()
+    };
+    let socket_path = match network {
+        "mainnet" => format!("{}/node.sock", base_dir),
+        other => format!("{}/{}/node.sock", base_dir, other),
+    };
+    if std::path::Path::new(&socket_path).exists() {
+        return BitcoinIpcDiagnosis::SocketReady;
+    }
+
+    // Try to read the service file
+    let service_path = PathBuf::from(&home).join(".config/systemd/user/bitcoind.service");
+    let service_content = match tokio::fs::read_to_string(&service_path).await {
+        Ok(c) => c,
+        Err(_) => {
+            // Also try bitcoin-node.service
+            let alt_path = PathBuf::from(&home).join(".config/systemd/user/bitcoin-node.service");
+            match tokio::fs::read_to_string(&alt_path).await {
+                Ok(c) => {
+                    // bitcoin-node.service exists but socket not present — might just not be running
+                    if c.contains("bitcoin-node") {
+                        return BitcoinIpcDiagnosis::SocketReady;
+                    }
+                    return BitcoinIpcDiagnosis::NoServiceFound;
+                }
+                Err(_) => return BitcoinIpcDiagnosis::NoServiceFound,
+            }
+        }
+    };
+
+    // Extract ExecStart binary path
+    let exec_start_bin = service_content
+        .lines()
+        .find(|l| l.trim_start().starts_with("ExecStart="))
+        .and_then(|l| {
+            let after_eq = l.trim_start().strip_prefix("ExecStart=")?;
+            // The binary is the first token (may have a backslash continuation)
+            after_eq.split_whitespace().next().map(|s| s.to_string())
+        });
+
+    let bin_path = match exec_start_bin {
+        Some(p) => PathBuf::from(p),
+        None => return BitcoinIpcDiagnosis::NotIpcCapable { service_path },
+    };
+
+    // Check if bitcoin-node exists alongside the bitcoind binary
+    let bin_dir = match bin_path.parent() {
+        Some(d) => d,
+        None => return BitcoinIpcDiagnosis::NotIpcCapable { service_path },
+    };
+    let bitcoin_node_bin = bin_dir.join("bitcoin-node");
+
+    if bitcoin_node_bin.exists() {
+        BitcoinIpcDiagnosis::NeedsSwitch {
+            service_path,
+            bitcoin_node_bin,
+        }
+    } else {
+        BitcoinIpcDiagnosis::NotIpcCapable { service_path }
+    }
+}
+
+/// Rewrite the bitcoind.service to use bitcoin-node instead, enabling IPC.
+async fn enable_bitcoin_ipc(service_path: &std::path::Path, bitcoin_node_bin: &std::path::Path) -> Result<()> {
+    use anyhow::Context as _;
+
+    let content = tokio::fs::read_to_string(service_path)
+        .await
+        .context("reading service file")?;
+
+    let mut new_lines = Vec::new();
+    for line in content.lines() {
+        if line.trim_start().starts_with("ExecStart=") {
+            // Replace the bitcoind binary with bitcoin-node
+            let old_bin = line
+                .trim_start()
+                .strip_prefix("ExecStart=")
+                .and_then(|l| l.split_whitespace().next())
+                .unwrap_or("");
+            let new_line = line.replace(old_bin, &bitcoin_node_bin.display().to_string());
+            new_lines.push(new_line);
+        } else {
+            new_lines.push(line.to_string());
+        }
+    }
+
+    let new_content = new_lines.join("\n") + "\n";
+    tokio::fs::write(service_path, &new_content)
+        .await
+        .context("writing updated service file")?;
+
+    // Reload systemd to pick up the change
+    let output = tokio::process::Command::new("systemctl")
+        .args(["--user", "daemon-reload"])
+        .output()
+        .await
+        .context("running systemctl daemon-reload")?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        warn!("daemon-reload stderr: {}", stderr);
+    }
+
+    info!("Updated {} to use bitcoin-node for IPC support", service_path.display());
     Ok(())
 }
