@@ -718,8 +718,11 @@ async fn enable_bitcoin_ipc(service_path: &std::path::Path, bitcoin_node_bin: &s
         .context("reading service file")?;
 
     let mut new_lines = Vec::new();
+    let has_ipcbind = content.contains("-ipcbind");
+    let mut in_exec_start = false;
     for line in content.lines() {
         if line.trim_start().starts_with("ExecStart=") {
+            in_exec_start = true;
             // Replace the bitcoind binary with bitcoin-node
             let old_bin = line
                 .trim_start()
@@ -728,6 +731,21 @@ async fn enable_bitcoin_ipc(service_path: &std::path::Path, bitcoin_node_bin: &s
                 .unwrap_or("");
             let new_line = line.replace(old_bin, &bitcoin_node_bin.display().to_string());
             new_lines.push(new_line);
+        } else if in_exec_start {
+            // We're in a continuation line of ExecStart
+            if !line.trim_end().ends_with('\\') {
+                // Last continuation line — append -ipcbind=unix here
+                if !has_ipcbind {
+                    // Turn this last line into a continuation and add ipcbind as the new last
+                    new_lines.push(format!("{} \\", line));
+                    new_lines.push("    -ipcbind=unix".to_string());
+                } else {
+                    new_lines.push(line.to_string());
+                }
+                in_exec_start = false;
+            } else {
+                new_lines.push(line.to_string());
+            }
         } else {
             new_lines.push(line.to_string());
         }
