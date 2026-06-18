@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use tokio::process::Command;
 use tracing::{debug, info, warn};
 
-use crate::channels::{JdcConfig, JdcMode, JdcTpType, OperatorMintConfig};
+use crate::channels::{JdcConfig, JdcMode, JdcTpType, MinerTranslatorConfig, OperatorMintConfig, TranslatorUpstream};
 
 /// Configuration for generating a systemd unit file.
 pub struct UnitConfig {
@@ -160,40 +160,105 @@ pub fn generate_miner_units(
     translator_binary: &Path,
     tunnel_binary: &Path,
     remote_node_id: &str,
+    translator_config: Option<&MinerTranslatorConfig>,
 ) -> GeneratedUnits {
     let mut units = Vec::new();
 
-    // iroh-tunnel.service connecting to the remote operator node
-    units.push(UnitConfig {
-        unit_name: "iroh-tunnel.service".into(),
-        description: "Iroh tunnel to remote operator pool".into(),
-        exec_start: format!(
-            "{} --remote {} --listen-port 33333",
-            tunnel_binary.display(),
-            remote_node_id,
-        ),
-        environment_file: None,
-        after: vec!["network-online.target".into()],
-        restart_policy: RestartPolicy::OnFailure { restart_sec: 5 },
-    });
+    // Determine upstream address and after-dependency based on config
+    let (upstream_addr, upstream_port, authority_pubkey, after_dep) = match translator_config {
+        Some(cfg) => match &cfg.upstream {
+            TranslatorUpstream::LocalJdc { port, authority_pubkey } => {
+                ("127.0.0.1".to_string(), *port, authority_pubkey.clone(), "ehash-jdc.service".to_string())
+            }
+            TranslatorUpstream::RemoteTunnel { tunnel_port, authority_pubkey } => {
+                ("127.0.0.1".to_string(), *tunnel_port, authority_pubkey.clone(), "iroh-tunnel.service".to_string())
+            }
+        },
+        None => {
+            ("127.0.0.1".to_string(), 33333, String::new(), "iroh-tunnel.service".to_string())
+        }
+    };
 
-    // ehash-translator.service pointing upstream to local tunnel port
+    let needs_tunnel = match translator_config {
+        Some(cfg) => matches!(cfg.upstream, TranslatorUpstream::RemoteTunnel { .. }),
+        None => true,
+    };
+
+    if needs_tunnel {
+        units.push(UnitConfig {
+            unit_name: "iroh-tunnel.service".into(),
+            description: "Iroh tunnel to remote operator pool".into(),
+            exec_start: format!(
+                "{} --remote {} --listen-port 33333",
+                tunnel_binary.display(),
+                remote_node_id,
+            ),
+            environment_file: None,
+            after: vec!["network-online.target".into()],
+            restart_policy: RestartPolicy::OnFailure { restart_sec: 5 },
+        });
+    }
+
+    // Generate translator TOML config
+    let data_dir = dirs_translator_data_dir();
+    let config_path = data_dir.join("tproxy-config.toml");
+
+    let user_identity = translator_config
+        .map(|c| c.user_identity.clone())
+        .unwrap_or_default();
+    let downstream_port = translator_config
+        .map(|c| c.downstream_port)
+        .unwrap_or(34255);
+
+    let mut toml = String::new();
+    toml.push_str(&format!("downstream_address = \"0.0.0.0\"\n"));
+    toml.push_str(&format!("downstream_port = {}\n", downstream_port));
+    toml.push_str("max_supported_version = 2\n");
+    toml.push_str("min_supported_version = 2\n");
+    toml.push_str("downstream_extranonce2_size = 4\n");
+    toml.push_str("verify_payout = false\n");
+    toml.push_str("aggregate_channels = false\n");
+    toml.push_str("supported_extensions = [0x0002]\n");
+    toml.push_str("monitoring_address = \"0.0.0.0:9092\"\n");
+    toml.push_str("monitoring_cache_refresh_secs = 15\n");
+    toml.push('\n');
+    toml.push_str("[downstream_difficulty_config]\n");
+    toml.push_str("min_individual_miner_hashrate = 10_000_000_000_000.0\n");
+    toml.push_str("shares_per_minute = 6.0\n");
+    toml.push_str("enable_vardiff = true\n");
+    toml.push_str("job_keepalive_interval_secs = 60\n");
+    toml.push('\n');
+    toml.push_str("[[upstreams]]\n");
+    toml.push_str(&format!("address = \"{}\"\n", upstream_addr));
+    toml.push_str(&format!("port = {}\n", upstream_port));
+    if !authority_pubkey.is_empty() {
+        toml.push_str(&format!("authority_pubkey = \"{}\"\n", authority_pubkey));
+    }
+    toml.push_str(&format!("user_identity = \"{}\"\n", user_identity));
+
+    let config_file = ConfigFileOutput {
+        path: config_path.clone(),
+        contents: toml,
+    };
+
+    // ehash-translator.service with -c pointing to config
     units.push(UnitConfig {
         unit_name: "ehash-translator.service".into(),
         description: "ehash SV2 translator proxy (miner mode)".into(),
         exec_start: format!(
-            "{} --upstream 127.0.0.1:33333",
-            translator_binary.display()
+            "{} -c {}",
+            translator_binary.display(),
+            config_path.display(),
         ),
         environment_file: None,
-        after: vec!["iroh-tunnel.service".into()],
+        after: vec![after_dep],
         restart_policy: RestartPolicy::OnFailure { restart_sec: 5 },
     });
 
     GeneratedUnits {
         units,
         env_file: None,
-        config_file: None,
+        config_file: Some(config_file),
     }
 }
 
@@ -340,7 +405,7 @@ pub fn render_unit_file(config: &UnitConfig) -> String {
     sections.push_str("NoNewPrivileges=yes\n");
     sections.push_str("ProtectHome=read-only\n");
     sections.push_str(
-        "ReadWritePaths=%h/.local/share/ehash-mint %h/.local/share/ehash-jdc %h/.local/share/bitcoin\n",
+        "ReadWritePaths=%h/.local/share/ehash-mint %h/.local/share/ehash-jdc %h/.local/share/ehash-translator %h/.local/share/bitcoin\n",
     );
 
     // [Install]
@@ -488,6 +553,12 @@ fn dirs_data_dir() -> PathBuf {
 fn dirs_jdc_data_dir() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
     PathBuf::from(home).join(".local/share/ehash-jdc")
+}
+
+/// Returns ~/.local/share/ehash-translator/
+fn dirs_translator_data_dir() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    PathBuf::from(home).join(".local/share/ehash-translator")
 }
 
 /// Expand ~ to $HOME in a path string.

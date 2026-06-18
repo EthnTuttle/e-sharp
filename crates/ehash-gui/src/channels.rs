@@ -69,6 +69,30 @@ pub struct JdcUpstream {
     pub user_identity: String,
 }
 
+/// Translator upstream connection type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TranslatorUpstream {
+    /// Connect to a local JDC instance.
+    LocalJdc {
+        port: u16,
+        authority_pubkey: String,
+    },
+    /// Connect via iroh tunnel to a remote pool.
+    RemoteTunnel {
+        tunnel_port: u16,
+        authority_pubkey: String,
+    },
+}
+
+/// Full translator configuration collected by the wizard.
+#[derive(Debug, Clone)]
+pub struct MinerTranslatorConfig {
+    pub translator_binary: PathBuf,
+    pub upstream: TranslatorUpstream,
+    pub user_identity: String,
+    pub downstream_port: u16,
+}
+
 /// Full JDC configuration collected by the wizard.
 #[derive(Debug, Clone)]
 pub struct JdcConfig {
@@ -131,6 +155,7 @@ pub enum Command {
         role: Role,
         operator_config: Option<OperatorMintConfig>,
         jdc_config: Option<JdcConfig>,
+        translator_config: Option<MinerTranslatorConfig>,
         // Miner fields
         translator_binary: PathBuf,
         tunnel_binary: Option<PathBuf>,

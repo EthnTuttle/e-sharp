@@ -56,6 +56,41 @@ impl EhashGui {
                             self.setup_wizard = Some(wizard);
                         }
                     }
+
+                    let translator_running = matches!(
+                        self.service_states.get(&ServiceId::Translator),
+                        Some(ServiceState::Running)
+                    );
+                    if !translator_running && self.setup_wizard.is_none() {
+                        if ui.button("Setup Translator").clicked() {
+                            let mut wizard = SetupWizard::new(
+                                crate::supervisor::systemd::UnitFileState::Enabled,
+                                crate::supervisor::systemd::UnitFileState::NotFound,
+                            );
+                            wizard.role = Some(crate::ui::setup_wizard::Role::Miner);
+                            wizard.step = crate::ui::setup_wizard::WizardStep::Binaries;
+                            // Pre-populate JDC pubkey from NodeInfo if local JDC is running
+                            if jdc_running {
+                                if let Some(ref info) = self.wallet_state.node_info {
+                                    wizard.miner_jdc_authority_pubkey = info.authority_pubkey.clone();
+                                    wizard.miner_jdc_port = info.sv2_port.to_string();
+                                    wizard.miner_upstream_selection = 0;
+                                }
+                            }
+                            // Trigger binary discovery
+                            wizard.translator_binary = crate::ui::setup_wizard::AsyncStatus::InProgress;
+                            wizard.tunnel_binary = crate::ui::setup_wizard::AsyncStatus::InProgress;
+                            wizard.mint_binary = crate::ui::setup_wizard::AsyncStatus::InProgress;
+                            wizard.actions.push(
+                                crate::ui::setup_wizard::WizardAction::DiscoverBinaries(vec![
+                                    "ehash-mint".to_string(),
+                                    "ehash-translator".to_string(),
+                                    "iroh-tunnel".to_string(),
+                                ]),
+                            );
+                            self.setup_wizard = Some(wizard);
+                        }
+                    }
                 });
             });
         });

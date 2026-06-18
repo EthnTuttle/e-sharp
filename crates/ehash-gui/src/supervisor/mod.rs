@@ -389,6 +389,7 @@ pub async fn supervisor_task(
                         role,
                         operator_config,
                         jdc_config,
+                        translator_config,
                         translator_binary,
                         tunnel_binary,
                         remote_node_id,
@@ -429,6 +430,7 @@ pub async fn supervisor_task(
                                     &translator_binary,
                                     &tunnel_path,
                                     &remote_node_id,
+                                    translator_config.as_ref(),
                                 ));
                             }
                         };

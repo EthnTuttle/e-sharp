@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
-use crate::channels::{BitcoinIpcDiagnosis, JdcConfig, JdcMode, JdcTpType, JdcUpstream};
+use crate::channels::{BitcoinIpcDiagnosis, JdcConfig, JdcMode, JdcTpType, JdcUpstream, MinerTranslatorConfig, TranslatorUpstream};
 use crate::supervisor::discovery::{BinaryInfo, DiscoverySource};
 use crate::supervisor::rpc_check::BitcoindStatus;
 use crate::supervisor::systemd::UnitFileState;
@@ -42,6 +42,7 @@ pub enum WizardAction {
         role: Role,
         operator_config: Option<crate::channels::OperatorMintConfig>,
         jdc_config: Option<JdcConfig>,
+        translator_config: Option<MinerTranslatorConfig>,
         translator_binary: PathBuf,
         tunnel_binary: Option<PathBuf>,
         remote_node_id: String,
@@ -142,7 +143,16 @@ pub struct SetupWizard {
     pub remote_relay_url: String,
     pub remote_connection_status: AsyncStatus<()>,
 
-    // Step 4: Configuration
+    // Step 4: Configuration (Miner)
+    pub miner_upstream_selection: u8, // 0 = local JDC, 1 = remote tunnel
+    pub miner_jdc_port: String,
+    pub miner_jdc_authority_pubkey: String,
+    pub miner_upstream_authority_pubkey: String,
+    pub miner_hpub: String,
+    pub miner_downstream_port: String,
+    pub miner_wallet_status: AsyncStatus<String>,
+
+    // Step 4: Configuration (Operator)
     // SV2
     pub sv2_listen_host: String,
     pub sv2_listen_port: String,
@@ -221,6 +231,17 @@ impl SetupWizard {
             remote_node_id: String::new(),
             remote_relay_url: String::new(),
             remote_connection_status: AsyncStatus::Idle,
+
+            miner_upstream_selection: detect_miner_upstream_default(),
+            miner_jdc_port: "34265".to_string(),
+            miner_jdc_authority_pubkey: detect_jdc_authority_pubkey().unwrap_or_default(),
+            miner_upstream_authority_pubkey: String::new(),
+            miner_hpub: detect_wallet_hpub().unwrap_or_default(),
+            miner_downstream_port: "34255".to_string(),
+            miner_wallet_status: match detect_wallet_hpub() {
+                Some(hpub) => AsyncStatus::Success(hpub),
+                None => AsyncStatus::Idle,
+            },
 
             sv2_listen_host: "0.0.0.0".to_string(),
             sv2_listen_port: "34266".to_string(),
@@ -721,6 +742,11 @@ impl SetupWizard {
     }
 
     fn render_config(&mut self, ui: &mut egui::Ui) {
+        if self.role == Some(Role::Miner) {
+            self.render_miner_config(ui);
+            return;
+        }
+
         ui.heading("Mint Configuration");
         ui.add_space(8.0);
         ui.label("Configure ehash-mint settings. Defaults are pre-filled.");
@@ -1171,6 +1197,120 @@ impl SetupWizard {
         }
     }
 
+    fn render_miner_config(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Translator Configuration");
+        ui.add_space(8.0);
+        ui.label("Configure the SV1→SV2 translator that connects your miner to the pool.");
+        ui.add_space(16.0);
+
+        // --- Wallet / hpub ---
+        egui::CollapsingHeader::new("Miner Identity (hpub)")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.add_space(4.0);
+                match &self.miner_wallet_status {
+                    AsyncStatus::Success(hpub) => {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(100, 200, 100),
+                            "Wallet found — hpub loaded automatically.",
+                        );
+                        ui.add_space(4.0);
+                        ui.monospace(hpub);
+                    }
+                    _ => {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(255, 200, 50),
+                            "No wallet found at ~/.ehash/wallet.json — enter hpub manually or run: ehash wallet init",
+                        );
+                    }
+                }
+                ui.add_space(8.0);
+                egui::Grid::new("miner_hpub_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label("hpub (user_identity):");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.miner_hpub)
+                                .desired_width(450.0)
+                                .hint_text("hpub1q..."),
+                        );
+                        ui.end_row();
+                    });
+            });
+
+        ui.add_space(12.0);
+
+        // --- Upstream selection ---
+        egui::CollapsingHeader::new("Upstream Connection")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.add_space(4.0);
+                ui.label("Where should the translator send SV2 traffic?");
+                ui.add_space(8.0);
+
+                ui.radio_value(
+                    &mut self.miner_upstream_selection,
+                    0,
+                    "Local JDC (ehash-jdc running on this machine)",
+                );
+                ui.radio_value(
+                    &mut self.miner_upstream_selection,
+                    1,
+                    "Remote pool via Iroh tunnel",
+                );
+
+                ui.add_space(8.0);
+                egui::Grid::new("miner_upstream_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        if self.miner_upstream_selection == 0 {
+                            ui.label("JDC port:");
+                            ui.text_edit_singleline(&mut self.miner_jdc_port);
+                            ui.end_row();
+
+                            ui.label("JDC authority pubkey:");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.miner_jdc_authority_pubkey)
+                                    .desired_width(450.0)
+                                    .hint_text("(from your JDC config)"),
+                            );
+                            ui.end_row();
+                        } else {
+                            ui.label("Pool authority pubkey:");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.miner_upstream_authority_pubkey)
+                                    .desired_width(450.0)
+                                    .hint_text("(from pool operator)"),
+                            );
+                            ui.end_row();
+                        }
+                    });
+            });
+
+        ui.add_space(12.0);
+
+        // --- Downstream (miner-facing) ---
+        egui::CollapsingHeader::new("Downstream (Miner-Facing)")
+            .default_open(false)
+            .show(ui, |ui| {
+                egui::Grid::new("miner_downstream_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label("Listen port:");
+                        ui.text_edit_singleline(&mut self.miner_downstream_port);
+                        ui.end_row();
+                    });
+                ui.add_space(4.0);
+                ui.colored_label(
+                    egui::Color32::GRAY,
+                    "Point your SV1 miner at this port (default: 34255).",
+                );
+            });
+    }
+
     fn render_launch(&mut self, ui: &mut egui::Ui) {
         ui.heading("Launch Services");
         ui.add_space(8.0);
@@ -1329,10 +1469,33 @@ impl SetupWizard {
                     None
                 };
 
+                let translator_config = if self.role == Some(Role::Miner) {
+                    let upstream = if self.miner_upstream_selection == 0 {
+                        TranslatorUpstream::LocalJdc {
+                            port: self.miner_jdc_port.parse().unwrap_or(34265),
+                            authority_pubkey: self.miner_jdc_authority_pubkey.clone(),
+                        }
+                    } else {
+                        TranslatorUpstream::RemoteTunnel {
+                            tunnel_port: 33333,
+                            authority_pubkey: self.miner_upstream_authority_pubkey.clone(),
+                        }
+                    };
+                    Some(MinerTranslatorConfig {
+                        translator_binary: translator_path.clone(),
+                        upstream,
+                        user_identity: self.miner_hpub.clone(),
+                        downstream_port: self.miner_downstream_port.parse().unwrap_or(34255),
+                    })
+                } else {
+                    None
+                };
+
                 self.actions.push(WizardAction::WriteAndLaunch {
                     role: self.role.clone().unwrap_or(Role::Operator),
                     operator_config,
                     jdc_config,
+                    translator_config,
                     translator_binary: translator_path,
                     tunnel_binary: tunnel_path,
                     remote_node_id: self.remote_node_id.clone(),
@@ -1535,6 +1698,21 @@ impl SetupWizard {
 
     /// Validate config fields. Returns None if valid, Some(error_message) if not.
     fn validate_config(&self) -> Option<String> {
+        if self.role == Some(Role::Miner) {
+            if self.miner_hpub.trim().is_empty() {
+                return Some("hpub (miner identity) is required".to_string());
+            }
+            if self.miner_downstream_port.parse::<u16>().is_err() {
+                return Some("Downstream port must be 1-65535".to_string());
+            }
+            if self.miner_upstream_selection == 0 {
+                if self.miner_jdc_port.parse::<u16>().is_err() {
+                    return Some("JDC port must be 1-65535".to_string());
+                }
+            }
+            return None;
+        }
+
         if self.role != Some(Role::Operator) {
             return None;
         }
@@ -2051,4 +2229,28 @@ fn discovery_source_label(source: &DiscoverySource) -> &'static str {
         DiscoverySource::LocalBuild => "local build",
         DiscoverySource::Manual => "manual",
     }
+}
+
+/// Try to load hpub from the wallet file at ~/.ehash/wallet.json.
+fn detect_wallet_hpub() -> Option<String> {
+    let home = std::env::var("HOME").ok()?;
+    let wallet_path = std::path::PathBuf::from(home).join(".ehash/wallet.json");
+    let wallet = ehash_cli::wallet::load_wallet_from(&wallet_path).ok()?;
+    Some(wallet.public_key_hpub())
+}
+
+/// Detect whether to default to local JDC or remote tunnel.
+/// Returns 0 (local JDC) if the JDC config exists on disk, else 1 (remote tunnel).
+fn detect_miner_upstream_default() -> u8 {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    let jdc_config = std::path::PathBuf::from(&home).join(".local/share/ehash-jdc/jdc-config.toml");
+    if jdc_config.exists() { 0 } else { 1 }
+}
+
+/// Try to read the JDC authority public key from the local JDC config.
+fn detect_jdc_authority_pubkey() -> Option<String> {
+    let home = std::env::var("HOME").ok()?;
+    let jdc_config_path = std::path::PathBuf::from(home).join(".local/share/ehash-jdc/jdc-config.toml");
+    let keys = detect_keys_from_config(&jdc_config_path)?;
+    Some(keys.public)
 }
