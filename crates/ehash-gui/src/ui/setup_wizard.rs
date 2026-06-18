@@ -178,6 +178,22 @@ pub struct SetupWizard {
 
 impl SetupWizard {
     pub fn new(mint_unit: UnitFileState, translator_unit: UnitFileState) -> Self {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+        let mint_config_path = PathBuf::from(&home).join(".local/share/ehash-mint/config.toml");
+        let jdc_config_path = PathBuf::from(&home).join(".local/share/ehash-jdc/jdc-config.toml");
+
+        let mint_keys = detect_keys_from_config(&mint_config_path);
+        let jdc_keys = detect_keys_from_config(&jdc_config_path);
+
+        let (sv2_secret, sv2_public) = match mint_keys {
+            Some(k) => (k.secret, k.public),
+            None => (String::new(), String::new()),
+        };
+        let (jdc_secret, jdc_public) = match jdc_keys {
+            Some(k) => (k.secret, k.public),
+            None => (String::new(), String::new()),
+        };
+
         Self {
             step: WizardStep::Welcome,
             role: None,
@@ -203,8 +219,8 @@ impl SetupWizard {
 
             sv2_listen_host: "0.0.0.0".to_string(),
             sv2_listen_port: "34266".to_string(),
-            sv2_authority_secret_key: String::new(),
-            sv2_authority_public_key: String::new(),
+            sv2_authority_secret_key: sv2_secret,
+            sv2_authority_public_key: sv2_public,
             sv2_max_connections: "4096".to_string(),
             mint_listen_host: "127.0.0.1".to_string(),
             mint_listen_port: "8092".to_string(),
@@ -216,8 +232,8 @@ impl SetupWizard {
 
             tp_connection_status: AsyncStatus::Idle,
             jdc_listen_port: "34265".to_string(),
-            jdc_authority_secret_key: String::new(),
-            jdc_authority_public_key: String::new(),
+            jdc_authority_secret_key: jdc_secret,
+            jdc_authority_public_key: jdc_public,
             jdc_mode: JdcMode::FullTemplate,
             jdc_tp_address: "127.0.0.1:8442".to_string(),
             jdc_tp_type_selection: 0,
@@ -711,7 +727,13 @@ impl SetupWizard {
                 if self.sv2_authority_secret_key.is_empty() {
                     ui.colored_label(
                         egui::Color32::from_rgb(255, 200, 50),
-                        "No keys generated yet — click below to create a new keypair.",
+                        "No keys found — click below to create a new keypair.",
+                    );
+                    ui.add_space(4.0);
+                } else {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(100, 200, 100),
+                        "Keys loaded from previous install.",
                     );
                     ui.add_space(4.0);
                 }
@@ -849,7 +871,13 @@ impl SetupWizard {
                     if self.jdc_authority_secret_key.is_empty() {
                         ui.colored_label(
                             egui::Color32::from_rgb(255, 200, 50),
-                            "No JDC keys generated yet.",
+                            "No JDC keys found — click below to create a new keypair.",
+                        );
+                        ui.add_space(4.0);
+                    } else {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(100, 200, 100),
+                            "JDC keys loaded from previous install.",
                         );
                         ui.add_space(4.0);
                     }
@@ -1801,6 +1829,42 @@ fn expand_tilde(path: &str) -> String {
 }
 
 // --- Helpers ---
+
+/// Detected keys from a previous install's config file.
+struct DetectedKeys {
+    secret: String,
+    public: String,
+}
+
+/// Try to read SV2 authority keys from an existing TOML config file.
+/// Looks for `authority_secret_key` and `authority_public_key` fields.
+fn detect_keys_from_config(path: &Path) -> Option<DetectedKeys> {
+    let content = std::fs::read_to_string(path).ok()?;
+    let mut secret = None;
+    let mut public = None;
+    for line in content.lines() {
+        let line = line.trim();
+        if let Some(val) = line.strip_prefix("authority_secret_key") {
+            if let Some(val) = val.trim_start().strip_prefix('=') {
+                let val = val.trim().trim_matches('"');
+                if !val.is_empty() {
+                    secret = Some(val.to_string());
+                }
+            }
+        } else if let Some(val) = line.strip_prefix("authority_public_key") {
+            if let Some(val) = val.trim_start().strip_prefix('=') {
+                let val = val.trim().trim_matches('"');
+                if !val.is_empty() {
+                    public = Some(val.to_string());
+                }
+            }
+        }
+    }
+    match (secret, public) {
+        (Some(secret), Some(public)) => Some(DetectedKeys { secret, public }),
+        _ => None,
+    }
+}
 
 /// Generate a secp256k1 keypair for SV2 Noise authority.
 /// Returns (secret_key_b58check, public_key_b58check) matching the stratum-apps key_utils format.

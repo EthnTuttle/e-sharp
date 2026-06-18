@@ -292,7 +292,7 @@ mod tests {
     #[test]
     fn test_ldk_config_default() {
         let config = LdkConfig::default();
-        assert!(!config.enabled);
+        assert!(config.enabled);
         assert_eq!(config.network, "regtest");
         assert_eq!(config.listen_port, 9735);
     }

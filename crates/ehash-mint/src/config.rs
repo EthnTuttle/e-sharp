@@ -69,7 +69,7 @@ fn default_min_fee() -> u64 {
 impl Default for LdkConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             storage_dir: default_ldk_storage_dir(),
             listen_host: default_ldk_listen_host(),
             listen_port: default_ldk_listen_port(),
