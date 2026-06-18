@@ -58,14 +58,17 @@ The mint never custodies miners' tokens (Cashu proofs are bearer instruments hel
 |-------|--------|-------------|
 | `ehash-mint` | `ehash-mint` | Main daemon: Sv2 Noise listener, Cashu HTTP API, keyset lifecycle, LDK Lightning |
 | `ehash-cli` | `ehash` | CLI wallet: quote lookup (NUT-28), minting, melt, send/receive |
-| `ehash-gui` | `hashboard` | Desktop GUI for managing daemon stacks and wallet operations |
+| `ehash-gui` | `hashboard` | Desktop GUI: setup wizard, daemon supervision, wallet operations |
+| `ehash-forge` | `ehash-forge` | Miner/client wallet and translator monitor |
 | `ehash-dev` | `ehash-dev` | Development environment orchestrator (bitcoind, JDC, translator, miner, mint) |
 | `ehash-lnurl-proxy` | `ehash-lnurl-proxy` | LNURL-pay proxy connecting to the mint via Iroh |
+| `ehash-iroh` | `iroh-tunnel` | Unified Iroh P2P connectivity + NAT-traversing TCP tunnel for miners |
 | `ehash-core` | — | Core types: `EhashPubkey`, bech32 `hpub` encoding, TLV wire format |
 | `ehash-sv2` | — | Sv2 extension messages: ShareReport, BlockFoundReport, ChainTipUpdate |
-| `ehash-iroh` | — | Unified Iroh P2P connectivity layer |
-| `ehash-mobile-core` | — | Rust core for the mobile companion app |
+| `ehash-mobile-core` | — | Rust core library for the mobile companion app |
+| `ehash-mobile-protocol` | — | Shared protocol types for mobile ↔ daemon communication |
 | `ehash-spec` | — | Protocol specification (hostable via `cargo doc`) |
+| `ehash-tests` | — | E2E integration tests (quote flow, melt, BOLT12 rotation, Iroh, LNURL) |
 | `portalloc` | — | Cooperative port allocation for parallel tests |
 | `refiner-fire` | — | egui widget library for tranche wallet visualization |
 
@@ -73,12 +76,12 @@ The mint never custodies miners' tokens (Cashu proofs are bearer instruments hel
 
 The workspace patches several upstream crates to local forks under `forks/`:
 
-| Fork | Purpose |
-|------|---------|
-| [PioneerHash/stratum](https://github.com/PioneerHash/stratum) | Sv2 protocol crates (binary, framing, codec, noise, parsers) |
-| [PioneerHash/sv2-apps](https://github.com/PioneerHash/sv2-apps) | ehash-jdc and ehash-translator binaries |
-| [PioneerHash/cdk](https://github.com/PioneerHash/cdk) | Cashu Development Kit with custom payment method support |
-| [PioneerHash/mujina](https://github.com/PioneerHash/mujina) | CPU/Bitaxe test miner for development |
+| Fork | Binaries | Purpose |
+|------|----------|---------|
+| [PioneerHash/stratum](https://github.com/PioneerHash/stratum) | — | Sv2 protocol crates (binary, framing, codec, noise, parsers) |
+| [sv2-apps](https://git.virginiafreedom.tech/EthnTuttle/sv2-apps) | `ehash-jdc`, `ehash-translator` | JDC (pool mining + solo fallback) and SV1→SV2 translator |
+| [PioneerHash/cdk](https://github.com/PioneerHash/cdk) | — | Cashu Development Kit with custom payment method support |
+| [PioneerHash/mujina](https://github.com/PioneerHash/mujina) | `mujina-minerd` | CPU/Bitaxe test miner for development |
 
 ## Quick start
 
@@ -97,19 +100,40 @@ just dev
 
 This opens an `mprocs` TUI with all services running on regtest. Two wallet aliases (`ehash1`, `ehash2`) are pre-configured for testing.
 
-For production deployment, see the [setup guide](docs/setup.md).
+### Production (Hashboard GUI)
+
+For operators running on mainnet, `hashboard` provides a setup wizard that:
+1. Discovers binaries (ehash-mint, ehash-jdc, ehash-translator, iroh-tunnel)
+2. Tests connections (Bitcoin Core RPC/IPC, pool upstream, Iroh)
+3. Generates configs with proper key encoding (Base58Check)
+4. Writes systemd units and launches the stack
+5. Runs preflight validation before launch
+
+```bash
+cargo build --release -p hashboard
+./target/release/hashboard
+```
+
+See the [setup guide](docs/setup.md) for manual configuration.
 
 ## Documentation
 
 - **[Setup guide](docs/setup.md)** — from `nix develop` to a production `ehash-mint.toml`
 - **[Architecture](docs/architecture.md)** — crate map, pool vs. solo data flow, fork dependencies
-- **[Sv2 messages spec](specs/sv2-messages.md)** — wire formats for ShareReport, BlockFoundReport, etc.
-- **[Keyset lifecycle spec](specs/keyset-lifecycle.md)** — state machine, payout calculation, orphan bucketing
+- **[Mainnet Hashboard](docs/mainnet-hashboard.md)** — operator dashboard and stack management
+- **[Sv2 messages spec](docs/specs/sv2-messages.md)** — wire formats for ShareReport, BlockFoundReport, etc.
+- **[Keyset lifecycle spec](docs/specs/keyset-lifecycle.md)** — state machine, payout calculation, orphan bucketing
 - **[Test coverage](docs/test-coverage.md)** — E2E test inventory
+- **[Known issues](docs/known-issues.md)** — current limitations and workarounds
 
 ## Project status
 
-ehash is in active alpha development. The roadmap and current work are tracked on the [PioneerHash project board](https://github.com/orgs/PioneerHash/projects/2).
+ehash is in active alpha development. Current state:
+- Operator stack (ehash-mint + ehash-jdc + bitcoin-node IPC) running on mainnet
+- Pool mining mode connected to Braiins SV2 with solo mining fallback
+- LDK Lightning node providing coinbase scripts and BOLT12 offers
+- Hashboard GUI with setup wizard, preflight validation, and daemon supervision
+- Miner stack (translator + iroh-tunnel) connects remote miners to operators
 
 ## License
 
