@@ -1386,10 +1386,12 @@ impl SetupWizard {
                         ]
                     }
                     Some(Role::Miner) => {
-                        vec![
-                            "iroh-tunnel.service".to_string(),
-                            "ehash-translator.service".to_string(),
-                        ]
+                        let mut svcs = Vec::new();
+                        if self.miner_upstream_selection == 1 {
+                            svcs.push("iroh-tunnel.service".to_string());
+                        }
+                        svcs.push("ehash-translator.service".to_string());
+                        svcs
                     }
                     None => vec![],
                 };
