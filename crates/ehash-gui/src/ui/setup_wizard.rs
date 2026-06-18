@@ -1885,17 +1885,33 @@ impl SetupWizard {
     fn preflight_miner(&self) -> Vec<PreflightResult> {
         let mut results = Vec::new();
 
-        // 1. Remote node ID is non-empty
-        if self.remote_node_id.trim().is_empty() {
-            results.push(PreflightResult {
-                status: PreflightStatus::Fail,
-                message: "Remote node ID is empty".to_string(),
-            });
+        // 1. Upstream connection check
+        if self.miner_upstream_selection == 0 {
+            // Local JDC — just verify port is valid
+            if self.miner_jdc_port.parse::<u16>().is_ok() {
+                results.push(PreflightResult {
+                    status: PreflightStatus::Pass,
+                    message: format!("Local JDC upstream: 127.0.0.1:{}", self.miner_jdc_port),
+                });
+            } else {
+                results.push(PreflightResult {
+                    status: PreflightStatus::Fail,
+                    message: "JDC port is invalid".to_string(),
+                });
+            }
         } else {
-            results.push(PreflightResult {
-                status: PreflightStatus::Pass,
-                message: "Remote node ID is set".to_string(),
-            });
+            // Remote tunnel — need node ID
+            if self.remote_node_id.trim().is_empty() {
+                results.push(PreflightResult {
+                    status: PreflightStatus::Fail,
+                    message: "Remote node ID is empty".to_string(),
+                });
+            } else {
+                results.push(PreflightResult {
+                    status: PreflightStatus::Pass,
+                    message: "Remote node ID is set".to_string(),
+                });
+            }
         }
 
         // 2. Translator binary found
