@@ -54,3 +54,7 @@
 ## [2026-06-17] plan | "Iroh SV2 transport Translator↔JDC" → output/plan-iroh-sv2-transport-translator-jdc-2026-06-17.md (6 sources consulted, 4 decisions, 5 phases)
 
 ## [2026-06-17] ll | "JDC startup crash chain & operator stack bootstrap" → raw/notes/2026-06-17-ll-jdc-startup-stack.md (6 lessons, 0 articles updated)
+
+## [2026-06-17] query | "what size compute for Iroh Tunnel LNURL VPS" → answered from 3 articles (standard)
+
+## [2026-06-17] ll | "Braiins pool connectivity & key format unification" → raw/notes/2026-06-17-ll-braiins-pool-connectivity.md (2 lessons, 0 articles updated)
