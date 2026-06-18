@@ -190,7 +190,8 @@ impl DevEnvironment {
             self.config.translator.clone(),
             self.config.data_dir.clone(),
             self.config.jdc.port, // Connect translator to JDC
-        );
+        )
+        .with_ehash_hpub(wallet_hpub.clone());
         if self.config.solo_mode {
             translator = translator.with_solo_mode();
         }

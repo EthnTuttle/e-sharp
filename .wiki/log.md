@@ -58,3 +58,5 @@
 ## [2026-06-17] query | "what size compute for Iroh Tunnel LNURL VPS" → answered from 3 articles (standard)
 
 ## [2026-06-17] ll | "Braiins pool connectivity & key format unification" → raw/notes/2026-06-17-ll-braiins-pool-connectivity.md (2 lessons, 0 articles updated)
+
+## [2026-06-18] ll | "Share pipeline break & pool disconnect" → raw/notes/2026-06-18-ll-share-pipeline-pool-disconnect.md (5 lessons, 0 articles updated)

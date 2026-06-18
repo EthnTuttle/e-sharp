@@ -18,6 +18,8 @@ pub struct TranslatorService {
     data_dir: PathBuf,
     upstream_port: u16,
     solo_mode: bool,
+    /// Optional wallet hpub for ehash RegisterChannelPubkey.
+    ehash_hpub: Option<String>,
 }
 
 impl TranslatorService {
@@ -28,7 +30,14 @@ impl TranslatorService {
             data_dir,
             upstream_port,
             solo_mode: false,
+            ehash_hpub: None,
         }
+    }
+
+    /// Set the ehash hpub for RegisterChannelPubkey messages.
+    pub fn with_ehash_hpub(mut self, hpub: String) -> Self {
+        self.ehash_hpub = Some(hpub);
+        self
     }
 
     /// Configure for solo mining: lowers initial share difficulty to CPU-miner levels.
@@ -49,6 +58,11 @@ impl TranslatorService {
         // Note: In the new user_identity-based approach, each miner's username
         // (containing hpub) flows through as user_identity. aggregate_channels=false
         // ensures each miner gets their own upstream channel.
+        let ehash_hpub_line = match &self.ehash_hpub {
+            Some(hpub) => format!("ehash_hpub = \"{hpub}\""),
+            None => "# ehash_hpub not configured".to_string(),
+        };
+
         let config_content = format!(
             r#"# ehash-translator configuration for ehash-dev
 # SV1 downstream connection (miners connect here)
@@ -71,6 +85,9 @@ aggregate_channels = false
 # RegisterChannelPubkey to communicate the miner's hpub to JDC.
 supported_extensions = []
 required_extensions = []
+
+# Ehash public key for RegisterChannelPubkey (fallback when miner doesn't provide one)
+{ehash_hpub_line}
 
 # Difficulty settings
 [downstream_difficulty_config]
