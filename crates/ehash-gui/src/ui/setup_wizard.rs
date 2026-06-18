@@ -681,64 +681,121 @@ impl SetupWizard {
     }
 
     fn render_miner_connection(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Remote Pool Connection");
+        ui.heading("Upstream Connection");
         ui.add_space(8.0);
-        ui.label("Enter the connection details provided by your pool operator.");
+        ui.label("Choose how the translator connects to the pool.");
         ui.add_space(16.0);
 
-        egui::Grid::new("miner_conn_form")
-            .num_columns(2)
-            .spacing([12.0, 8.0])
-            .show(ui, |ui| {
-                ui.label("Node ID:");
-                ui.text_edit_singleline(&mut self.remote_node_id);
-                ui.end_row();
-
-                ui.label("Relay URL (optional):");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.remote_relay_url)
-                        .hint_text("(optional — uses default relays if empty)"),
-                );
-                ui.end_row();
-            });
-
-        ui.add_space(8.0);
-
-        ui.horizontal(|ui| {
-            if ui.button("Test Connection").clicked() {
-                self.remote_connection_status = AsyncStatus::InProgress;
-                self.actions.push(WizardAction::TestIrohConnection {
-                    node_id: self.remote_node_id.clone(),
-                    relay_url: self.remote_relay_url.clone(),
-                });
-            }
-
-            match &self.remote_connection_status {
-                AsyncStatus::Idle => {}
-                AsyncStatus::InProgress => {
-                    ui.spinner();
-                    ui.label("Connecting...");
-                }
-                AsyncStatus::Success(()) => {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(100, 200, 100),
-                        "Connected to pool",
-                    );
-                }
-                AsyncStatus::Failed(err) => {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(255, 100, 100),
-                        format!("Failed: {}", err),
-                    );
-                }
-            }
-        });
-
-        ui.add_space(12.0);
-        ui.colored_label(
-            egui::Color32::GRAY,
-            "Connectivity: Iroh tunnel (NAT traversal)",
+        // --- Upstream type selection ---
+        ui.radio_value(
+            &mut self.miner_upstream_selection,
+            0,
+            "Local JDC (ehash-jdc running on this machine)",
         );
+        ui.radio_value(
+            &mut self.miner_upstream_selection,
+            1,
+            "Remote pool via Iroh tunnel",
+        );
+
+        ui.add_space(16.0);
+
+        if self.miner_upstream_selection == 0 {
+            // --- Local JDC ---
+            ui.group(|ui| {
+                ui.strong("Local JDC Connection");
+                ui.add_space(8.0);
+                egui::Grid::new("miner_jdc_conn_form")
+                    .num_columns(2)
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("JDC port:");
+                        ui.text_edit_singleline(&mut self.miner_jdc_port);
+                        ui.end_row();
+
+                        ui.label("Authority pubkey:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.miner_jdc_authority_pubkey)
+                                .desired_width(450.0)
+                                .hint_text("(from JDC config)"),
+                        );
+                        ui.end_row();
+                    });
+
+                ui.add_space(8.0);
+                ui.colored_label(
+                    egui::Color32::GRAY,
+                    format!("Will connect to 127.0.0.1:{}", self.miner_jdc_port),
+                );
+            });
+        } else {
+            // --- Remote tunnel ---
+            ui.group(|ui| {
+                ui.strong("Remote Pool via Iroh Tunnel");
+                ui.add_space(8.0);
+                egui::Grid::new("miner_conn_form")
+                    .num_columns(2)
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("Node ID:");
+                        ui.text_edit_singleline(&mut self.remote_node_id);
+                        ui.end_row();
+
+                        ui.label("Relay URL (optional):");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.remote_relay_url)
+                                .hint_text("(optional — uses default relays if empty)"),
+                        );
+                        ui.end_row();
+
+                        ui.label("Pool authority pubkey:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.miner_upstream_authority_pubkey)
+                                .desired_width(450.0)
+                                .hint_text("(from pool operator)"),
+                        );
+                        ui.end_row();
+                    });
+
+                ui.add_space(8.0);
+
+                ui.horizontal(|ui| {
+                    if ui.button("Test Connection").clicked() {
+                        self.remote_connection_status = AsyncStatus::InProgress;
+                        self.actions.push(WizardAction::TestIrohConnection {
+                            node_id: self.remote_node_id.clone(),
+                            relay_url: self.remote_relay_url.clone(),
+                        });
+                    }
+
+                    match &self.remote_connection_status {
+                        AsyncStatus::Idle => {}
+                        AsyncStatus::InProgress => {
+                            ui.spinner();
+                            ui.label("Connecting...");
+                        }
+                        AsyncStatus::Success(()) => {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(100, 200, 100),
+                                "Connected to pool",
+                            );
+                        }
+                        AsyncStatus::Failed(err) => {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(255, 100, 100),
+                                format!("Failed: {}", err),
+                            );
+                        }
+                    }
+                });
+
+                ui.add_space(4.0);
+                ui.colored_label(
+                    egui::Color32::GRAY,
+                    "Connectivity: Iroh tunnel (NAT traversal)",
+                );
+            });
+        }
     }
 
     fn render_config(&mut self, ui: &mut egui::Ui) {
@@ -1241,56 +1298,6 @@ impl SetupWizard {
 
         ui.add_space(12.0);
 
-        // --- Upstream selection ---
-        egui::CollapsingHeader::new("Upstream Connection")
-            .default_open(true)
-            .show(ui, |ui| {
-                ui.add_space(4.0);
-                ui.label("Where should the translator send SV2 traffic?");
-                ui.add_space(8.0);
-
-                ui.radio_value(
-                    &mut self.miner_upstream_selection,
-                    0,
-                    "Local JDC (ehash-jdc running on this machine)",
-                );
-                ui.radio_value(
-                    &mut self.miner_upstream_selection,
-                    1,
-                    "Remote pool via Iroh tunnel",
-                );
-
-                ui.add_space(8.0);
-                egui::Grid::new("miner_upstream_grid")
-                    .num_columns(2)
-                    .spacing([12.0, 6.0])
-                    .show(ui, |ui| {
-                        if self.miner_upstream_selection == 0 {
-                            ui.label("JDC port:");
-                            ui.text_edit_singleline(&mut self.miner_jdc_port);
-                            ui.end_row();
-
-                            ui.label("JDC authority pubkey:");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.miner_jdc_authority_pubkey)
-                                    .desired_width(450.0)
-                                    .hint_text("(from your JDC config)"),
-                            );
-                            ui.end_row();
-                        } else {
-                            ui.label("Pool authority pubkey:");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.miner_upstream_authority_pubkey)
-                                    .desired_width(450.0)
-                                    .hint_text("(from pool operator)"),
-                            );
-                            ui.end_row();
-                        }
-                    });
-            });
-
-        ui.add_space(12.0);
-
         // --- Downstream (miner-facing) ---
         egui::CollapsingHeader::new("Downstream (Miner-Facing)")
             .default_open(false)
@@ -1619,7 +1626,11 @@ impl SetupWizard {
             WizardStep::Connection => match &self.role {
                 Some(Role::Operator) => self.bitcoind_status.is_success(),
                 Some(Role::Miner) => {
-                    !self.remote_node_id.is_empty()
+                    if self.miner_upstream_selection == 0 {
+                        self.miner_jdc_port.parse::<u16>().is_ok()
+                    } else {
+                        !self.remote_node_id.is_empty()
+                    }
                 }
                 None => false,
             },
