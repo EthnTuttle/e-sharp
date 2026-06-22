@@ -89,6 +89,8 @@ pub use keyset::{
 };
 pub use ldk::{Bolt12OfferInfo, Bolt12State};
 pub use mint::{calculate_ehash_amount, TrancheIssuance, EhashCdkMint, QuoteManager, QuoteRecord, EHASH_PAYMENT_METHOD, ehash_unit};
+pub use mint::epoch::{ShareEpochAccumulator, EpochFlush};
+use mint::quote::ShareAccepted;
 pub use sv2::{BlockFoundEvent, NoiseSv2Listener, ShareReport, Sv2Listener};
 
 use std::sync::Arc;
@@ -498,6 +500,43 @@ impl EhashMintDaemon {
         #[cfg(not(feature = "iroh-transport"))]
         let iroh_handle: Option<tokio::task::JoinHandle<()>> = None;
 
+        // Start epoch drain task — flushes accumulated shares to DB every 5s
+        let epoch_accumulator = self.quote_manager.epoch_accumulator();
+        let cdk_mint_for_epoch = Arc::clone(&cdk_mint);
+        let keyset_manager_for_epoch = Arc::clone(&self.keyset_manager);
+        let epoch_drain_handle = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(5));
+            loop {
+                interval.tick().await;
+                let flushes = {
+                    let mut acc = epoch_accumulator.write().await;
+                    acc.drain_ready(std::time::Instant::now())
+                };
+                if !flushes.is_empty() {
+                    let flush_count = flushes.len();
+                    let total_amount: u64 = flushes.iter().map(|f| f.total_amount).sum();
+
+                    // Record tranche amounts in keyset manager before committing
+                    // (already recorded per-share in process_shares, so skip here)
+
+                    match cdk_mint_for_epoch.batch_create_quotes(flushes).await {
+                        Ok(quotes) => {
+                            info!(
+                                quotes = quotes.len(),
+                                miners = flush_count,
+                                total_amount,
+                                "Epoch batch committed"
+                            );
+                        }
+                        Err(e) => {
+                            error!(error = %e, "Epoch batch commit failed");
+                        }
+                    }
+                    let _ = &keyset_manager_for_epoch;
+                }
+            }
+        });
+
         // Start periodic cleanup and maintenance task
         let cleanup_manager = self.quote_manager.clone();
         let maintenance_manager = self.keyset_manager.clone();
@@ -506,12 +545,12 @@ impl EhashMintDaemon {
             let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(maintenance_interval_secs));
             loop {
                 interval.tick().await;
-                
+
                 // Quote cleanup
                 cleanup_manager.cleanup_expired().await;
                 let stats = cleanup_manager.get_stats().await;
                 info!("Quote manager stats: {}", stats);
-                
+
                 // Keyset lifecycle maintenance
                 match maintenance_manager.run_maintenance().await {
                     Ok(report) => {
@@ -572,6 +611,7 @@ impl EhashMintDaemon {
 
         // Shutdown
         self.noise_listener.shutdown();
+        epoch_drain_handle.abort();
         cleanup_handle.abort();
 
         info!("ehash-mint daemon stopped");
@@ -588,28 +628,52 @@ impl EhashMintDaemon {
 
         while let Ok(event) = share_rx.recv().await {
             match quote_manager.process_share(&event.report).await {
-                Ok(record) => {
-                    info!(
+                Ok(ShareAccepted::Queued { amount, tranche_index }) => {
+                    debug!(
                         connection_id = event.connection_id,
-                        quote_id = %record.quote_id,
-                        amount = record.amount,
-                        block_found = record.block_found,
-                        "Created quote for share"
+                        amount,
+                        tranche_index,
+                        block_found = event.report.block_found,
+                        "Share queued in epoch"
                     );
 
-                    // Record issued tokens in keyset lifecycle for the correct tranche
                     if let Err(e) = keyset_manager
-                        .record_issued_for_tranche(record.tranche_index, record.amount)
+                        .record_issued_for_tranche(tranche_index, amount)
                         .await
                     {
                         warn!(
                             connection_id = event.connection_id,
-                            tranche_index = record.tranche_index,
-                            amount = record.amount,
+                            tranche_index,
+                            amount,
                             error = %e,
                             "Failed to record issued tokens in keyset manager"
                         );
                     }
+                }
+                Ok(ShareAccepted::AccumulatedAndFlushed { amount }) => {
+                    debug!(
+                        connection_id = event.connection_id,
+                        amount,
+                        "Sub-floor threshold crossed, Iron entry queued"
+                    );
+
+                    if let Err(e) = keyset_manager
+                        .record_issued_for_tranche(0, amount)
+                        .await
+                    {
+                        warn!(
+                            connection_id = event.connection_id,
+                            amount,
+                            error = %e,
+                            "Failed to record sub-floor issued tokens"
+                        );
+                    }
+                }
+                Ok(ShareAccepted::Accumulated) => {
+                    debug!(
+                        connection_id = event.connection_id,
+                        "Share accumulated in sub-floor buffer"
+                    );
                 }
                 Err(Error::DuplicateShare(hash)) => {
                     warn!(

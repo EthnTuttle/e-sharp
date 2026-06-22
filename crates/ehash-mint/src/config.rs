@@ -469,7 +469,7 @@ pub fn default_tranches() -> Vec<TrancheConfig> {
     vec![TrancheConfig {
         floor: 0.0,
         ceiling: 1.0,
-        base_reward: 1_000_000,
+        base_reward: 100_000,
         weight: 1,
     }]
 }

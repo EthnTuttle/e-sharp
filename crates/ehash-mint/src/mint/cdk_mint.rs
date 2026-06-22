@@ -6,6 +6,7 @@
 use crate::config::{MintConfig, TrancheConfig};
 use crate::error::{Error, Result};
 use crate::mint::amount::{calculate_ehash_amount, TrancheIssuance};
+use crate::mint::epoch::EpochFlush;
 use crate::mint::melt::EhashMeltPayment;
 use crate::sv2::listener::ShareReportData;
 
@@ -294,6 +295,92 @@ impl EhashCdkMint {
     /// Use this to call `set_keyset_manager()` after the `KeysetLifecycleManager` is available.
     pub fn melt_payment(&self) -> &Arc<EhashMeltPayment> {
         &self.melt_payment
+    }
+
+    /// Create quotes for a batch of epoch flushes in a single transaction.
+    ///
+    /// This is the batched counterpart to `process_share` — instead of one
+    /// transaction per share, it commits all accumulated shares in one go.
+    pub async fn batch_create_quotes(&self, flushes: Vec<EpochFlush>) -> Result<Vec<MintQuote>> {
+        if flushes.is_empty() {
+            return Ok(vec![]);
+        }
+
+        let unit = ehash_unit();
+        let now = unix_time();
+        let expiry = now + self.config.quote_expiry_secs;
+
+        let localstore = self.mint.localstore();
+        let mut tx = localstore
+            .begin_transaction()
+            .await
+            .map_err(|e| Error::Database(e.to_string()))?;
+
+        let mut quotes = Vec::with_capacity(flushes.len());
+
+        for flush in &flushes {
+            let miner_pubkey = parse_compressed_pubkey(&flush.pubkey)
+                .ok_or_else(|| Error::InvalidPubkey(flush.pubkey_hex.clone()))?;
+
+            let request_id = flush
+                .share_hashes
+                .first()
+                .map(|h| format!("ehash:batch:{}", h))
+                .unwrap_or_else(|| "ehash:batch:empty".to_string());
+
+            let typed_amount = Amount::new(flush.total_amount, unit.clone());
+            let zero_amount = Amount::new(0, unit.clone());
+            let quote = MintQuote::new(
+                None,
+                request_id,
+                unit.clone(),
+                Some(typed_amount.clone()),
+                expiry,
+                PaymentIdentifier::CustomId(
+                    flush.share_hashes.first().cloned().unwrap_or_default(),
+                ),
+                Some(miner_pubkey),
+                zero_amount.clone(),
+                zero_amount,
+                PaymentMethod::Custom(EHASH_PAYMENT_METHOD.to_string()),
+                now,
+                vec![],
+                vec![],
+                if flush.block_found {
+                    Some(serde_json::json!({"block_found": true, "batch_size": flush.share_hashes.len()}))
+                } else {
+                    Some(serde_json::json!({"batch_size": flush.share_hashes.len()}))
+                },
+            );
+
+            let mut acquired = tx
+                .add_mint_quote(quote)
+                .await
+                .map_err(|e| Error::Database(e.to_string()))?;
+
+            let payment_id = flush.share_hashes.first().cloned().unwrap_or_default();
+            acquired
+                .add_payment(typed_amount, payment_id, Some(now))
+                .map_err(|e| Error::QuoteCreation(e.to_string()))?;
+
+            tx.update_mint_quote(&mut acquired)
+                .await
+                .map_err(|e| Error::Database(e.to_string()))?;
+
+            quotes.push(acquired.inner());
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| Error::Database(e.to_string()))?;
+
+        info!(
+            count = quotes.len(),
+            total_amount = flushes.iter().map(|f| f.total_amount).sum::<u64>(),
+            "Batch committed epoch quotes"
+        );
+
+        Ok(quotes)
     }
 
     /// Rotate the ehash keyset.

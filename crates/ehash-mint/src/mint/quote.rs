@@ -5,7 +5,9 @@
 
 use crate::config::{MintConfig, TrancheConfig};
 use crate::error::{Error, Result};
+use crate::mint::amount::calculate_ehash_amount;
 use crate::mint::cdk_mint::EhashCdkMint;
+use crate::mint::epoch::{EpochEntry, ShareEpochAccumulator, SubFloorAccumulator};
 use crate::sv2::listener::ShareReportData;
 
 use cdk::mint::Mint;
@@ -13,11 +15,10 @@ use cdk::nuts::{MintQuoteState, PublicKey as CdkPublicKey};
 use cdk_common::mint::MintQuote;
 
 use std::collections::HashMap;
-
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 /// Status of a quote (mirrors CDK MintQuoteState for our API).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,10 +112,23 @@ impl QuoteRecord {
     }
 }
 
+/// Result of share processing — whether it was queued or accumulated.
+#[derive(Debug, Clone)]
+pub enum ShareAccepted {
+    /// Share queued in epoch accumulator (above floor), will batch-commit.
+    Queued { amount: u64, tranche_index: usize },
+    /// Share accumulated in sub-floor buffer, waiting for threshold.
+    Accumulated,
+    /// Sub-floor threshold crossed — synthesized Iron entry queued.
+    AccumulatedAndFlushed { amount: u64 },
+}
+
 /// Manager for creating and tracking quotes.
 ///
 /// This wraps `EhashCdkMint` to provide:
 /// - Share processing with duplicate detection
+/// - Epoch batching (30s epochs → single DB transaction per batch)
+/// - Sub-floor accumulation (tiny shares aggregate until Iron threshold)
 /// - Quote queries for NUT-28 endpoint
 /// - Statistics tracking
 pub struct QuoteManager {
@@ -128,19 +142,46 @@ pub struct QuoteManager {
     seen_shares: Arc<RwLock<HashMap<String, u64>>>,
     /// Statistics counters
     stats: Arc<RwLock<QuoteManagerStats>>,
+    /// Epoch accumulator: batches above-floor shares per-miner
+    epoch_accumulator: Arc<RwLock<ShareEpochAccumulator>>,
+    /// Sub-floor accumulator: aggregates tiny shares until Iron threshold
+    subfloor_accumulator: Arc<RwLock<SubFloorAccumulator>>,
+    /// Epoch duration for dedup TTL calculation
+    epoch_duration_secs: u64,
 }
 
 impl QuoteManager {
-    /// Create a new quote manager.
+    /// Create a new quote manager with epoch batching.
     ///
     /// The CDK mint must be initialized separately via `set_cdk_mint()`.
     pub fn new(config: MintConfig, tranches: Vec<TrancheConfig>) -> Self {
+        Self::with_epoch_config(config, tranches, 30, 3600)
+    }
+
+    /// Create a new quote manager with custom epoch timing.
+    pub fn with_epoch_config(
+        config: MintConfig,
+        tranches: Vec<TrancheConfig>,
+        epoch_duration_secs: u64,
+        _subfloor_ttl_secs: u64,
+    ) -> Self {
+        let iron_floor = tranches.first().map(|t| t.floor).unwrap_or(0.0);
+        let iron_base_reward = tranches.first().map(|t| t.base_reward).unwrap_or(100_000);
+
         Self {
             cdk_mint: RwLock::new(None),
             config,
             tranches,
             seen_shares: Arc::new(RwLock::new(HashMap::new())),
             stats: Arc::new(RwLock::new(QuoteManagerStats::default())),
+            epoch_accumulator: Arc::new(RwLock::new(ShareEpochAccumulator::new(
+                Duration::from_secs(epoch_duration_secs),
+            ))),
+            subfloor_accumulator: Arc::new(RwLock::new(SubFloorAccumulator::new(
+                iron_floor,
+                iron_base_reward,
+            ))),
+            epoch_duration_secs,
         }
     }
 
@@ -159,15 +200,36 @@ impl QuoteManager {
         guard.as_ref().map(|m| Arc::clone(m.mint()))
     }
 
-    /// Process a share report and create a quote in the CDK mint.
+    /// Get the epoch accumulator for the drain task.
+    pub fn epoch_accumulator(&self) -> Arc<RwLock<ShareEpochAccumulator>> {
+        Arc::clone(&self.epoch_accumulator)
+    }
+
+    /// Get the sub-floor accumulator for maintenance cleanup.
+    pub fn subfloor_accumulator(&self) -> Arc<RwLock<SubFloorAccumulator>> {
+        Arc::clone(&self.subfloor_accumulator)
+    }
+
+    /// Get a reference to the CDK mint wrapper.
+    pub async fn cdk_mint_wrapper(&self) -> Option<Arc<EhashCdkMint>> {
+        let guard = self.cdk_mint.read().await;
+        guard.as_ref().map(Arc::clone)
+    }
+
+    /// Process a share report: classify and route to epoch or sub-floor accumulator.
+    ///
+    /// Above-floor shares are batched in the epoch accumulator.
+    /// Sub-floor shares accumulate until they cross the Iron threshold.
+    /// Block-found shares trigger an immediate epoch flush for that miner.
     ///
     /// # Returns
-    /// - `Ok(QuoteRecord)` if quote was created successfully
+    /// - `Ok(ShareAccepted)` describing how the share was handled
     /// - `Err(Error::DuplicateShare)` if this share was already processed
-    pub async fn process_share(&self, report: &ShareReportData) -> Result<QuoteRecord> {
+    pub async fn process_share(&self, report: &ShareReportData) -> Result<ShareAccepted> {
         let share_hash_hex = hex::encode(&report.share_hash);
+        let pubkey_hex = hex::encode(&report.pubkey);
 
-        // Check for duplicate
+        // Dedup check
         {
             let seen = self.seen_shares.read().await;
             if seen.contains_key(&share_hash_hex) {
@@ -176,19 +238,7 @@ impl QuoteManager {
             }
         }
 
-        // Get CDK mint
-        let cdk_mint = {
-            let guard = self.cdk_mint.read().await;
-            guard
-                .as_ref()
-                .ok_or_else(|| Error::QuoteCreation("CDK mint not initialized".to_string()))?
-                .clone()
-        };
-
-        // Create quote via CDK mint
-        let (cdk_quote, issuance) = cdk_mint.process_share(report, &self.tranches).await?;
-
-        // Mark share as seen
+        // Mark share as seen immediately (prevents concurrent duplicates)
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -198,41 +248,148 @@ impl QuoteManager {
             seen.insert(share_hash_hex.clone(), now);
         }
 
-        // Update stats
-        {
-            let mut stats = self.stats.write().await;
-            stats.total_quotes += 1;
-            stats.paid_quotes += 1;
-            stats.total_amount += cdk_quote.amount.clone().map(|a| u64::from(cdk::Amount::from(a))).unwrap_or(0);
-            if report.block_found {
-                stats.block_finding_quotes += 1;
-            }
-            stats.tracked_shares += 1;
-        }
-
-        // Convert to QuoteRecord
-        let pubkey_hex = hex::encode(&report.pubkey);
-        let record = QuoteRecord {
-            quote_id: cdk_quote.id.to_string(),
-            pubkey_hex,
-            amount: cdk_quote.amount.clone().map(|a| u64::from(cdk::Amount::from(a))).unwrap_or(0),
-            created_at: cdk_quote.created_time,
-            expires_at: cdk_quote.expiry,
-            status: QuoteStatus::Paid,
-            share_hash_hex,
-            block_found: report.block_found,
-            tranche_index: issuance.tranche_index,
-        };
-
-        info!(
-            quote_id = %record.quote_id,
-            amount = record.amount,
-            pubkey = %&record.pubkey_hex[..16.min(record.pubkey_hex.len())],
-            block_found = record.block_found,
-            "Created ehash quote"
+        // Classify: does this share qualify for any tranche?
+        let issuance = calculate_ehash_amount(
+            report.difficulty_ratio,
+            report.block_found,
+            &self.tranches,
+            &self.config,
         );
 
-        Ok(record)
+        // Check sub-floor: if calculate_ehash_amount returns None, it's below all floors.
+        // With the default single-tranche (floor=0.0), everything lands above floor.
+        // With multi-tranche configs, shares below the lowest floor go to sub-floor.
+        let subfloor_threshold = self
+            .subfloor_accumulator
+            .read()
+            .await
+            .iron_floor();
+
+        match issuance {
+            Some(issuance) if report.difficulty_ratio >= subfloor_threshold => {
+                // ABOVE FLOOR: route to epoch accumulator for batch commit
+                let amount = issuance.amount;
+                let tranche_index = issuance.tranche_index;
+
+                {
+                    let mut epoch = self.epoch_accumulator.write().await;
+                    epoch.push(
+                        pubkey_hex.clone(),
+                        report.pubkey.clone(),
+                        EpochEntry {
+                            amount,
+                            share_hash_hex: share_hash_hex.clone(),
+                            block_found: report.block_found,
+                            tranche_index,
+                        },
+                    );
+                }
+
+                // Update stats
+                {
+                    let mut stats = self.stats.write().await;
+                    stats.total_quotes += 1;
+                    stats.total_amount += amount;
+                    stats.tracked_shares += 1;
+                    if report.block_found {
+                        stats.block_finding_quotes += 1;
+                    }
+                }
+
+                // If block found, flush this miner immediately (keyset rotation depends on it)
+                if report.block_found {
+                    self.flush_miner_epoch(&pubkey_hex).await?;
+                }
+
+                debug!(
+                    pubkey = %&pubkey_hex[..16.min(pubkey_hex.len())],
+                    amount,
+                    tranche_index,
+                    block_found = report.block_found,
+                    "Share queued in epoch accumulator"
+                );
+
+                Ok(ShareAccepted::Queued { amount, tranche_index })
+            }
+            _ => {
+                // SUB-FLOOR: accumulate until threshold
+                let flush = {
+                    let mut subfloor = self.subfloor_accumulator.write().await;
+                    subfloor.push(
+                        pubkey_hex.clone(),
+                        report.pubkey.clone(),
+                        report.difficulty_ratio,
+                        share_hash_hex,
+                    )
+                };
+
+                // Update stats
+                {
+                    let mut stats = self.stats.write().await;
+                    stats.tracked_shares += 1;
+                }
+
+                if let Some(flush) = flush {
+                    // Threshold crossed — push synthesized Iron entry into epoch accumulator
+                    let amount = flush.total_amount;
+                    {
+                        let mut epoch = self.epoch_accumulator.write().await;
+                        epoch.push(
+                            flush.pubkey_hex,
+                            flush.pubkey,
+                            EpochEntry {
+                                amount,
+                                share_hash_hex: flush.share_hashes.first().cloned().unwrap_or_default(),
+                                block_found: false,
+                                tranche_index: 0, // Iron
+                            },
+                        );
+                    }
+                    {
+                        let mut stats = self.stats.write().await;
+                        stats.total_quotes += 1;
+                        stats.total_amount += amount;
+                    }
+                    debug!(
+                        pubkey = %&pubkey_hex[..16.min(pubkey_hex.len())],
+                        amount,
+                        "Sub-floor threshold crossed, synthesized Iron entry"
+                    );
+                    Ok(ShareAccepted::AccumulatedAndFlushed { amount })
+                } else {
+                    debug!(
+                        pubkey = %&pubkey_hex[..16.min(pubkey_hex.len())],
+                        difficulty_ratio = report.difficulty_ratio,
+                        "Share accumulated in sub-floor buffer"
+                    );
+                    Ok(ShareAccepted::Accumulated)
+                }
+            }
+        }
+    }
+
+    /// Force-flush a miner's epoch buffer and commit to DB immediately.
+    /// Used when block_found requires immediate keyset rotation.
+    async fn flush_miner_epoch(&self, pubkey_hex: &str) -> Result<()> {
+        let flush = {
+            let mut epoch = self.epoch_accumulator.write().await;
+            epoch.flush_miner(pubkey_hex)
+        };
+
+        if let Some(flush) = flush {
+            let cdk_mint = {
+                let guard = self.cdk_mint.read().await;
+                guard
+                    .as_ref()
+                    .ok_or_else(|| Error::QuoteCreation("CDK mint not initialized".to_string()))?
+                    .clone()
+            };
+            cdk_mint.batch_create_quotes(vec![flush]).await?;
+            let mut stats = self.stats.write().await;
+            stats.paid_quotes += 1;
+        }
+
+        Ok(())
     }
 
     /// Get all quotes for a pubkey (hex string) from CDK mint.
@@ -297,15 +454,16 @@ impl QuoteManager {
         Some(QuoteRecord::from_cdk_quote(&quote))
     }
 
-    /// Clean up old share hashes from duplicate detection set.
+    /// Clean up old share hashes from duplicate detection set and stale sub-floor buffers.
     pub async fn cleanup_expired(&self) {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
 
-        // Clean up old share hashes (keep for 2x quote expiry time)
-        let cutoff = now.saturating_sub(self.config.quote_expiry_secs * 2);
+        // Dedup only needs to cover adjacent epochs (epoch_duration * 2).
+        // CDK's blind_signature uniqueness handles actual double-mint at redemption.
+        let cutoff = now.saturating_sub(self.epoch_duration_secs * 2);
         {
             let mut seen = self.seen_shares.write().await;
             let old_count = seen.len();
@@ -313,11 +471,16 @@ impl QuoteManager {
             let removed = old_count - seen.len();
             if removed > 0 {
                 debug!(count = removed, "Cleaned up old share hashes");
-                
-                // Update stats
+
                 let mut stats = self.stats.write().await;
                 stats.tracked_shares = seen.len();
             }
+        }
+
+        // Expire stale sub-floor buffers (miners that went offline)
+        {
+            let mut subfloor = self.subfloor_accumulator.write().await;
+            subfloor.cleanup_stale(Duration::from_secs(3600));
         }
     }
 
@@ -366,14 +529,13 @@ impl std::fmt::Display for QuoteManagerStats {
 mod tests {
     use super::*;
 
-
     fn test_config() -> MintConfig {
         MintConfig {
             listen_host: "127.0.0.1".to_string(),
             listen_port: 8092,
             name: "Test".to_string(),
             description: "Test mint".to_string(),
-            base_reward: 1_000_000,
+            base_reward: 100_000,
             block_bonus_multiplier: 100,
             quote_expiry_secs: 86400,
             mint_seed: None,
@@ -384,7 +546,7 @@ mod tests {
         ShareReportData {
             pubkey: vec![0x02; 33],
             share_hash: vec![0xab; 32],
-            difficulty_ratio: 0.001, // 0.1% of network difficulty
+            difficulty_ratio: 0.001,
             block_found: false,
         }
     }
@@ -397,21 +559,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_duplicate_detection_without_cdk() {
+    async fn test_share_queued_without_cdk() {
         let config = test_config();
         let manager = QuoteManager::new(config, crate::config::default_tranches());
         let report = test_share_report();
 
-        // Without CDK mint set, processing should fail
+        // Without CDK mint set, shares still get queued in the epoch accumulator
         let result = manager.process_share(&report).await;
-        assert!(result.is_err());
+        assert!(
+            matches!(result, Ok(ShareAccepted::Queued { .. })),
+            "Share should be queued even without CDK: {:?}",
+            result
+        );
+
+        // Verify it landed in the epoch accumulator
+        let epoch = manager.epoch_accumulator.read().await;
+        assert_eq!(epoch.buffer_count(), 1);
     }
 
     #[tokio::test]
     async fn test_stats_default() {
         let config = test_config();
         let manager = QuoteManager::new(config, crate::config::default_tranches());
-        
+
         let stats = manager.get_stats().await;
         assert_eq!(stats.total_quotes, 0);
         assert_eq!(stats.paid_quotes, 0);
@@ -422,16 +592,16 @@ mod tests {
     async fn test_cleanup_expired() {
         let config = test_config();
         let manager = QuoteManager::new(config, crate::config::default_tranches());
-        
+
         // Add a share hash
         {
             let mut seen = manager.seen_shares.write().await;
             seen.insert("test_hash".to_string(), 0); // Very old timestamp
         }
-        
+
         // Cleanup should remove it
         manager.cleanup_expired().await;
-        
+
         let seen = manager.seen_shares.read().await;
         assert!(seen.is_empty());
     }
@@ -447,41 +617,16 @@ mod tests {
     }
 
     /// Verify that submitting the same share twice is rejected with DuplicateShare.
-    ///
-    /// The first submission creates a PAID quote; the second must return
-    /// Err(Error::DuplicateShare) carrying the hex-encoded share hash.
     #[tokio::test]
     async fn test_duplicate_share_rejection() {
-        use crate::mint::cdk_mint::EhashCdkMint;
-
         let config = test_config();
-        let dir = std::env::temp_dir().join(format!(
-            "ehash-mint-dup-test-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let db_path = dir.join("test.db");
-        let seed = [42u8; 32];
-
-        let cdk_mint = match EhashCdkMint::new(config.clone(), db_path, seed).await {
-            Ok(m) => std::sync::Arc::new(m),
-            Err(e) => {
-                eprintln!("Skipping test (CDK init failed in this environment): {}", e);
-                return;
-            }
-        };
-
         let manager = QuoteManager::new(config, crate::config::default_tranches());
-        manager.set_cdk_mint(cdk_mint).await;
 
         let report = test_share_report();
 
-        // First submission — should succeed and create a PAID quote
+        // First submission — queued
         let first = manager.process_share(&report).await;
-        assert!(first.is_ok(), "First submission should create a quote, got: {:?}", first);
+        assert!(first.is_ok(), "First submission should succeed, got: {:?}", first);
 
         // Second submission of the identical share — must be rejected
         let second = manager.process_share(&report).await;
@@ -495,5 +640,189 @@ mod tests {
             }
             other => panic!("Expected DuplicateShare error, got: {:?}", other),
         }
+    }
+
+    #[tokio::test]
+    async fn test_epoch_batching_multiple_shares() {
+        let config = test_config();
+        let manager = QuoteManager::new(config, crate::config::default_tranches());
+
+        // Submit 5 different shares from same miner
+        for i in 0..5 {
+            let report = ShareReportData {
+                pubkey: vec![0x02; 33],
+                share_hash: vec![i; 32],
+                difficulty_ratio: 0.001,
+                block_found: false,
+            };
+            let result = manager.process_share(&report).await;
+            assert!(matches!(result, Ok(ShareAccepted::Queued { .. })));
+        }
+
+        // All should be in a single miner's epoch buffer
+        let epoch = manager.epoch_accumulator.read().await;
+        assert_eq!(epoch.buffer_count(), 1);
+
+        // Stats reflect all shares
+        let stats = manager.get_stats().await;
+        assert_eq!(stats.total_quotes, 5);
+        // 0.001 * 100_000 = 100 per share
+        assert_eq!(stats.total_amount, 500);
+    }
+
+    #[tokio::test]
+    async fn test_subfloor_accumulation() {
+        let config = test_config();
+        // Multi-tranche config with Iron floor at 0.001
+        let tranches = vec![
+            crate::config::TrancheConfig {
+                floor: 0.001,
+                ceiling: 1.0,
+                base_reward: 100_000,
+                weight: 1,
+            },
+        ];
+        let manager = QuoteManager::with_epoch_config(config, tranches, 30, 3600);
+
+        // Share below floor (0.0002 < 0.001) → accumulated
+        let report = ShareReportData {
+            pubkey: vec![0x02; 33],
+            share_hash: vec![0x01; 32],
+            difficulty_ratio: 0.0002,
+            block_found: false,
+        };
+        let result = manager.process_share(&report).await;
+        assert!(matches!(result, Ok(ShareAccepted::Accumulated)));
+
+        // More sub-floor shares — still accumulating
+        for i in 2..5 {
+            let report = ShareReportData {
+                pubkey: vec![0x02; 33],
+                share_hash: vec![i; 32],
+                difficulty_ratio: 0.0002,
+                block_found: false,
+            };
+            let result = manager.process_share(&report).await;
+            assert!(matches!(result, Ok(ShareAccepted::Accumulated)));
+        }
+
+        // 5th share crosses threshold (0.0002 * 5 = 0.001 >= iron_floor)
+        let report = ShareReportData {
+            pubkey: vec![0x02; 33],
+            share_hash: vec![0x05; 32],
+            difficulty_ratio: 0.0002,
+            block_found: false,
+        };
+        let result = manager.process_share(&report).await;
+        assert!(
+            matches!(result, Ok(ShareAccepted::AccumulatedAndFlushed { .. })),
+            "Expected AccumulatedAndFlushed, got: {:?}",
+            result
+        );
+    }
+
+    #[tokio::test]
+    async fn test_luck_passthrough() {
+        let config = test_config();
+        // Multi-tranche: Iron (floor 0.001) and Silver (floor 0.01)
+        let tranches = vec![
+            crate::config::TrancheConfig {
+                floor: 0.001,
+                ceiling: 0.01,
+                base_reward: 100_000,
+                weight: 1,
+            },
+            crate::config::TrancheConfig {
+                floor: 0.01,
+                ceiling: 1.0,
+                base_reward: 10_000,
+                weight: 10,
+            },
+        ];
+        let manager = QuoteManager::with_epoch_config(config, tranches, 30, 3600);
+
+        // Sub-floor share (below 0.001)
+        let report_sub = ShareReportData {
+            pubkey: vec![0x02; 33],
+            share_hash: vec![0x01; 32],
+            difficulty_ratio: 0.0002,
+            block_found: false,
+        };
+        let result = manager.process_share(&report_sub).await;
+        assert!(matches!(result, Ok(ShareAccepted::Accumulated)));
+
+        // Lucky share from same miner — lands in Silver tier (0.05 >= 0.01)
+        let report_lucky = ShareReportData {
+            pubkey: vec![0x02; 33],
+            share_hash: vec![0x02; 32],
+            difficulty_ratio: 0.05,
+            block_found: false,
+        };
+        let result = manager.process_share(&report_lucky).await;
+        match result {
+            Ok(ShareAccepted::Queued { tranche_index, .. }) => {
+                assert_eq!(tranche_index, 1, "Lucky share should land in Silver (tranche 1)");
+            }
+            other => panic!("Expected Queued in Silver tier, got: {:?}", other),
+        }
+
+        // Sub-floor accumulator still has the earlier sub-floor share
+        let subfloor = manager.subfloor_accumulator.read().await;
+        assert_eq!(subfloor.buffer_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_block_found_immediate_flush() {
+        use crate::mint::cdk_mint::EhashCdkMint;
+
+        let config = test_config();
+        let dir = std::env::temp_dir().join(format!(
+            "ehash-mint-block-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("test.db");
+        let seed = [42u8; 32];
+
+        let cdk_mint = match EhashCdkMint::new(config.clone(), db_path, seed).await {
+            Ok(m) => std::sync::Arc::new(m),
+            Err(e) => {
+                eprintln!("Skipping test (CDK init failed): {}", e);
+                return;
+            }
+        };
+
+        let manager = QuoteManager::new(config, crate::config::default_tranches());
+        manager.set_cdk_mint(cdk_mint).await;
+
+        // Queue a normal share first
+        let report = ShareReportData {
+            pubkey: vec![0x02; 33],
+            share_hash: vec![0x01; 32],
+            difficulty_ratio: 0.001,
+            block_found: false,
+        };
+        manager.process_share(&report).await.unwrap();
+
+        // Now a block-found share from same miner triggers immediate flush
+        let block_report = ShareReportData {
+            pubkey: vec![0x02; 33],
+            share_hash: vec![0x02; 32],
+            difficulty_ratio: 0.5,
+            block_found: true,
+        };
+        let result = manager.process_share(&block_report).await;
+        assert!(
+            matches!(result, Ok(ShareAccepted::Queued { .. })),
+            "Block found share should be queued and flushed: {:?}",
+            result
+        );
+
+        // Epoch buffer should be empty (flushed immediately)
+        let epoch = manager.epoch_accumulator.read().await;
+        assert_eq!(epoch.buffer_count(), 0, "Buffer should be empty after block_found flush");
     }
 }

@@ -9,10 +9,12 @@
 
 pub mod amount;
 pub mod cdk_mint;
+pub mod epoch;
 pub mod melt;
 pub mod quote;
 
 pub use amount::{calculate_ehash_amount, AmountCalculation, TrancheIssuance};
 pub use cdk_mint::{ehash_unit, EhashCdkMint, EHASH_PAYMENT_METHOD};
+pub use epoch::{EpochEntry, EpochFlush, ShareEpochAccumulator, SubFloorAccumulator, SubFloorFlush};
 pub use melt::EhashMeltPayment;
-pub use quote::{QuoteManager, QuoteRecord, QuoteStatus};
+pub use quote::{QuoteManager, QuoteRecord, QuoteStatus, ShareAccepted};

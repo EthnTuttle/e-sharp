@@ -1,0 +1,386 @@
+//! Share epoch batching and sub-floor accumulation.
+//!
+//! Reduces database write pressure by aggregating shares into periodic batches:
+//! - ShareEpochAccumulator: batches all above-floor shares per-miner into 30s epochs
+//! - SubFloorAccumulator: accumulates tiny shares until they cross the Iron floor threshold
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+/// Batches above-floor shares per-miner into time-bounded epochs.
+/// Drains every epoch_duration into a single quote per miner.
+pub struct ShareEpochAccumulator {
+    buffers: HashMap<String, EpochBuffer>,
+    epoch_duration: Duration,
+}
+
+struct EpochBuffer {
+    entries: Vec<EpochEntry>,
+    epoch_start: Instant,
+    total_amount: u64,
+    block_found: bool,
+    pubkey: Vec<u8>,
+}
+
+/// A single above-floor share pushed into the epoch buffer.
+pub struct EpochEntry {
+    pub amount: u64,
+    pub share_hash_hex: String,
+    pub block_found: bool,
+    pub tranche_index: usize,
+}
+
+/// Result of draining an epoch buffer for one miner.
+pub struct EpochFlush {
+    pub pubkey_hex: String,
+    pub pubkey: Vec<u8>,
+    pub total_amount: u64,
+    pub share_hashes: Vec<String>,
+    pub block_found: bool,
+    /// Per-tranche amount breakdown for keyset lifecycle tracking.
+    pub tranche_amounts: Vec<(usize, u64)>,
+}
+
+impl ShareEpochAccumulator {
+    pub fn new(epoch_duration: Duration) -> Self {
+        Self {
+            buffers: HashMap::new(),
+            epoch_duration,
+        }
+    }
+
+    pub fn push(&mut self, pubkey_hex: String, pubkey: Vec<u8>, entry: EpochEntry) {
+        let buffer = self.buffers.entry(pubkey_hex).or_insert_with(|| EpochBuffer {
+            entries: Vec::new(),
+            epoch_start: Instant::now(),
+            total_amount: 0,
+            block_found: false,
+            pubkey,
+        });
+        buffer.total_amount += entry.amount;
+        buffer.block_found |= entry.block_found;
+        buffer.entries.push(entry);
+    }
+
+    /// Drain all miner buffers whose epoch has elapsed.
+    pub fn drain_ready(&mut self, now: Instant) -> Vec<EpochFlush> {
+        let epoch_duration = self.epoch_duration;
+        let ready_keys: Vec<String> = self
+            .buffers
+            .iter()
+            .filter(|(_, buf)| now.duration_since(buf.epoch_start) >= epoch_duration)
+            .map(|(k, _)| k.clone())
+            .collect();
+
+        let mut flushes = Vec::with_capacity(ready_keys.len());
+        for key in ready_keys {
+            if let Some(buffer) = self.buffers.remove(&key) {
+                flushes.push(Self::make_flush(key, buffer));
+            }
+        }
+        flushes
+    }
+
+    /// Force-flush a specific miner (used on block_found for immediate commit).
+    pub fn flush_miner(&mut self, pubkey_hex: &str) -> Option<EpochFlush> {
+        let buffer = self.buffers.remove(pubkey_hex)?;
+        Some(Self::make_flush(pubkey_hex.to_string(), buffer))
+    }
+
+    fn make_flush(pubkey_hex: String, buffer: EpochBuffer) -> EpochFlush {
+        let mut tranche_map: HashMap<usize, u64> = HashMap::new();
+        let mut share_hashes = Vec::with_capacity(buffer.entries.len());
+        for entry in &buffer.entries {
+            *tranche_map.entry(entry.tranche_index).or_insert(0) += entry.amount;
+            share_hashes.push(entry.share_hash_hex.clone());
+        }
+        EpochFlush {
+            pubkey_hex,
+            pubkey: buffer.pubkey,
+            total_amount: buffer.total_amount,
+            share_hashes,
+            block_found: buffer.block_found,
+            tranche_amounts: tranche_map.into_iter().collect(),
+        }
+    }
+
+    pub fn buffer_count(&self) -> usize {
+        self.buffers.len()
+    }
+}
+
+/// Accumulates sub-floor shares per-miner until they cross the Iron threshold.
+/// When threshold is crossed, produces a synthesized Iron-tier entry.
+pub struct SubFloorAccumulator {
+    buffers: HashMap<String, SubFloorBuffer>,
+    iron_floor: f64,
+    iron_base_reward: u64,
+}
+
+struct SubFloorBuffer {
+    accumulated_ratio: f64,
+    share_hashes: Vec<String>,
+    pubkey: Vec<u8>,
+    last_update: Instant,
+}
+
+/// Result of a sub-floor threshold crossing.
+pub struct SubFloorFlush {
+    pub pubkey_hex: String,
+    pub pubkey: Vec<u8>,
+    pub total_amount: u64,
+    pub share_hashes: Vec<String>,
+}
+
+impl SubFloorAccumulator {
+    pub fn new(iron_floor: f64, iron_base_reward: u64) -> Self {
+        Self {
+            buffers: HashMap::new(),
+            iron_floor,
+            iron_base_reward,
+        }
+    }
+
+    /// Add a sub-floor share's difficulty_ratio to the miner's accumulator.
+    /// Returns Some if the accumulated ratio crosses the iron_floor threshold.
+    pub fn push(
+        &mut self,
+        pubkey_hex: String,
+        pubkey: Vec<u8>,
+        difficulty_ratio: f64,
+        share_hash: String,
+    ) -> Option<SubFloorFlush> {
+        let buffer = self
+            .buffers
+            .entry(pubkey_hex.clone())
+            .or_insert_with(|| SubFloorBuffer {
+                accumulated_ratio: 0.0,
+                share_hashes: Vec::new(),
+                pubkey,
+                last_update: Instant::now(),
+            });
+
+        buffer.accumulated_ratio += difficulty_ratio;
+        buffer.share_hashes.push(share_hash);
+        buffer.last_update = Instant::now();
+
+        if buffer.accumulated_ratio >= self.iron_floor {
+            let buffer = self.buffers.remove(&pubkey_hex).unwrap();
+            let amount = (buffer.accumulated_ratio * self.iron_base_reward as f64).round() as u64;
+            Some(SubFloorFlush {
+                pubkey_hex,
+                pubkey: buffer.pubkey,
+                total_amount: amount.max(1),
+                share_hashes: buffer.share_hashes,
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Remove stale buffers for miners that went offline.
+    pub fn cleanup_stale(&mut self, ttl: Duration) {
+        let now = Instant::now();
+        self.buffers
+            .retain(|_, buf| now.duration_since(buf.last_update) < ttl);
+    }
+
+    pub fn buffer_count(&self) -> usize {
+        self.buffers.len()
+    }
+
+    pub fn iron_floor(&self) -> f64 {
+        self.iron_floor
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_epoch_accumulator_push_and_drain() {
+        let mut acc = ShareEpochAccumulator::new(Duration::from_secs(30));
+        let pubkey = vec![0x02; 33];
+
+        for i in 0..5 {
+            acc.push(
+                "miner_a".to_string(),
+                pubkey.clone(),
+                EpochEntry {
+                    amount: 100,
+                    share_hash_hex: format!("hash_{}", i),
+                    block_found: false,
+                    tranche_index: 0,
+                },
+            );
+        }
+
+        // Not ready yet (epoch hasn't elapsed)
+        let flushes = acc.drain_ready(Instant::now());
+        assert!(flushes.is_empty());
+
+        // Simulate time passing
+        let future = Instant::now() + Duration::from_secs(31);
+        let flushes = acc.drain_ready(future);
+        assert_eq!(flushes.len(), 1);
+        assert_eq!(flushes[0].total_amount, 500);
+        assert_eq!(flushes[0].share_hashes.len(), 5);
+        assert!(!flushes[0].block_found);
+    }
+
+    #[test]
+    fn test_epoch_accumulator_block_found_flush() {
+        let mut acc = ShareEpochAccumulator::new(Duration::from_secs(30));
+        let pubkey = vec![0x02; 33];
+
+        acc.push(
+            "miner_a".to_string(),
+            pubkey.clone(),
+            EpochEntry {
+                amount: 100,
+                share_hash_hex: "hash_1".to_string(),
+                block_found: false,
+                tranche_index: 0,
+            },
+        );
+        acc.push(
+            "miner_a".to_string(),
+            pubkey.clone(),
+            EpochEntry {
+                amount: 50000,
+                share_hash_hex: "hash_2".to_string(),
+                block_found: true,
+                tranche_index: 1,
+            },
+        );
+
+        // Force flush for block_found
+        let flush = acc.flush_miner("miner_a").unwrap();
+        assert_eq!(flush.total_amount, 50100);
+        assert!(flush.block_found);
+        assert_eq!(flush.share_hashes.len(), 2);
+        assert_eq!(flush.tranche_amounts.len(), 2);
+
+        // Buffer is empty now
+        assert!(acc.flush_miner("miner_a").is_none());
+    }
+
+    #[test]
+    fn test_epoch_accumulator_multiple_miners() {
+        let mut acc = ShareEpochAccumulator::new(Duration::from_secs(30));
+
+        acc.push(
+            "miner_a".to_string(),
+            vec![0x02; 33],
+            EpochEntry {
+                amount: 100,
+                share_hash_hex: "a1".to_string(),
+                block_found: false,
+                tranche_index: 0,
+            },
+        );
+        acc.push(
+            "miner_b".to_string(),
+            vec![0x03; 33],
+            EpochEntry {
+                amount: 200,
+                share_hash_hex: "b1".to_string(),
+                block_found: false,
+                tranche_index: 0,
+            },
+        );
+
+        assert_eq!(acc.buffer_count(), 2);
+
+        let future = Instant::now() + Duration::from_secs(31);
+        let flushes = acc.drain_ready(future);
+        assert_eq!(flushes.len(), 2);
+    }
+
+    #[test]
+    fn test_subfloor_accumulation_threshold() {
+        let mut acc = SubFloorAccumulator::new(0.001, 100_000);
+
+        // 4 shares each at ratio 0.0002 — should not trigger until sum >= 0.001
+        for i in 0..4 {
+            let result = acc.push(
+                "miner_a".to_string(),
+                vec![0x02; 33],
+                0.0002,
+                format!("hash_{}", i),
+            );
+            assert!(result.is_none(), "Should not flush at ratio {}", 0.0002 * (i + 1) as f64);
+        }
+
+        // 5th share crosses the threshold (0.0002 * 5 = 0.001)
+        let result = acc.push(
+            "miner_a".to_string(),
+            vec![0x02; 33],
+            0.0002,
+            "hash_4".to_string(),
+        );
+        let flush = result.expect("Should flush at accumulated ratio 0.001");
+        assert_eq!(flush.pubkey_hex, "miner_a");
+        // 0.001 * 100_000 = 100
+        assert_eq!(flush.total_amount, 100);
+        assert_eq!(flush.share_hashes.len(), 5);
+    }
+
+    #[test]
+    fn test_subfloor_cleanup_stale() {
+        let mut acc = SubFloorAccumulator::new(0.001, 100_000);
+
+        acc.push(
+            "miner_a".to_string(),
+            vec![0x02; 33],
+            0.0001,
+            "hash_1".to_string(),
+        );
+        assert_eq!(acc.buffer_count(), 1);
+
+        // Cleanup with very short TTL removes the buffer
+        acc.cleanup_stale(Duration::from_secs(0));
+        assert_eq!(acc.buffer_count(), 0);
+    }
+
+    #[test]
+    fn test_subfloor_zero_floor_never_accumulates() {
+        // With iron_floor=0.0, any positive ratio immediately crosses threshold
+        // This matches the default single-tranche config behavior
+        let mut acc = SubFloorAccumulator::new(0.0, 100_000);
+
+        // Any share immediately flushes (0.0001 >= 0.0)
+        let result = acc.push(
+            "miner_a".to_string(),
+            vec![0x02; 33],
+            0.0001,
+            "hash_1".to_string(),
+        );
+        assert!(result.is_some());
+    }
+
+    #[test]
+    fn test_luck_passthrough_above_floor() {
+        // A sub-floor miner that lucks into a high-difficulty share should NOT
+        // go through the sub-floor accumulator — they get routed to the epoch
+        // accumulator directly at their actual tranche tier.
+        // This test verifies the SubFloorAccumulator only holds genuinely sub-floor shares.
+        let mut acc = SubFloorAccumulator::new(0.001, 100_000);
+
+        // First share is sub-floor
+        let result = acc.push(
+            "miner_a".to_string(),
+            vec![0x02; 33],
+            0.0001,
+            "hash_sub".to_string(),
+        );
+        assert!(result.is_none());
+        assert_eq!(acc.buffer_count(), 1);
+
+        // The lucky share (ratio 0.05, well above Iron floor) would NOT be pushed
+        // here — the classify step in QuoteManager routes it to epoch accumulator instead.
+        // Sub-floor accumulator continues independently.
+        assert_eq!(acc.buffer_count(), 1);
+    }
+}
