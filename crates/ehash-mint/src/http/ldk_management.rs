@@ -5,13 +5,15 @@
 
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use ldk_node::bitcoin::secp256k1::PublicKey;
 use ldk_node::lightning::ln::msgs::SocketAddress;
+use ldk_node::payment::{PaymentDirection, PaymentKind, PaymentStatus};
 use ldk_node::UserChannelId;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
@@ -128,6 +130,81 @@ pub struct BalanceResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ErrorResponse {
     pub error: String,
+}
+
+/// Query parameters for the payments list endpoint.
+#[derive(Debug, Deserialize)]
+pub struct PaymentsQuery {
+    /// Filter: "all", "inbound", "outbound", or "failed".
+    #[serde(default = "default_filter")]
+    pub filter: String,
+    /// Page number (1-indexed).
+    #[serde(default = "default_page")]
+    pub page: u32,
+    /// Results per page.
+    #[serde(default = "default_per_page")]
+    pub per_page: u32,
+}
+
+fn default_filter() -> String {
+    "all".to_string()
+}
+fn default_page() -> u32 {
+    1
+}
+fn default_per_page() -> u32 {
+    25
+}
+
+/// Response containing a paginated list of payments.
+#[derive(Debug, Clone, Serialize)]
+pub struct PaymentsResponse {
+    pub payments: Vec<PaymentEntry>,
+    pub total_count: usize,
+    pub page: u32,
+    pub per_page: u32,
+}
+
+/// A single payment entry.
+#[derive(Debug, Clone, Serialize)]
+pub struct PaymentEntry {
+    pub payment_id: String,
+    pub direction: String,
+    pub amount_msat: Option<u64>,
+    pub status: String,
+    pub kind: String,
+    pub timestamp: Option<u64>,
+    pub payment_hash: Option<String>,
+}
+
+/// Response containing payment summary/aggregates.
+#[derive(Debug, Clone, Serialize)]
+pub struct PaymentsSummaryResponse {
+    pub inbound_24h_msat: u64,
+    pub outbound_24h_msat: u64,
+    pub total_inbound_msat: u64,
+    pub total_outbound_msat: u64,
+    pub total_count: usize,
+}
+
+/// Response containing liquidity summary across channels.
+#[derive(Debug, Clone, Serialize)]
+pub struct LiquiditySummaryResponse {
+    pub total_capacity_sats: u64,
+    pub total_local_sats: u64,
+    pub total_remote_sats: u64,
+    pub outbound_ratio: f32,
+    pub channels_low_local: u32,
+    pub channels_low_remote: u32,
+}
+
+/// Request to send an on-chain payment.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendOnchainRequest {
+    /// Bitcoin address to send to.
+    pub address: String,
+    /// Amount in satoshis to send.
+    pub amount_sats: u64,
 }
 
 // ─── Handlers ────────────────────────────────────────────────────────────────
@@ -439,6 +516,244 @@ pub async fn get_onchain_balance(
     })
 }
 
+/// GET /v1/ldk/payments
+///
+/// Returns a paginated, filtered list of payments.
+pub async fn get_payments(
+    State(state): State<LdkManagementState>,
+    Query(params): Query<PaymentsQuery>,
+) -> Result<Json<PaymentsResponse>, (StatusCode, Json<ErrorResponse>)> {
+    let node = state.ldk_node.node();
+    let all_payments = node.list_payments();
+
+    // Filter payments based on query param
+    let filtered: Vec<_> = all_payments
+        .into_iter()
+        .filter(|p| match params.filter.as_str() {
+            "inbound" => p.direction == PaymentDirection::Inbound,
+            "outbound" => p.direction == PaymentDirection::Outbound,
+            "failed" => p.status == PaymentStatus::Failed,
+            _ => true, // "all" or any other value
+        })
+        .collect();
+
+    let total_count = filtered.len();
+    let page = params.page.max(1);
+    let per_page = params.per_page.max(1).min(100);
+    let start = ((page - 1) * per_page) as usize;
+    let end = (start + per_page as usize).min(total_count);
+
+    let page_items = if start < total_count {
+        &filtered[start..end]
+    } else {
+        &[]
+    };
+
+    let payments: Vec<PaymentEntry> = page_items
+        .iter()
+        .map(|p| {
+            let direction = match p.direction {
+                PaymentDirection::Inbound => "inbound",
+                PaymentDirection::Outbound => "outbound",
+            }
+            .to_string();
+
+            let status = match p.status {
+                PaymentStatus::Pending => "pending",
+                PaymentStatus::Succeeded => "succeeded",
+                PaymentStatus::Failed => "failed",
+            }
+            .to_string();
+
+            let (kind, payment_hash) = match &p.kind {
+                PaymentKind::Bolt11 { hash, .. } => {
+                    ("bolt11".to_string(), Some(hex::encode(hash.0)))
+                }
+                PaymentKind::Bolt11Jit { hash, .. } => {
+                    ("bolt11".to_string(), Some(hex::encode(hash.0)))
+                }
+                PaymentKind::Bolt12Offer { hash, .. } => {
+                    ("bolt12".to_string(), hash.as_ref().map(|h| hex::encode(h.0)))
+                }
+                PaymentKind::Bolt12Refund { hash, .. } => {
+                    ("bolt12".to_string(), hash.as_ref().map(|h| hex::encode(h.0)))
+                }
+                PaymentKind::Spontaneous { hash, .. } => {
+                    ("spontaneous".to_string(), Some(hex::encode(hash.0)))
+                }
+                PaymentKind::Onchain { .. } => ("onchain".to_string(), None),
+            };
+
+            PaymentEntry {
+                payment_id: hex::encode(p.id.0),
+                direction,
+                amount_msat: p.amount_msat,
+                status,
+                kind,
+                timestamp: Some(p.latest_update_timestamp),
+                payment_hash,
+            }
+        })
+        .collect();
+
+    Ok(Json(PaymentsResponse {
+        payments,
+        total_count,
+        page,
+        per_page,
+    }))
+}
+
+/// GET /v1/ldk/payments/summary
+///
+/// Returns aggregate payment statistics.
+pub async fn get_payments_summary(
+    State(state): State<LdkManagementState>,
+) -> Json<PaymentsSummaryResponse> {
+    let node = state.ldk_node.node();
+    let all_payments = node.list_payments();
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let cutoff_24h = now.saturating_sub(86400);
+
+    let mut inbound_24h_msat: u64 = 0;
+    let mut outbound_24h_msat: u64 = 0;
+    let mut total_inbound_msat: u64 = 0;
+    let mut total_outbound_msat: u64 = 0;
+
+    for p in &all_payments {
+        if p.status != PaymentStatus::Succeeded {
+            continue;
+        }
+        let amount = p.amount_msat.unwrap_or(0);
+        match p.direction {
+            PaymentDirection::Inbound => {
+                total_inbound_msat += amount;
+                if p.latest_update_timestamp >= cutoff_24h {
+                    inbound_24h_msat += amount;
+                }
+            }
+            PaymentDirection::Outbound => {
+                total_outbound_msat += amount;
+                if p.latest_update_timestamp >= cutoff_24h {
+                    outbound_24h_msat += amount;
+                }
+            }
+        }
+    }
+
+    Json(PaymentsSummaryResponse {
+        inbound_24h_msat,
+        outbound_24h_msat,
+        total_inbound_msat,
+        total_outbound_msat,
+        total_count: all_payments.len(),
+    })
+}
+
+/// GET /v1/ldk/liquidity/summary
+///
+/// Returns aggregate liquidity information across all channels.
+pub async fn get_liquidity_summary(
+    State(state): State<LdkManagementState>,
+) -> Json<LiquiditySummaryResponse> {
+    let node = state.ldk_node.node();
+    let channels = node.list_channels();
+
+    let mut total_capacity_sats: u64 = 0;
+    let mut total_local_sats: u64 = 0;
+    let mut total_remote_sats: u64 = 0;
+    let mut channels_low_local: u32 = 0;
+    let mut channels_low_remote: u32 = 0;
+
+    for c in &channels {
+        let capacity = c.channel_value_sats;
+        let local_msat = c.outbound_capacity_msat;
+        let remote_msat = c.inbound_capacity_msat;
+        let local_sats = local_msat / 1000;
+        let remote_sats = remote_msat / 1000;
+
+        total_capacity_sats += capacity;
+        total_local_sats += local_sats;
+        total_remote_sats += remote_sats;
+
+        // Low local: local balance < 10% of capacity
+        if local_sats < capacity / 10 {
+            channels_low_local += 1;
+        }
+        // Low remote: remote balance < 10% of capacity
+        if remote_sats < capacity / 10 {
+            channels_low_remote += 1;
+        }
+    }
+
+    let outbound_ratio = if total_capacity_sats > 0 {
+        total_local_sats as f32 / total_capacity_sats as f32
+    } else {
+        0.0
+    };
+
+    Json(LiquiditySummaryResponse {
+        total_capacity_sats,
+        total_local_sats,
+        total_remote_sats,
+        outbound_ratio,
+        channels_low_local,
+        channels_low_remote,
+    })
+}
+
+/// POST /v1/ldk/wallet/send
+///
+/// Send an on-chain payment to the specified address.
+pub async fn post_wallet_send(
+    State(state): State<LdkManagementState>,
+    Json(req): Json<SendOnchainRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorResponse>)> {
+    use ldk_node::bitcoin::Address;
+
+    let unchecked_address: Address<ldk_node::bitcoin::address::NetworkUnchecked> =
+        req.address.parse().map_err(|e| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorResponse {
+                    error: format!("Invalid address: {}", e),
+                }),
+            )
+        })?;
+
+    let address = unchecked_address.assume_checked();
+
+    let node = state.ldk_node.node();
+    let txid = node
+        .onchain_payment()
+        .send_to_address(&address, req.amount_sats, None)
+        .map_err(|e| {
+            warn!(error = %e, address = %req.address, amount = req.amount_sats, "Failed to send on-chain");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error: format!("Failed to send: {}", e),
+                }),
+            )
+        })?;
+
+    info!(
+        txid = %txid,
+        address = %req.address,
+        amount_sats = req.amount_sats,
+        "On-chain payment sent"
+    );
+
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "txid": txid.to_string()
+    })))
+}
+
 // ─── Router ──────────────────────────────────────────────────────────────────
 
 /// Create the LDK management router mounted under /v1/ldk/.
@@ -452,5 +767,9 @@ pub fn ldk_management_routes(state: LdkManagementState) -> Router {
         .route("/v1/ldk/peers/connect", post(post_connect_peer))
         .route("/v1/ldk/wallet/address", get(get_onchain_address))
         .route("/v1/ldk/wallet/balance", get(get_onchain_balance))
+        .route("/v1/ldk/payments", get(get_payments))
+        .route("/v1/ldk/payments/summary", get(get_payments_summary))
+        .route("/v1/ldk/liquidity/summary", get(get_liquidity_summary))
+        .route("/v1/ldk/wallet/send", post(post_wallet_send))
         .with_state(state)
 }

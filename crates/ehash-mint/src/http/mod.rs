@@ -7,6 +7,7 @@ mod bolt12;
 mod keyset_lifecycle;
 mod ldk_management;
 pub mod lnurl;
+mod lnurl_management;
 mod nut28;
 mod tranche_config;
 
@@ -153,6 +154,7 @@ impl HttpServer {
         });
 
         // Create LNURL-pay router if state is provided
+        let lnurl_mgmt_state = self.lnurl_state.clone();
         let lnurl_router: Option<Router> = self.lnurl_state.map(|state| {
             Router::new()
                 .route(
@@ -180,6 +182,9 @@ impl HttpServer {
         }
         if let Some(state) = self.ldk_management_state {
             app = app.merge(ldk_management::ldk_management_routes(state));
+        }
+        if let Some(state) = lnurl_mgmt_state {
+            app = app.merge(lnurl_management::lnurl_management_routes(state));
         }
         let app = app
             .layer(TraceLayer::new_for_http())

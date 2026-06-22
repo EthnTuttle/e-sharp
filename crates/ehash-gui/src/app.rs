@@ -6,7 +6,7 @@ use eframe::egui;
 use tokio::sync::mpsc as tokio_mpsc;
 use tracing::info;
 
-use crate::channels::{Command, Event, WalletState};
+use crate::channels::{Command, Event, LightningViewState, WalletState};
 use crate::persistence::config::AppConfig;
 use crate::persistence::watcher::config_watcher_task;
 use crate::persistence::Persistence;
@@ -45,6 +45,7 @@ pub struct LnManagementForm {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ActiveView {
     Stack,
+    Lightning,
 }
 
 pub struct EhashGui {
@@ -65,10 +66,11 @@ pub struct EhashGui {
     pub setup_wizard: Option<SetupWizard>,
     pub confirm_dialog: Option<ConfirmDialog>,
     pub ln_form: LnManagementForm,
+    pub ln_view: LightningViewState,
 
     event_rx: Receiver<Event>,
     cmd_tx: tokio_mpsc::UnboundedSender<Command>,
-    wallet_cmd_tx: tokio_mpsc::UnboundedSender<WalletCommand>,
+    pub(crate) wallet_cmd_tx: tokio_mpsc::UnboundedSender<WalletCommand>,
     _runtime: tokio::runtime::Runtime,
 }
 
@@ -139,6 +141,7 @@ impl EhashGui {
             setup_wizard: None,
             confirm_dialog: None,
             ln_form: LnManagementForm::default(),
+            ln_view: LightningViewState::default(),
             event_rx,
             cmd_tx,
             wallet_cmd_tx,
@@ -357,6 +360,21 @@ impl EhashGui {
                 Event::SetupComplete => {
                     // The wizard will dismiss itself via the Complete action.
                 }
+                Event::PaymentsUpdate(state) => {
+                    self.ln_view.payments_state = state;
+                }
+                Event::PaymentsSummaryUpdate(summary) => {
+                    self.ln_view.payments_state.summary = summary;
+                }
+                Event::LnurlUpdate(state) => {
+                    self.ln_view.lnurl_state = state;
+                }
+                Event::LnurlInvoicesUpdate(invoices) => {
+                    self.ln_view.lnurl_state.invoices = invoices;
+                }
+                Event::PeersUpdate(peers) => {
+                    self.ln_view.peers = peers;
+                }
             }
         }
     }
@@ -447,6 +465,7 @@ impl eframe::App for EhashGui {
             ActiveView::Stack => {
                 self.render_left_panel(ctx);
             }
+            ActiveView::Lightning => {}
         }
 
         self.render_central_panel(ctx);

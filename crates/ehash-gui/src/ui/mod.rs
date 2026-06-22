@@ -3,6 +3,7 @@ pub mod bottom_panel;
 pub mod central_panel;
 pub mod daemon_hud;
 pub mod left_panel;
+pub mod lightning;
 pub mod log_viewer;
 pub mod setup_wizard;
 pub mod slot_config;

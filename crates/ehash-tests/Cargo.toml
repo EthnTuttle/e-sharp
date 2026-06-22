@@ -90,3 +90,7 @@ path = "tests/e2e_iroh_mint_rpc.rs"
 [[test]]
 name = "e2e_lnurl_proxy"
 path = "tests/e2e_lnurl_proxy.rs"
+
+[[test]]
+name = "e2e_ldk_management_api"
+path = "tests/e2e_ldk_management_api.rs"

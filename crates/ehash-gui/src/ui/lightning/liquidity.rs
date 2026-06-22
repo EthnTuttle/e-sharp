@@ -1,0 +1,389 @@
+//! Liquidity management sub-tab for the Lightning view.
+
+use eframe::egui;
+use tokio::sync::mpsc as tokio_mpsc;
+
+use crate::channels::{ChannelInfo, LiquiditySummary, NodeInfo};
+use crate::app::LnManagementForm;
+use crate::wallet::task::WalletCommand;
+
+/// Known LSP nodes for quick-connect.
+const KNOWN_LSPS: &[(&str, &str, &str)] = &[
+    (
+        "ACINQ",
+        "03864ef025fde8fb587d989186ce6a4a186895ee44a926bfc370e2c366597a3f8f",
+        "3.33.236.230:9735",
+    ),
+    (
+        "Voltage",
+        "03aefa43fbb4009b21a4129d05953974b7dbabbbfb511921410f83f0a9d220c120",
+        "44.228.24.253:9735",
+    ),
+    (
+        "Olympus",
+        "031b301307574bbe9b9ac7b79cbe1700e31e544513eae0b5d7497483083f99e581",
+        "45.86.229.190:9735",
+    ),
+];
+
+/// Render the Liquidity management sub-tab.
+pub fn render_liquidity(
+    ui: &mut egui::Ui,
+    node_info: Option<&NodeInfo>,
+    liquidity_summary: Option<&LiquiditySummary>,
+    ln_form: &mut LnManagementForm,
+    wallet_cmd_tx: &tokio_mpsc::UnboundedSender<WalletCommand>,
+) {
+    // Compute capacity totals from channels or summary
+    let (total_local, total_remote, total_capacity) = compute_totals(node_info, liquidity_summary);
+
+    // Capacity overview bar
+    render_capacity_bar(ui, total_local, total_remote, total_capacity);
+    ui.add_space(12.0);
+
+    // Per-channel liquidity list
+    if let Some(info) = node_info {
+        if !info.ldk_channels.is_empty() {
+            render_channel_liquidity(ui, &info.ldk_channels);
+            ui.add_space(8.0);
+
+            // Health warnings panel
+            render_health_warnings(ui, &info.ldk_channels);
+            ui.add_space(12.0);
+        } else {
+            ui.label("No channels open.");
+            ui.add_space(12.0);
+        }
+    } else {
+        ui.label("Node info unavailable.");
+        ui.add_space(12.0);
+    }
+
+    // LSP Quick-Connect section
+    render_lsp_section(ui, ln_form);
+    ui.add_space(12.0);
+
+    // On-chain send form
+    render_onchain_send(ui, ln_form, wallet_cmd_tx);
+}
+
+fn compute_totals(
+    node_info: Option<&NodeInfo>,
+    liquidity_summary: Option<&LiquiditySummary>,
+) -> (u64, u64, u64) {
+    // Prefer channel data if available
+    if let Some(info) = node_info {
+        if !info.ldk_channels.is_empty() {
+            let total_local: u64 = info.ldk_channels.iter().map(|c| c.local_balance_sats).sum();
+            let total_remote: u64 = info.ldk_channels.iter().map(|c| c.remote_balance_sats).sum();
+            let total_capacity: u64 = info.ldk_channels.iter().map(|c| c.capacity_sats).sum();
+            return (total_local, total_remote, total_capacity);
+        }
+    }
+
+    // Fall back to liquidity summary
+    if let Some(summary) = liquidity_summary {
+        return (
+            summary.total_local_sats,
+            summary.total_remote_sats,
+            summary.total_capacity_sats,
+        );
+    }
+
+    (0, 0, 0)
+}
+
+fn render_capacity_bar(ui: &mut egui::Ui, total_local: u64, total_remote: u64, total_capacity: u64) {
+    egui::Frame::new()
+        .fill(egui::Color32::from_rgb(25, 30, 40))
+        .inner_margin(10.0)
+        .corner_radius(4.0)
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new("Channel Capacity Overview").strong());
+            ui.add_space(6.0);
+
+            // Bar visualization
+            let available_width = ui.available_width().min(500.0);
+            let bar_height = 20.0;
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(available_width, bar_height), egui::Sense::hover());
+
+            if total_capacity > 0 {
+                let local_frac = total_local as f32 / total_capacity as f32;
+                let local_width = available_width * local_frac;
+
+                // Local (outbound) segment - green
+                let local_rect = egui::Rect::from_min_size(
+                    rect.min,
+                    egui::vec2(local_width, bar_height),
+                );
+                ui.painter().rect_filled(
+                    local_rect,
+                    2.0,
+                    egui::Color32::from_rgb(80, 200, 80),
+                );
+
+                // Remote (inbound) segment - blue
+                let remote_rect = egui::Rect::from_min_size(
+                    egui::pos2(rect.min.x + local_width, rect.min.y),
+                    egui::vec2(available_width - local_width, bar_height),
+                );
+                ui.painter().rect_filled(
+                    remote_rect,
+                    2.0,
+                    egui::Color32::from_rgb(80, 140, 220),
+                );
+            } else {
+                // Empty bar
+                ui.painter().rect_filled(
+                    rect,
+                    2.0,
+                    egui::Color32::from_rgb(60, 60, 60),
+                );
+            }
+
+            ui.add_space(6.0);
+
+            // Text summary
+            let ratio = if total_capacity > 0 {
+                (total_local as f64 / total_capacity as f64 * 100.0) as u64
+            } else {
+                0
+            };
+
+            ui.horizontal(|ui| {
+                ui.colored_label(
+                    egui::Color32::from_rgb(80, 200, 80),
+                    format!("Outbound: {} sats", format_sats(total_local)),
+                );
+                ui.label("|");
+                ui.colored_label(
+                    egui::Color32::from_rgb(80, 140, 220),
+                    format!("Inbound: {} sats", format_sats(total_remote)),
+                );
+                ui.label("|");
+                ui.label(format!("Ratio: {}% outbound", ratio));
+            });
+        });
+}
+
+fn render_channel_liquidity(ui: &mut egui::Ui, channels: &[ChannelInfo]) {
+    egui::CollapsingHeader::new("Per-Channel Liquidity")
+        .default_open(true)
+        .show(ui, |ui| {
+            // Sort by imbalance (most imbalanced first)
+            let mut sorted_channels: Vec<&ChannelInfo> = channels.iter().collect();
+            sorted_channels.sort_by(|a, b| {
+                let imbalance_a = channel_imbalance(a);
+                let imbalance_b = channel_imbalance(b);
+                imbalance_b
+                    .partial_cmp(&imbalance_a)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+
+            for ch in sorted_channels {
+                ui.horizontal(|ui| {
+                    // Peer (truncated)
+                    let short_peer = if ch.peer_node_id.len() > 12 {
+                        format!("{}...", &ch.peer_node_id[..12])
+                    } else {
+                        ch.peer_node_id.clone()
+                    };
+                    ui.label(egui::RichText::new(&short_peer).monospace().small())
+                        .on_hover_text(&ch.peer_node_id);
+
+                    ui.label(format!("{} sats", format_sats(ch.capacity_sats)));
+
+                    // Mini liquidity bar
+                    let bar_width = 100.0;
+                    let bar_height = 12.0;
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(bar_width, bar_height), egui::Sense::hover());
+
+                    if ch.capacity_sats > 0 {
+                        let local_frac = ch.local_balance_sats as f32 / ch.capacity_sats as f32;
+                        let local_width = bar_width * local_frac;
+
+                        // Local (green)
+                        let local_rect = egui::Rect::from_min_size(
+                            rect.min,
+                            egui::vec2(local_width, bar_height),
+                        );
+                        ui.painter().rect_filled(
+                            local_rect,
+                            1.0,
+                            egui::Color32::from_rgb(80, 200, 80),
+                        );
+
+                        // Remote (blue)
+                        let remote_rect = egui::Rect::from_min_size(
+                            egui::pos2(rect.min.x + local_width, rect.min.y),
+                            egui::vec2(bar_width - local_width, bar_height),
+                        );
+                        ui.painter().rect_filled(
+                            remote_rect,
+                            1.0,
+                            egui::Color32::from_rgb(80, 140, 220),
+                        );
+                    } else {
+                        ui.painter()
+                            .rect_filled(rect, 1.0, egui::Color32::from_rgb(60, 60, 60));
+                    }
+
+                    // Warnings
+                    if ch.capacity_sats > 0 {
+                        let local_pct =
+                            (ch.local_balance_sats as f64 / ch.capacity_sats as f64) * 100.0;
+                        let remote_pct =
+                            (ch.remote_balance_sats as f64 / ch.capacity_sats as f64) * 100.0;
+
+                        if local_pct < 10.0 {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(255, 220, 50),
+                                "Low outbound",
+                            );
+                        } else if remote_pct < 10.0 {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(255, 220, 50),
+                                "Low inbound",
+                            );
+                        }
+                    }
+                });
+            }
+        });
+}
+
+fn render_health_warnings(ui: &mut egui::Ui, channels: &[ChannelInfo]) {
+    let low_local = channels
+        .iter()
+        .filter(|ch| {
+            ch.capacity_sats > 0
+                && (ch.local_balance_sats as f64 / ch.capacity_sats as f64) < 0.10
+        })
+        .count();
+
+    let low_remote = channels
+        .iter()
+        .filter(|ch| {
+            ch.capacity_sats > 0
+                && (ch.remote_balance_sats as f64 / ch.capacity_sats as f64) < 0.10
+        })
+        .count();
+
+    if low_local > 0 || low_remote > 0 {
+        egui::Frame::new()
+            .fill(egui::Color32::from_rgb(50, 40, 20))
+            .inner_margin(8.0)
+            .corner_radius(4.0)
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new("Health Warnings").strong());
+                if low_local > 0 {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(255, 220, 50),
+                        format!(
+                            "{} channel{} below 10% local balance (low outbound)",
+                            low_local,
+                            if low_local == 1 { "" } else { "s" }
+                        ),
+                    );
+                }
+                if low_remote > 0 {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(255, 220, 50),
+                        format!(
+                            "{} channel{} below 10% remote balance (low inbound)",
+                            low_remote,
+                            if low_remote == 1 { "" } else { "s" }
+                        ),
+                    );
+                }
+            });
+    }
+}
+
+fn render_lsp_section(ui: &mut egui::Ui, ln_form: &mut LnManagementForm) {
+    egui::CollapsingHeader::new("LSP Quick-Connect")
+        .default_open(false)
+        .show(ui, |ui| {
+            ui.label("Pre-configured LSP nodes for easy channel opening:");
+            ui.add_space(4.0);
+
+            for (name, node_id, address) in KNOWN_LSPS {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(*name).strong());
+                    let short_id = if node_id.len() > 12 {
+                        format!("{}...", &node_id[..12])
+                    } else {
+                        node_id.to_string()
+                    };
+                    ui.label(egui::RichText::new(&short_id).monospace().small())
+                        .on_hover_text(*node_id);
+
+                    if ui.small_button("Connect + Open").clicked() {
+                        ln_form.open_node_id = node_id.to_string();
+                        ln_form.open_address = address.to_string();
+                    }
+                });
+            }
+        });
+}
+
+fn render_onchain_send(
+    ui: &mut egui::Ui,
+    ln_form: &mut LnManagementForm,
+    wallet_cmd_tx: &tokio_mpsc::UnboundedSender<WalletCommand>,
+) {
+    egui::CollapsingHeader::new("On-Chain Send")
+        .default_open(false)
+        .show(ui, |ui| {
+            egui::Grid::new("onchain_send_grid")
+                .num_columns(2)
+                .spacing([8.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label("Address:");
+                    ui.text_edit_singleline(&mut ln_form.connect_address);
+                    ui.end_row();
+
+                    ui.label("Amount (sats):");
+                    ui.text_edit_singleline(&mut ln_form.open_amount_sats);
+                    ui.end_row();
+                });
+
+            ui.add_space(4.0);
+
+            if ui.button("Send").clicked() {
+                let address = ln_form.connect_address.trim().to_string();
+                let amount_sats: u64 = ln_form.open_amount_sats.trim().parse().unwrap_or(0);
+                if !address.is_empty() && amount_sats > 0 {
+                    let _ = wallet_cmd_tx.send(WalletCommand::SendOnchain {
+                        address,
+                        amount_sats,
+                    });
+                }
+            }
+        });
+}
+
+/// Calculate how imbalanced a channel is (0.0 = perfectly balanced, 1.0 = completely one-sided).
+fn channel_imbalance(ch: &ChannelInfo) -> f64 {
+    if ch.capacity_sats == 0 {
+        return 0.0;
+    }
+    let local_frac = ch.local_balance_sats as f64 / ch.capacity_sats as f64;
+    // Distance from 0.5 (perfect balance), normalized to 0..1
+    (local_frac - 0.5).abs() * 2.0
+}
+
+/// Format a number of sats with comma grouping.
+fn format_sats(sats: u64) -> String {
+    let s = sats.to_string();
+    let mut result = String::with_capacity(s.len() + s.len() / 3);
+    for (i, ch) in s.chars().rev().enumerate() {
+        if i > 0 && i % 3 == 0 {
+            result.push(',');
+        }
+        result.push(ch);
+    }
+    result.chars().rev().collect()
+}

@@ -15,7 +15,12 @@ use ehash_cli::melt::{calculate_meltable_balance, KeysetLifecycleInfo, TrancheCo
 use ehash_cli::mint::token_store_path;
 use ehash_cli::wallet::wallet_path;
 
-use crate::channels::{ChannelInfo, Event, KeysetBalance, KeysetLifecycle, LdkActionResult, NodeInfo, PendingMelt, TrancheConfig, TrancheDisplay, WalletState};
+use crate::channels::{
+    ChannelInfo, Event, KeysetBalance, KeysetLifecycle, LdkActionResult, LiquiditySummary,
+    LnurlInvoiceEntry, LnurlStatus, LnurlViewState, NodeInfo, PaymentEntry, PaymentFilter,
+    PaymentsSummary, PaymentsState, PeerInfo, PendingMelt, TrancheConfig, TrancheDisplay,
+    WalletState,
+};
 
 /// Commands sent from the UI to the wallet background task.
 #[derive(Debug, Clone)]
@@ -45,6 +50,18 @@ pub enum WalletCommand {
     },
     /// Fetch the on-chain funding address.
     GetFundingAddress,
+    /// Fetch paginated payment history.
+    FetchPayments { filter: PaymentFilter, page: u32 },
+    /// Fetch 24h + all-time payment summary.
+    FetchPaymentsSummary,
+    /// Fetch LNURL endpoint status.
+    FetchLnurlStatus,
+    /// Fetch recent LNURL invoices.
+    FetchLnurlInvoices,
+    /// Send on-chain funds.
+    SendOnchain { address: String, amount_sats: u64 },
+    /// Fetch connected peers list.
+    FetchPeers,
 }
 
 /// Runs the wallet background task.
@@ -114,6 +131,35 @@ pub async fn wallet_task(
                     Some(WalletCommand::GetFundingAddress) => {
                         let result = handle_ldk_get_address(ldk_web_port).await;
                         send_ldk_result(&client, &token_path, &event_tx, &ctx, result).await;
+                    }
+                    Some(WalletCommand::FetchPayments { filter, page }) => {
+                        let state = fetch_payments(ldk_web_port, filter, page).await;
+                        let _ = event_tx.send(Event::PaymentsUpdate(state));
+                        ctx.request_repaint();
+                    }
+                    Some(WalletCommand::FetchPaymentsSummary) => {
+                        let summary = fetch_payments_summary(ldk_web_port).await;
+                        let _ = event_tx.send(Event::PaymentsSummaryUpdate(summary));
+                        ctx.request_repaint();
+                    }
+                    Some(WalletCommand::FetchLnurlStatus) => {
+                        let state = fetch_lnurl_status(ldk_web_port).await;
+                        let _ = event_tx.send(Event::LnurlUpdate(state));
+                        ctx.request_repaint();
+                    }
+                    Some(WalletCommand::FetchLnurlInvoices) => {
+                        let invoices = fetch_lnurl_invoices(ldk_web_port).await;
+                        let _ = event_tx.send(Event::LnurlInvoicesUpdate(invoices));
+                        ctx.request_repaint();
+                    }
+                    Some(WalletCommand::SendOnchain { address, amount_sats }) => {
+                        let result = handle_send_onchain(ldk_web_port, &address, amount_sats).await;
+                        send_ldk_result(&client, &token_path, &event_tx, &ctx, result).await;
+                    }
+                    Some(WalletCommand::FetchPeers) => {
+                        let peers = fetch_peers(ldk_web_port).await;
+                        let _ = event_tx.send(Event::PeersUpdate(peers));
+                        ctx.request_repaint();
                     }
                     None => {
                         // Channel closed, exit the task
@@ -290,6 +336,10 @@ async fn fetch_ldk_info(web_port: u16) -> (Option<String>, Vec<ChannelInfo>, u64
                         .as_str()
                         .unwrap_or("")
                         .to_string(),
+                    channel_id: ch["channel_id"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_string(),
                     peer_node_id: ch["counterparty_node_id"]
                         .as_str()
                         .or_else(|| ch["peer_node_id"].as_str())
@@ -306,7 +356,9 @@ async fn fetch_ldk_info(web_port: u16) -> (Option<String>, Vec<ChannelInfo>, u64
                         .map(|m| m / 1000)
                         .or_else(|| ch["remote_balance_sats"].as_u64())
                         .unwrap_or(0),
+                    inbound_capacity_msat: ch["inbound_capacity_msat"].as_u64().unwrap_or(0),
                     is_usable: ch["is_usable"].as_bool().unwrap_or(false),
+                    is_ready: ch["is_ready"].as_bool().unwrap_or(false),
                 })
                 .collect();
             let total_local: u64 = chans.iter().map(|c| c.local_balance_sats).sum();
@@ -619,3 +671,184 @@ async fn handle_ldk_get_address(web_port: u16) -> LdkActionResult {
     }
 }
 
+// ─── Lightning View Fetch Functions ─────────────────────────────────────────
+
+async fn fetch_payments(web_port: u16, filter: PaymentFilter, page: u32) -> PaymentsState {
+    let url = format!(
+        "http://127.0.0.1:{}/v1/ldk/payments?filter={}&page={}&per_page=25",
+        web_port,
+        filter.as_query(),
+        page
+    );
+
+    match reqwest::Client::new()
+        .get(&url)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            let entries = body["payments"]
+                .as_array()
+                .unwrap_or(&vec![])
+                .iter()
+                .map(|p| PaymentEntry {
+                    payment_id: p["payment_id"].as_str().unwrap_or("").to_string(),
+                    direction: p["direction"].as_str().unwrap_or("").to_string(),
+                    amount_msat: p["amount_msat"].as_u64(),
+                    status: p["status"].as_str().unwrap_or("").to_string(),
+                    kind: p["kind"].as_str().unwrap_or("").to_string(),
+                    timestamp: p["timestamp"].as_u64(),
+                    payment_hash: p["payment_hash"].as_str().map(|s| s.to_string()),
+                })
+                .collect();
+            let total_count = body["total_count"].as_u64().unwrap_or(0) as usize;
+
+            PaymentsState {
+                entries,
+                summary: None,
+                filter,
+                page,
+                total_count,
+                loading: false,
+            }
+        }
+        _ => PaymentsState {
+            entries: vec![],
+            summary: None,
+            filter,
+            page,
+            total_count: 0,
+            loading: false,
+        },
+    }
+}
+
+async fn fetch_payments_summary(web_port: u16) -> Option<PaymentsSummary> {
+    let url = format!("http://127.0.0.1:{}/v1/ldk/payments/summary", web_port);
+
+    match reqwest::Client::new()
+        .get(&url)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            Some(PaymentsSummary {
+                inbound_24h_msat: body["inbound_24h_msat"].as_u64().unwrap_or(0),
+                outbound_24h_msat: body["outbound_24h_msat"].as_u64().unwrap_or(0),
+                total_inbound_msat: body["total_inbound_msat"].as_u64().unwrap_or(0),
+                total_outbound_msat: body["total_outbound_msat"].as_u64().unwrap_or(0),
+                total_count: body["total_count"].as_u64().unwrap_or(0) as usize,
+            })
+        }
+        _ => None,
+    }
+}
+
+async fn fetch_lnurl_status(web_port: u16) -> LnurlViewState {
+    let url = format!("http://127.0.0.1:{}/v1/lnurl/status", web_port);
+
+    match reqwest::Client::new()
+        .get(&url)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            LnurlViewState {
+                status: Some(LnurlStatus {
+                    enabled: body["enabled"].as_bool().unwrap_or(false),
+                    lightning_address: body["lightning_address"].as_str().unwrap_or("").to_string(),
+                    domain: body["domain"].as_str().unwrap_or("").to_string(),
+                    min_sendable_msat: body["min_sendable_msat"].as_u64().unwrap_or(0),
+                    max_sendable_msat: body["max_sendable_msat"].as_u64().unwrap_or(0),
+                    invoices_issued: body["invoices_issued"].as_u64().unwrap_or(0) as u32,
+                    invoices_paid: body["invoices_paid"].as_u64().unwrap_or(0) as u32,
+                }),
+                invoices: vec![],
+                loading: false,
+            }
+        }
+        _ => LnurlViewState::default(),
+    }
+}
+
+async fn fetch_lnurl_invoices(web_port: u16) -> Vec<LnurlInvoiceEntry> {
+    let url = format!("http://127.0.0.1:{}/v1/lnurl/invoices?limit=50", web_port);
+
+    match reqwest::Client::new()
+        .get(&url)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            body["invoices"]
+                .as_array()
+                .unwrap_or(&vec![])
+                .iter()
+                .map(|inv| LnurlInvoiceEntry {
+                    payment_hash: inv["payment_hash"].as_str().unwrap_or("").to_string(),
+                    amount_msat: inv["amount_msat"].as_u64().unwrap_or(0),
+                    created_at: inv["created_at"].as_u64().unwrap_or(0),
+                    comment: inv["comment"].as_str().map(|s| s.to_string()),
+                    settled: inv["settled"].as_bool().unwrap_or(false),
+                })
+                .collect()
+        }
+        _ => vec![],
+    }
+}
+
+async fn handle_send_onchain(web_port: u16, address: &str, amount_sats: u64) -> LdkActionResult {
+    let url = format!("http://127.0.0.1:{}/v1/ldk/wallet/send", web_port);
+    let body = serde_json::json!({ "address": address, "amount_sats": amount_sats });
+
+    match reqwest::Client::new()
+        .post(&url)
+        .json(&body)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
+            LdkActionResult::Success(format!("Sent {} sats on-chain", amount_sats))
+        }
+        Ok(resp) => {
+            let text = resp.text().await.unwrap_or_default();
+            LdkActionResult::Error(format!("Send failed: {}", text))
+        }
+        Err(e) => LdkActionResult::Error(format!("Send failed: {}", e)),
+    }
+}
+
+async fn fetch_peers(web_port: u16) -> Vec<PeerInfo> {
+    let url = format!("http://127.0.0.1:{}/v1/ldk/peers", web_port);
+
+    match reqwest::Client::new()
+        .get(&url)
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            body["peers"]
+                .as_array()
+                .unwrap_or(&vec![])
+                .iter()
+                .map(|p| PeerInfo {
+                    node_id: p["node_id"].as_str().unwrap_or("").to_string(),
+                    address: p["address"].as_str().unwrap_or("").to_string(),
+                    is_connected: p["is_connected"].as_bool().unwrap_or(false),
+                })
+                .collect()
+        }
+        _ => vec![],
+    }
+}

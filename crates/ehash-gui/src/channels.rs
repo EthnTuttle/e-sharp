@@ -108,6 +108,35 @@ pub struct JdcConfig {
     pub upstreams: Vec<JdcUpstream>,
 }
 
+/// Preset tranche configurations for the mint wizard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TranchePreset {
+    /// 5-tier mainnet config covering ratio 0 to 50+.
+    /// Balanced curve — moderate supply compression, moderate weight spread.
+    Mainnet5Tier,
+    /// 5-tier aggressive luck reward — steep weight curve (1/4/16/64/256).
+    /// Lucky shares are worth dramatically more. High-variance, high-reward.
+    AggressiveLuck,
+    /// 5-tier flat issuance — equal base_reward, weights differentiate only.
+    /// Every share earns proportionally; weights give mild preference to luck.
+    FlatIssuance,
+    /// 3-tier simple config — low/mid/high luck bands. Easy to reason about.
+    Simple3Tier,
+    /// Single catch-all tranche (testnet/dev)
+    SingleCatchAll,
+    /// User-defined custom tranches
+    Custom,
+}
+
+/// A single tranche entry for the wizard config.
+#[derive(Debug, Clone)]
+pub struct TrancheEntry {
+    pub floor: f64,
+    pub ceiling: f64,
+    pub base_reward: u64,
+    pub weight: u64,
+}
+
 /// Full operator configuration collected by the wizard.
 #[derive(Debug, Clone)]
 pub struct OperatorMintConfig {
@@ -129,6 +158,9 @@ pub struct OperatorMintConfig {
     pub mint_block_bonus_multiplier: u64,
     // Database
     pub db_path: String,
+    // Tranches
+    pub tranche_preset: TranchePreset,
+    pub tranches: Vec<TrancheEntry>,
 }
 
 #[derive(Debug, Clone)]
@@ -181,6 +213,13 @@ pub enum Event {
     // Structured metrics from API polling
     StructuredMetrics(StructuredMetricsMap),
 
+    // Lightning view events
+    PaymentsUpdate(PaymentsState),
+    PaymentsSummaryUpdate(Option<PaymentsSummary>),
+    LnurlUpdate(LnurlViewState),
+    LnurlInvoicesUpdate(Vec<LnurlInvoiceEntry>),
+    PeersUpdate(Vec<PeerInfo>),
+
     // Wizard events
     SetupNeeded(bool),
     BinaryDiscovered { name: String, info: Option<BinaryInfo> },
@@ -229,11 +268,21 @@ pub struct NodeInfo {
 #[derive(Debug, Clone)]
 pub struct ChannelInfo {
     pub user_channel_id: String,
+    pub channel_id: String,
     pub peer_node_id: String,
     pub capacity_sats: u64,
     pub local_balance_sats: u64,
     pub remote_balance_sats: u64,
+    pub inbound_capacity_msat: u64,
     pub is_usable: bool,
+    pub is_ready: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct PeerInfo {
+    pub node_id: String,
+    pub address: String,
+    pub is_connected: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -271,4 +320,131 @@ pub enum KeysetLifecycle {
 pub struct PendingMelt {
     pub keyset_id: String,
     pub amount: u64,
+}
+
+// ─── Lightning View State ───────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LnTab {
+    Overview,
+    Channels,
+    Payments,
+    Liquidity,
+    Lnurl,
+}
+
+impl Default for LnTab {
+    fn default() -> Self {
+        Self::Overview
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LightningViewState {
+    pub active_tab: LnTab,
+    pub payments_state: PaymentsState,
+    pub lnurl_state: LnurlViewState,
+    pub liquidity_summary: Option<LiquiditySummary>,
+    pub peers: Vec<PeerInfo>,
+    pub selected_channel_id: Option<String>,
+    pub confirm_force_close: Option<String>,
+    pub announce_channel: bool,
+}
+
+// ─── Payments ───────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaymentFilter {
+    All,
+    Inbound,
+    Outbound,
+    Failed,
+}
+
+impl Default for PaymentFilter {
+    fn default() -> Self {
+        Self::All
+    }
+}
+
+impl PaymentFilter {
+    pub fn as_query(&self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Inbound => "inbound",
+            Self::Outbound => "outbound",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PaymentsState {
+    pub entries: Vec<PaymentEntry>,
+    pub summary: Option<PaymentsSummary>,
+    pub filter: PaymentFilter,
+    pub page: u32,
+    pub total_count: usize,
+    pub loading: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct PaymentEntry {
+    pub payment_id: String,
+    pub direction: String,
+    pub amount_msat: Option<u64>,
+    pub status: String,
+    pub kind: String,
+    pub timestamp: Option<u64>,
+    pub payment_hash: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PaymentsSummary {
+    pub inbound_24h_msat: u64,
+    pub outbound_24h_msat: u64,
+    pub total_inbound_msat: u64,
+    pub total_outbound_msat: u64,
+    pub total_count: usize,
+}
+
+// ─── LNURL ──────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Default)]
+pub struct LnurlViewState {
+    pub status: Option<LnurlStatus>,
+    pub invoices: Vec<LnurlInvoiceEntry>,
+    pub loading: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct LnurlStatus {
+    pub enabled: bool,
+    pub lightning_address: String,
+    pub domain: String,
+    pub min_sendable_msat: u64,
+    pub max_sendable_msat: u64,
+    pub invoices_issued: u32,
+    pub invoices_paid: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct LnurlInvoiceEntry {
+    pub payment_hash: String,
+    pub amount_msat: u64,
+    pub created_at: u64,
+    pub comment: Option<String>,
+    pub settled: bool,
+}
+
+// ─── Liquidity ──────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone)]
+pub struct LiquiditySummary {
+    pub total_capacity_sats: u64,
+    pub total_local_sats: u64,
+    pub total_remote_sats: u64,
+    pub outbound_ratio: f32,
+    pub channels_low_local: u32,
+    pub channels_low_remote: u32,
 }
