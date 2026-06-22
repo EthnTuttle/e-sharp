@@ -354,16 +354,31 @@ async fn poll_sv2_monitoring(
     client: &reqwest::Client,
     port: u16,
 ) -> Option<ServiceMetrics> {
-    let url = format!("http://127.0.0.1:{}/api/v1/global", port);
+    let base = format!("http://127.0.0.1:{}", port);
+
+    let (global_result, iroh_result) = tokio::join!(
+        poll_sv2_global(client, &base),
+        poll_sv2_iroh(client, &base),
+    );
+
+    let mut metrics = global_result?;
+    if let Some(node_id) = iroh_result {
+        metrics.iroh_node_id = Some(node_id);
+    }
+    Some(metrics)
+}
+
+async fn poll_sv2_global(client: &reqwest::Client, base: &str) -> Option<ServiceMetrics> {
+    let url = format!("{}/api/v1/global", base);
 
     let resp = match client.get(&url).send().await {
         Ok(r) if r.status().is_success() => r,
         Ok(r) => {
-            debug!("SV2 monitoring port {} returned {}", port, r.status());
+            debug!("SV2 monitoring {} returned {}", base, r.status());
             return None;
         }
         Err(e) => {
-            debug!("SV2 monitoring port {} unreachable: {}", port, e);
+            debug!("SV2 monitoring {} unreachable: {}", base, e);
             return None;
         }
     };
@@ -371,7 +386,7 @@ async fn poll_sv2_monitoring(
     let global: Sv2GlobalResponse = match resp.json().await {
         Ok(g) => g,
         Err(e) => {
-            debug!("SV2 monitoring port {} JSON parse error: {}", port, e);
+            debug!("SV2 monitoring {} JSON parse error: {}", base, e);
             return None;
         }
     };
@@ -388,6 +403,18 @@ async fn poll_sv2_monitoring(
         uptime_secs: global.uptime_secs,
         ..Default::default()
     })
+}
+
+async fn poll_sv2_iroh(client: &reqwest::Client, base: &str) -> Option<String> {
+    let url = format!("{}/api/v1/iroh", base);
+
+    let resp = match client.get(&url).send().await {
+        Ok(r) if r.status().is_success() => r,
+        Ok(_) | Err(_) => return None,
+    };
+
+    let info: IrohInfoResponse = resp.json().await.ok()?;
+    Some(info.node_id)
 }
 
 // ---------------------------------------------------------------------------
