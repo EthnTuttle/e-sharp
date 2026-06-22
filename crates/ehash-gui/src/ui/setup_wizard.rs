@@ -294,7 +294,7 @@ impl SetupWizard {
             jdc_authority_public_key: jdc_public,
             jdc_mode: detected_mode.unwrap_or(JdcMode::FullTemplate),
             jdc_tp_address: "127.0.0.1:8442".to_string(),
-            jdc_tp_type_selection: 0,
+            jdc_tp_type_selection: 1,
             jdc_tp_network: "mainnet".to_string(),
             jdc_tp_data_dir: "~/.local/share/bitcoin".to_string(),
             jdc_upstreams: if detected_upstreams.is_empty() {
