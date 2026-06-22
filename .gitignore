@@ -22,10 +22,13 @@ libexec/
 tests.log
 tests.log.bak
 
+# Logs
+logs/
+mprocs.log
+
 # OS
 .DS_Store
 Thumbs.db
-mprocs.log
 
 # MkDocs
 site/

@@ -158,6 +158,34 @@ test-smoke:
     cargo test -p ehash-tests -- --ignored
 
 # ============================================================================
+# Log Commands
+# ============================================================================
+
+# Export systemd logs for ehash services (default: today, format: short-iso)
+logs-export since="today":
+    ./scripts/export-logs.sh "{{since}}"
+
+# Tail live logs from all ehash services
+logs-tail:
+    journalctl --user -u ehash-mint -u ehash-jdc -u ehash-translator -f
+
+# Analyze logs: summary, distribution, issuance, timeline
+logs-analyze:
+    ./scripts/analyze-logs.sh
+
+# Analyze difficulty ratio distribution
+logs-distribution:
+    ./scripts/analyze-distribution.sh
+
+# Audit issuance with tranche simulation
+logs-issuance:
+    ./scripts/analyze-issuance.sh
+
+# Timeline: shares/errors/issuance per hour
+logs-timeline:
+    ./scripts/analyze-timeline.sh
+
+# ============================================================================
 # Code Quality Commands
 # ============================================================================
 
