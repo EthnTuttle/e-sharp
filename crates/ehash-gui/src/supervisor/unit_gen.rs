@@ -99,12 +99,14 @@ pub fn generate_operator_units(config: &OperatorMintConfig) -> GeneratedUnits {
     toml.push_str("melting_expiry_blocks = 144\n");
     toml.push('\n');
 
-    toml.push_str("[[tranches]]\n");
-    toml.push_str("floor = 0.0\n");
-    toml.push_str("ceiling = 1.0\n");
-    toml.push_str(&format!("base_reward = {}\n", config.mint_base_reward));
-    toml.push_str("weight = 1\n");
-    toml.push('\n');
+    for tranche in &config.tranches {
+        toml.push_str("[[tranches]]\n");
+        toml.push_str(&format!("floor = {}\n", format_tranche_float(tranche.floor)));
+        toml.push_str(&format!("ceiling = {}\n", format_tranche_float(tranche.ceiling)));
+        toml.push_str(&format!("base_reward = {}\n", tranche.base_reward));
+        toml.push_str(&format!("weight = {}\n", tranche.weight));
+        toml.push_str("\n");
+    }
 
     toml.push_str("[ldk]\n");
     toml.push_str("enabled = true\n");
@@ -588,4 +590,16 @@ fn parse_rpc_url(url: &str) -> (String, u16, String) {
         (without_scheme.to_string(), 8332)
     };
     (host, port, scheme.to_string())
+}
+
+/// Format a tranche float for TOML output. Uses scientific notation for very small values,
+/// plain decimal otherwise.
+fn format_tranche_float(v: f64) -> String {
+    if v == 0.0 {
+        "0.0".to_string()
+    } else if v < 0.001 {
+        format!("{:e}", v)
+    } else {
+        format!("{}", v)
+    }
 }
