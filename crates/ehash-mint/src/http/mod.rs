@@ -4,6 +4,7 @@
 //! endpoints for token operations, plus the custom ehash payment method.
 
 mod bolt12;
+mod iroh_info;
 mod keyset_lifecycle;
 mod ldk_management;
 pub mod lnurl;
@@ -30,6 +31,7 @@ use tokio::net::TcpListener;
 use tracing::info;
 
 pub use bolt12::{Bolt12ErrorResponse, Bolt12OfferResponse};
+pub use iroh_info::IrohInfoState;
 pub use keyset_lifecycle::{
     KeysetLifecycleInfo, KeysetLifecycleResponse, KeysetLifecycleState, MeltInfoResponse,
     MeltPreviewRequest, MeltPreviewResponse,
@@ -57,6 +59,8 @@ pub struct HttpServer {
     lnurl_state: Option<LnurlState>,
     /// LDK management state for channel/peer management endpoints
     ldk_management_state: Option<LdkManagementState>,
+    /// Iroh connectivity info state (populated after Iroh endpoint binds)
+    iroh_info_state: Option<IrohInfoState>,
 }
 
 impl HttpServer {
@@ -74,6 +78,7 @@ impl HttpServer {
             bolt12_state: None,
             lnurl_state: None,
             ldk_management_state: None,
+            iroh_info_state: None,
         }
     }
 
@@ -98,6 +103,12 @@ impl HttpServer {
     /// Set the LDK management state for channel/peer management endpoints.
     pub fn with_ldk_management_state(mut self, state: LdkManagementState) -> Self {
         self.ldk_management_state = Some(state);
+        self
+    }
+
+    /// Set the Iroh info state (async-populated after Iroh endpoint starts).
+    pub fn with_iroh_info_state(mut self, state: IrohInfoState) -> Self {
+        self.iroh_info_state = Some(state);
         self
     }
 
@@ -185,6 +196,13 @@ impl HttpServer {
         }
         if let Some(state) = lnurl_mgmt_state {
             app = app.merge(lnurl_management::lnurl_management_routes(state));
+        }
+        if let Some(state) = self.iroh_info_state {
+            app = app.merge(
+                Router::new()
+                    .route("/v1/iroh/info", get(iroh_info::get_iroh_info))
+                    .with_state(state),
+            );
         }
         let app = app
             .layer(TraceLayer::new_for_http())

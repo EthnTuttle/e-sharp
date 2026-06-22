@@ -31,13 +31,19 @@ impl EhashGui {
             ui.add_space(16.0);
 
             // Gather metrics for JDC and Mint to find node IDs
-            let jdc_metrics = DaemonMetrics::parse_from_logs(ServiceId::Jdc, &self.log_buffer);
-            let mint_metrics = DaemonMetrics::parse_from_logs(ServiceId::EhashMint, &self.log_buffer);
+            let mut jdc_metrics = DaemonMetrics::parse_from_logs(ServiceId::Jdc, &self.log_buffer);
+            let mut mint_metrics = DaemonMetrics::parse_from_logs(ServiceId::EhashMint, &self.log_buffer);
+            if let Some(structured) = self.structured_metrics.get(&ServiceId::Jdc) {
+                jdc_metrics.merge_structured(structured);
+            }
+            if let Some(structured) = self.structured_metrics.get(&ServiceId::EhashMint) {
+                mint_metrics.merge_structured(structured);
+            }
 
-            // Prefer JDC iroh_node_id, fall back to Mint's
-            let node_id = jdc_metrics
+            // Prefer Mint iroh_node_id (from API), fall back to JDC's
+            let node_id = mint_metrics
                 .iroh_node_id
-                .or(mint_metrics.iroh_node_id)
+                .or(jdc_metrics.iroh_node_id)
                 .or_else(|| self.connections_state.jdc_node_id.clone());
 
             // Authority pubkey from wallet NodeInfo (mint's sv2 authority pubkey)

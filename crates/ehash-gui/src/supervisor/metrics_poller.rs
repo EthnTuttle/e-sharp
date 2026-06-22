@@ -59,6 +59,8 @@ pub struct ServiceMetrics {
     pub uptime_secs: Option<u64>,
     /// Mint active keysets count.
     pub active_keysets: Option<u32>,
+    /// Iroh node ID (from /v1/iroh/info).
+    pub iroh_node_id: Option<String>,
 }
 
 /// Container for all polled structured metrics.
@@ -394,6 +396,27 @@ async fn poll_sv2_monitoring(
 
 async fn poll_mint(client: &reqwest::Client, config: &PollerConfig) -> Option<ServiceMetrics> {
     let base = config.mint_url.as_deref()?;
+
+    let (keysets_result, iroh_result) = tokio::join!(
+        poll_mint_keysets(client, base),
+        poll_mint_iroh_info(client, base),
+    );
+
+    let active_keysets = keysets_result;
+    let iroh_node_id = iroh_result;
+
+    if active_keysets.is_none() && iroh_node_id.is_none() {
+        return None;
+    }
+
+    Some(ServiceMetrics {
+        active_keysets,
+        iroh_node_id,
+        ..Default::default()
+    })
+}
+
+async fn poll_mint_keysets(client: &reqwest::Client, base: &str) -> Option<u32> {
     let url = format!("{}/v1/keysets/lifecycle", base);
 
     let resp = match client.get(&url).send().await {
@@ -401,10 +424,8 @@ async fn poll_mint(client: &reqwest::Client, config: &PollerConfig) -> Option<Se
         Ok(_) | Err(_) => return None,
     };
 
-    // Count active keysets from the lifecycle response
     let body: serde_json::Value = resp.json().await.ok()?;
-    let active_count = body
-        .as_array()
+    body.as_array()
         .map(|arr| {
             arr.iter()
                 .filter(|ks| {
@@ -416,7 +437,6 @@ async fn poll_mint(client: &reqwest::Client, config: &PollerConfig) -> Option<Se
                 .count() as u32
         })
         .or_else(|| {
-            // Maybe it's wrapped: { "keysets": [...] }
             body["keysets"].as_array().map(|arr| {
                 arr.iter()
                     .filter(|ks| {
@@ -427,10 +447,22 @@ async fn poll_mint(client: &reqwest::Client, config: &PollerConfig) -> Option<Se
                     })
                     .count() as u32
             })
-        });
+        })
+}
 
-    active_count.map(|count| ServiceMetrics {
-        active_keysets: Some(count),
-        ..Default::default()
-    })
+#[derive(Deserialize)]
+struct IrohInfoResponse {
+    node_id: String,
+}
+
+async fn poll_mint_iroh_info(client: &reqwest::Client, base: &str) -> Option<String> {
+    let url = format!("{}/v1/iroh/info", base);
+
+    let resp = match client.get(&url).send().await {
+        Ok(r) if r.status().is_success() => r,
+        Ok(_) | Err(_) => return None,
+    };
+
+    let info: IrohInfoResponse = resp.json().await.ok()?;
+    Some(info.node_id)
 }

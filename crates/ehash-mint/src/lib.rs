@@ -54,7 +54,7 @@
 //! [mint]
 //! listen_host = "127.0.0.1"
 //! listen_port = 8092
-//! base_reward = 1000000
+//! base_reward = 1000
 //! block_bonus_multiplier = 100
 //! quote_expiry_secs = 86400
 //!
@@ -80,7 +80,7 @@ pub use cli::CliArgs;
 pub use config::Settings;
 pub use error::{Error, Result};
 pub use http::{
-    HttpServer, PostMintQuotesByPubkeyRequest, PostMintQuotesByPubkeyResponse,
+    HttpServer, IrohInfoState, PostMintQuotesByPubkeyRequest, PostMintQuotesByPubkeyResponse,
     INVALID_SIGNATURE_ERROR_CODE,
 };
 pub use keyset::{
@@ -369,13 +369,16 @@ impl EhashMintDaemon {
 
         // Start the HTTP server with keyset lifecycle endpoints and BOLT12 offer
         let bolt12_state_for_retry = bolt12_state.clone();
+        let iroh_info_state = IrohInfoState::new();
+        let iroh_info_state_setter = iroh_info_state.clone();
         let mut http_server = HttpServer::new(
             &self.settings.mint,
             Arc::clone(cdk_mint.mint()),
             Arc::clone(&self.quote_manager),
         )
         .with_keyset_manager(Arc::clone(&self.keyset_manager))
-        .with_bolt12_state(bolt12_state);
+        .with_bolt12_state(bolt12_state)
+        .with_iroh_info_state(iroh_info_state);
         if let Some(lnurl_state) = lnurl_state {
             http_server = http_server.with_lnurl_state(lnurl_state);
         }
@@ -466,6 +469,8 @@ impl EhashMintDaemon {
                 .to_path_buf();
             match iroh_rpc::start_iroh_endpoint(&config_dir).await {
                 Ok(endpoint) => {
+                    iroh_info_state_setter.set(endpoint.node_id().to_string()).await;
+
                     let handler = Arc::new(iroh_rpc::MintRpcHandler {
                         ldk_node: ldk_node.clone(),
                     });
@@ -499,6 +504,8 @@ impl EhashMintDaemon {
         };
         #[cfg(not(feature = "iroh-transport"))]
         let iroh_handle: Option<tokio::task::JoinHandle<()>> = None;
+        #[cfg(not(feature = "iroh-transport"))]
+        let _ = iroh_info_state_setter;
 
         // Start epoch drain task — flushes accumulated shares to DB every 5s
         let epoch_accumulator = self.quote_manager.epoch_accumulator();

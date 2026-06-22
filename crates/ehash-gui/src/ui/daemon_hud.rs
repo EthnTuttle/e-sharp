@@ -224,6 +224,9 @@ impl DaemonMetrics {
         if let Some(v) = structured.active_keysets {
             self.active_keysets = Some(v);
         }
+        if let Some(ref v) = structured.iroh_node_id {
+            self.iroh_node_id = Some(v.clone());
+        }
     }
 }
 
