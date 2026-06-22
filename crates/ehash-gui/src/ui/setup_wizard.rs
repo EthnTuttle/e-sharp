@@ -279,7 +279,7 @@ impl SetupWizard {
             mint_listen_port: "8092".to_string(),
             mint_name: "Ehash Mint".to_string(),
             mint_description: "Mining share ecash - proof of work, proof of payment".to_string(),
-            mint_base_reward: "1000000".to_string(),
+            mint_base_reward: "1000".to_string(),
             mint_block_bonus_multiplier: "100".to_string(),
             db_path: "~/.local/share/ehash-mint/ehash-mint.db".to_string(),
 
@@ -1061,7 +1061,7 @@ impl SetupWizard {
                         self.tranche_entries.push(TrancheEntryForm {
                             floor: last_ceiling,
                             ceiling: "100.0".into(),
-                            base_reward: "1000000".into(),
+                            base_reward: "1000".into(),
                             weight: "1".into(),
                         });
                     }
@@ -1584,7 +1584,7 @@ impl SetupWizard {
                         mint_listen_port: self.mint_listen_port.parse().unwrap_or(8092),
                         mint_name: self.mint_name.clone(),
                         mint_description: self.mint_description.clone(),
-                        mint_base_reward: self.mint_base_reward.parse().unwrap_or(1_000_000),
+                        mint_base_reward: self.mint_base_reward.parse().unwrap_or(1_000),
                         mint_block_bonus_multiplier: self
                             .mint_block_bonus_multiplier
                             .parse()
@@ -2544,11 +2544,11 @@ fn parse_toml_kv(line: &str) -> Option<(&str, String)> {
 /// Covers difficulty_ratio range 0 to 50+ (ratio = share_diff / assigned_target).
 fn mainnet_5tier_forms() -> Vec<TrancheEntryForm> {
     vec![
-        TrancheEntryForm { floor: "0.0".into(), ceiling: "1.0".into(), base_reward: "1000000".into(), weight: "1".into() },
-        TrancheEntryForm { floor: "1.0".into(), ceiling: "5.0".into(), base_reward: "200000".into(), weight: "2".into() },
-        TrancheEntryForm { floor: "5.0".into(), ceiling: "15.0".into(), base_reward: "40000".into(), weight: "4".into() },
-        TrancheEntryForm { floor: "15.0".into(), ceiling: "30.0".into(), base_reward: "8000".into(), weight: "8".into() },
-        TrancheEntryForm { floor: "30.0".into(), ceiling: "50.0".into(), base_reward: "1600".into(), weight: "16".into() },
+        TrancheEntryForm { floor: "0.0".into(), ceiling: "1.0".into(), base_reward: "1000".into(), weight: "1".into() },
+        TrancheEntryForm { floor: "1.0".into(), ceiling: "5.0".into(), base_reward: "200".into(), weight: "2".into() },
+        TrancheEntryForm { floor: "5.0".into(), ceiling: "15.0".into(), base_reward: "40".into(), weight: "4".into() },
+        TrancheEntryForm { floor: "15.0".into(), ceiling: "30.0".into(), base_reward: "8".into(), weight: "8".into() },
+        TrancheEntryForm { floor: "30.0".into(), ceiling: "50.0".into(), base_reward: "2".into(), weight: "16".into() },
     ]
 }
 
@@ -2557,11 +2557,11 @@ fn mainnet_5tier_forms() -> Vec<TrancheEntryForm> {
 /// Narrower top bands so only truly exceptional shares reach the highest weights.
 fn aggressive_luck_forms() -> Vec<TrancheEntryForm> {
     vec![
-        TrancheEntryForm { floor: "0.0".into(), ceiling: "2.0".into(), base_reward: "1000000".into(), weight: "1".into() },
-        TrancheEntryForm { floor: "2.0".into(), ceiling: "8.0".into(), base_reward: "250000".into(), weight: "4".into() },
-        TrancheEntryForm { floor: "8.0".into(), ceiling: "20.0".into(), base_reward: "50000".into(), weight: "16".into() },
-        TrancheEntryForm { floor: "20.0".into(), ceiling: "35.0".into(), base_reward: "10000".into(), weight: "64".into() },
-        TrancheEntryForm { floor: "35.0".into(), ceiling: "50.0".into(), base_reward: "2000".into(), weight: "256".into() },
+        TrancheEntryForm { floor: "0.0".into(), ceiling: "2.0".into(), base_reward: "1000".into(), weight: "1".into() },
+        TrancheEntryForm { floor: "2.0".into(), ceiling: "8.0".into(), base_reward: "250".into(), weight: "4".into() },
+        TrancheEntryForm { floor: "8.0".into(), ceiling: "20.0".into(), base_reward: "50".into(), weight: "16".into() },
+        TrancheEntryForm { floor: "20.0".into(), ceiling: "35.0".into(), base_reward: "10".into(), weight: "64".into() },
+        TrancheEntryForm { floor: "35.0".into(), ceiling: "50.0".into(), base_reward: "2".into(), weight: "256".into() },
     ]
 }
 
@@ -2570,11 +2570,11 @@ fn aggressive_luck_forms() -> Vec<TrancheEntryForm> {
 /// Weight progression: 1/2/3/4/5 (linear, minimal).
 fn flat_issuance_forms() -> Vec<TrancheEntryForm> {
     vec![
-        TrancheEntryForm { floor: "0.0".into(), ceiling: "1.0".into(), base_reward: "1000000".into(), weight: "1".into() },
-        TrancheEntryForm { floor: "1.0".into(), ceiling: "5.0".into(), base_reward: "1000000".into(), weight: "2".into() },
-        TrancheEntryForm { floor: "5.0".into(), ceiling: "15.0".into(), base_reward: "1000000".into(), weight: "3".into() },
-        TrancheEntryForm { floor: "15.0".into(), ceiling: "30.0".into(), base_reward: "1000000".into(), weight: "4".into() },
-        TrancheEntryForm { floor: "30.0".into(), ceiling: "50.0".into(), base_reward: "1000000".into(), weight: "5".into() },
+        TrancheEntryForm { floor: "0.0".into(), ceiling: "1.0".into(), base_reward: "1000".into(), weight: "1".into() },
+        TrancheEntryForm { floor: "1.0".into(), ceiling: "5.0".into(), base_reward: "1000".into(), weight: "2".into() },
+        TrancheEntryForm { floor: "5.0".into(), ceiling: "15.0".into(), base_reward: "1000".into(), weight: "3".into() },
+        TrancheEntryForm { floor: "15.0".into(), ceiling: "30.0".into(), base_reward: "1000".into(), weight: "4".into() },
+        TrancheEntryForm { floor: "30.0".into(), ceiling: "50.0".into(), base_reward: "1000".into(), weight: "5".into() },
     ]
 }
 
@@ -2582,15 +2582,15 @@ fn flat_issuance_forms() -> Vec<TrancheEntryForm> {
 /// Good starting point for operators who want tranches but not complexity.
 fn simple_3tier_forms() -> Vec<TrancheEntryForm> {
     vec![
-        TrancheEntryForm { floor: "0.0".into(), ceiling: "3.0".into(), base_reward: "1000000".into(), weight: "1".into() },
-        TrancheEntryForm { floor: "3.0".into(), ceiling: "15.0".into(), base_reward: "200000".into(), weight: "5".into() },
-        TrancheEntryForm { floor: "15.0".into(), ceiling: "50.0".into(), base_reward: "40000".into(), weight: "25".into() },
+        TrancheEntryForm { floor: "0.0".into(), ceiling: "3.0".into(), base_reward: "1000".into(), weight: "1".into() },
+        TrancheEntryForm { floor: "3.0".into(), ceiling: "15.0".into(), base_reward: "200".into(), weight: "5".into() },
+        TrancheEntryForm { floor: "15.0".into(), ceiling: "50.0".into(), base_reward: "40".into(), weight: "25".into() },
     ]
 }
 
 /// Single catch-all tranche for testnet/dev.
 fn single_catchall_forms() -> Vec<TrancheEntryForm> {
     vec![
-        TrancheEntryForm { floor: "0.0".into(), ceiling: "100.0".into(), base_reward: "1000000".into(), weight: "1".into() },
+        TrancheEntryForm { floor: "0.0".into(), ceiling: "100.0".into(), base_reward: "1000".into(), weight: "1".into() },
     ]
 }

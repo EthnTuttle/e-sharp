@@ -300,7 +300,7 @@ mod tests {
 
     #[test]
     fn test_subfloor_accumulation_threshold() {
-        let mut acc = SubFloorAccumulator::new(0.001, 100_000);
+        let mut acc = SubFloorAccumulator::new(0.001, 100);
 
         // 4 shares each at ratio 0.0002 — should not trigger until sum >= 0.001
         for i in 0..4 {
@@ -322,14 +322,14 @@ mod tests {
         );
         let flush = result.expect("Should flush at accumulated ratio 0.001");
         assert_eq!(flush.pubkey_hex, "miner_a");
-        // 0.001 * 100_000 = 100
-        assert_eq!(flush.total_amount, 100);
+        // 0.001 * 100 = 0.1, rounds to 0, .max(1) = 1
+        assert_eq!(flush.total_amount, 1);
         assert_eq!(flush.share_hashes.len(), 5);
     }
 
     #[test]
     fn test_subfloor_cleanup_stale() {
-        let mut acc = SubFloorAccumulator::new(0.001, 100_000);
+        let mut acc = SubFloorAccumulator::new(0.001, 100);
 
         acc.push(
             "miner_a".to_string(),
@@ -348,7 +348,7 @@ mod tests {
     fn test_subfloor_zero_floor_never_accumulates() {
         // With iron_floor=0.0, any positive ratio immediately crosses threshold
         // This matches the default single-tranche config behavior
-        let mut acc = SubFloorAccumulator::new(0.0, 100_000);
+        let mut acc = SubFloorAccumulator::new(0.0, 100);
 
         // Any share immediately flushes (0.0001 >= 0.0)
         let result = acc.push(
@@ -366,7 +366,7 @@ mod tests {
         // go through the sub-floor accumulator — they get routed to the epoch
         // accumulator directly at their actual tranche tier.
         // This test verifies the SubFloorAccumulator only holds genuinely sub-floor shares.
-        let mut acc = SubFloorAccumulator::new(0.001, 100_000);
+        let mut acc = SubFloorAccumulator::new(0.001, 100);
 
         // First share is sub-floor
         let result = acc.push(

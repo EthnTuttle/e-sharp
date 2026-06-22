@@ -60,7 +60,7 @@ listen_host = "127.0.0.1"
 listen_port = {http_port}
 name = "ehash-dev Mint"
 description = "Development mint for ehash testing"
-base_reward = 1000000
+base_reward = 1000
 block_bonus_multiplier = 100
 quote_expiry_secs = 86400
 

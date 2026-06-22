@@ -445,7 +445,7 @@ mod tests {
             listen_port: 8092,
             name: "Test Ehash Mint".to_string(),
             description: "Test mint for ehash".to_string(),
-            base_reward: 1_000_000,
+            base_reward: 1_000,
             block_bonus_multiplier: 100,
             quote_expiry_secs: 86400,
             mint_seed: None,

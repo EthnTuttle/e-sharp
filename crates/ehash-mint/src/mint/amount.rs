@@ -157,7 +157,7 @@ mod tests {
             listen_port: 8092,
             name: "Test".to_string(),
             description: "Test mint".to_string(),
-            base_reward: 1_000_000,
+            base_reward: 1_000,
             block_bonus_multiplier: 100,
             quote_expiry_secs: 86400,
             mint_seed: None,
@@ -168,17 +168,17 @@ mod tests {
         vec![TrancheConfig {
             floor: 0.0,
             ceiling: 1.0,
-            base_reward: 1_000_000,
+            base_reward: 1_000,
             weight: 1,
         }]
     }
 
     fn multi_tranche() -> Vec<TrancheConfig> {
         vec![
-            TrancheConfig { floor: 0.0, ceiling: 0.001, base_reward: 1_000_000, weight: 1 },
-            TrancheConfig { floor: 0.001, ceiling: 0.01, base_reward: 500_000, weight: 10 },
-            TrancheConfig { floor: 0.01, ceiling: 0.1, base_reward: 100_000, weight: 100 },
-            TrancheConfig { floor: 0.1, ceiling: 1.0, base_reward: 10_000, weight: 1000 },
+            TrancheConfig { floor: 0.0, ceiling: 0.001, base_reward: 1_000, weight: 1 },
+            TrancheConfig { floor: 0.001, ceiling: 0.01, base_reward: 500, weight: 10 },
+            TrancheConfig { floor: 0.01, ceiling: 0.1, base_reward: 100, weight: 100 },
+            TrancheConfig { floor: 0.1, ceiling: 1.0, base_reward: 10, weight: 1000 },
         ]
     }
 
@@ -188,10 +188,10 @@ mod tests {
         let tranches = single_tranche();
 
         // 0.1% of network difficulty: delta = 0.001 - 0.0 = 0.001
-        // amount = 0.001 * 1_000_000 = 1000
+        // amount = 0.001 * 1_000 = 1
         let result = calculate_ehash_amount(0.001, false, &tranches, &config).unwrap();
         assert_eq!(result.tranche_index, 0);
-        assert_eq!(result.amount, 1000);
+        assert_eq!(result.amount, 1);
     }
 
     #[test]
@@ -200,7 +200,7 @@ mod tests {
         let tranches = single_tranche();
 
         let result = calculate_ehash_amount(0.001, true, &tranches, &config).unwrap();
-        assert_eq!(result.amount, 100_000); // 1000 * 100
+        assert_eq!(result.amount, 100); // 1 * 100
         assert!(result.block_found);
     }
 
@@ -210,10 +210,10 @@ mod tests {
         let tranches = multi_tranche();
 
         // ratio 0.0005 -> tranche 0 (floor 0.0, ceiling 0.001)
-        // delta = 0.0005, amount = 0.0005 * 1_000_000 = 500
+        // delta = 0.0005, amount = 0.0005 * 1_000 = 1 (rounds up from 0.5)
         let result = calculate_ehash_amount(0.0005, false, &tranches, &config).unwrap();
         assert_eq!(result.tranche_index, 0);
-        assert_eq!(result.amount, 500);
+        assert_eq!(result.amount, 1);
     }
 
     #[test]
@@ -222,10 +222,10 @@ mod tests {
         let tranches = multi_tranche();
 
         // ratio 0.005 -> tranche 1 (floor 0.001, ceiling 0.01)
-        // delta = 0.005 - 0.001 = 0.004, amount = 0.004 * 500_000 = 2000
+        // delta = 0.005 - 0.001 = 0.004, amount = 0.004 * 500 = 2
         let result = calculate_ehash_amount(0.005, false, &tranches, &config).unwrap();
         assert_eq!(result.tranche_index, 1);
-        assert_eq!(result.amount, 2000);
+        assert_eq!(result.amount, 2);
     }
 
     #[test]
@@ -234,10 +234,10 @@ mod tests {
         let tranches = multi_tranche();
 
         // ratio 0.5 -> tranche 3 (floor 0.1, ceiling 1.0)
-        // delta = 0.5 - 0.1 = 0.4, amount = 0.4 * 10_000 = 4000
+        // delta = 0.5 - 0.1 = 0.4, amount = 0.4 * 10 = 4
         let result = calculate_ehash_amount(0.5, false, &tranches, &config).unwrap();
         assert_eq!(result.tranche_index, 3);
-        assert_eq!(result.amount, 4000);
+        assert_eq!(result.amount, 4);
     }
 
     #[test]
@@ -278,14 +278,14 @@ mod tests {
         let tranches = multi_tranche();
 
         // Same "distance into band" (halfway) at different tiers produces fewer tokens at top
-        // Tranche 0: delta = 0.0005, amount = 0.0005 * 1_000_000 = 500
+        // Tranche 0: delta = 0.0005, amount = 0.0005 * 1_000 = 1 (rounded)
         let t0 = calculate_ehash_amount(0.0005, false, &tranches, &config).unwrap();
-        // Tranche 3: delta = 0.45, amount = 0.45 * 10_000 = 4500
+        // Tranche 3: delta = 0.45, amount = 0.45 * 10 = 5 (rounded)
         let t3 = calculate_ehash_amount(0.55, false, &tranches, &config).unwrap();
 
-        // Despite t3 representing vastly more work, fewer tokens are issued
-        // (supply is compressed at the top — each token is "denser")
-        assert!(t3.amount < t0.amount * 100);
+        // At reduced issuance, both tiers produce small amounts — supply compression
+        // is still visible: t3 represents vastly more work but issues comparable tokens
+        assert!(t3.amount <= t0.amount * 100);
     }
 
     #[test]
@@ -296,6 +296,6 @@ mod tests {
 
         assert_eq!(calc.tranche_index, 0);
         assert!((calc.delta - 0.001).abs() < 1e-10);
-        assert_eq!(calc.final_amount, 1000);
+        assert_eq!(calc.final_amount, 1);
     }
 }

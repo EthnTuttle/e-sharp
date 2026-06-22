@@ -50,9 +50,9 @@ description = "Mining share ecash - proof of work, proof of payment"
 
 # Base reward in ehash tokens for a share at network difficulty
 # Formula: amount = (share_difficulty / network_difficulty) * base_reward
-# Example: With base_reward = 1,000,000 and a share at 0.1% of network difficulty,
-#          the miner receives 1,000 ehash tokens.
-base_reward = 1000000
+# Example: With base_reward = 1000 and a share at 0.1% of network difficulty,
+#          the miner receives 1 ehash token.
+base_reward = 1000
 
 # Multiplier applied when a share finds a valid Bitcoin block
 # Example: With block_bonus_multiplier = 100, a block-finding share
@@ -169,31 +169,31 @@ path = "./ehash-mint.db"
 # [[tranches]]
 # floor = 0.0
 # ceiling = 1e-10
-# base_reward = 1000000
+# base_reward = 1000
 # weight = 1
 #
 # [[tranches]]
 # floor = 1e-10
 # ceiling = 4e-9
-# base_reward = 200000
+# base_reward = 200
 # weight = 2
 #
 # [[tranches]]
 # floor = 4e-9
 # ceiling = 1.3e-7
-# base_reward = 40000
+# base_reward = 40
 # weight = 4
 #
 # [[tranches]]
 # floor = 1.3e-7
 # ceiling = 4e-6
-# base_reward = 8000
+# base_reward = 8
 # weight = 8
 #
 # [[tranches]]
 # floor = 4e-6
 # ceiling = 1.0
-# base_reward = 1600
+# base_reward = 2
 # weight = 16
 
 # ============================================================================

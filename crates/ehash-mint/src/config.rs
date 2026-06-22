@@ -358,7 +358,7 @@ fn default_mint_description() -> String {
 }
 
 fn default_base_reward() -> u64 {
-    1_000_000 // 1M ehash per share at network difficulty
+    1_000 // 1k ehash per share at network difficulty
 }
 
 fn default_block_bonus_multiplier() -> u64 {
@@ -437,13 +437,13 @@ fn default_log_format() -> String {
 /// [[tranches]]
 /// floor = 0.0001
 /// ceiling = 0.001
-/// base_reward = 1_000_000   # many tokens, low individual value
+/// base_reward = 1000        # many tokens, low individual value
 /// weight = 1
 ///
 /// [[tranches]]
 /// floor = 0.1
 /// ceiling = 1.0
-/// base_reward = 10_000      # few tokens, high individual value
+/// base_reward = 10          # few tokens, high individual value
 /// weight = 1000
 /// ```
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -467,11 +467,11 @@ pub struct TrancheConfig {
 
 pub fn default_tranches() -> Vec<TrancheConfig> {
     vec![
-        TrancheConfig { floor: 0.0, ceiling: 2.0, base_reward: 100_000, weight: 1 },
-        TrancheConfig { floor: 2.0, ceiling: 8.0, base_reward: 25_000, weight: 4 },
-        TrancheConfig { floor: 8.0, ceiling: 20.0, base_reward: 5_000, weight: 16 },
-        TrancheConfig { floor: 20.0, ceiling: 50.0, base_reward: 1_000, weight: 64 },
-        TrancheConfig { floor: 50.0, ceiling: 1000.0, base_reward: 200, weight: 256 },
+        TrancheConfig { floor: 0.0, ceiling: 2.0, base_reward: 100, weight: 1 },
+        TrancheConfig { floor: 2.0, ceiling: 8.0, base_reward: 25, weight: 4 },
+        TrancheConfig { floor: 8.0, ceiling: 20.0, base_reward: 5, weight: 16 },
+        TrancheConfig { floor: 20.0, ceiling: 50.0, base_reward: 1, weight: 64 },
+        TrancheConfig { floor: 50.0, ceiling: 1000.0, base_reward: 1, weight: 256 },
     ]
 }
 

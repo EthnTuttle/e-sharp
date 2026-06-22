@@ -53,7 +53,7 @@ listen_host = "127.0.0.1"
 listen_port = {http_port}
 name = "LDK Test Mint"
 description = "Test mint for LDK management API testing"
-base_reward = 1000000
+base_reward = 1000
 block_bonus_multiplier = 100
 quote_expiry_secs = 86400
 

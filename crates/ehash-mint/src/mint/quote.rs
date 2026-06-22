@@ -166,7 +166,7 @@ impl QuoteManager {
         _subfloor_ttl_secs: u64,
     ) -> Self {
         let iron_floor = tranches.first().map(|t| t.floor).unwrap_or(0.0);
-        let iron_base_reward = tranches.first().map(|t| t.base_reward).unwrap_or(100_000);
+        let iron_base_reward = tranches.first().map(|t| t.base_reward).unwrap_or(100);
 
         Self {
             cdk_mint: RwLock::new(None),
@@ -535,7 +535,7 @@ mod tests {
             listen_port: 8092,
             name: "Test".to_string(),
             description: "Test mint".to_string(),
-            base_reward: 100_000,
+            base_reward: 100,
             block_bonus_multiplier: 100,
             quote_expiry_secs: 86400,
             mint_seed: None,
@@ -666,8 +666,8 @@ mod tests {
         // Stats reflect all shares
         let stats = manager.get_stats().await;
         assert_eq!(stats.total_quotes, 5);
-        // 0.001 * 100_000 = 100 per share
-        assert_eq!(stats.total_amount, 500);
+        // 0.001 * 100 = 0.1, rounds to 1 per share (minimum floor)
+        assert_eq!(stats.total_amount, 5);
     }
 
     #[tokio::test]
@@ -678,7 +678,7 @@ mod tests {
             crate::config::TrancheConfig {
                 floor: 0.001,
                 ceiling: 1.0,
-                base_reward: 100_000,
+                base_reward: 100,
                 weight: 1,
             },
         ];
@@ -729,13 +729,13 @@ mod tests {
             crate::config::TrancheConfig {
                 floor: 0.001,
                 ceiling: 0.01,
-                base_reward: 100_000,
+                base_reward: 100,
                 weight: 1,
             },
             crate::config::TrancheConfig {
                 floor: 0.01,
                 ceiling: 1.0,
-                base_reward: 10_000,
+                base_reward: 10,
                 weight: 10,
             },
         ];
