@@ -1,0 +1,1100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ehash Protocol Specification — Softwar Edition</title>
+    <style>
+        :root {
+            --bg-primary: #0a0a0f;
+            --bg-secondary: #111118;
+            --bg-tertiary: #1a1a24;
+            --bg-card: #14141e;
+            --accent-power: #ff4444;
+            --accent-energy: #ff8800;
+            --accent-territory: #00ccff;
+            --accent-force: #aa44ff;
+            --text-primary: #e8e8f0;
+            --text-secondary: #a0a0b8;
+            --text-dim: #606078;
+            --border: #2a2a3a;
+            --glow-red: rgba(255, 68, 68, 0.15);
+            --glow-blue: rgba(0, 204, 255, 0.1);
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'SF Mono', 'Fira Code', 'JetBrains Mono', monospace;
+            background: var(--bg-primary);
+            color: var(--text-primary);
+            line-height: 1.7;
+            overflow-x: hidden;
+        }
+
+        .hero {
+            position: relative;
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            text-align: center;
+            padding: 4rem 2rem;
+            background:
+                radial-gradient(ellipse at 50% 30%, var(--glow-red) 0%, transparent 60%),
+                radial-gradient(ellipse at 20% 80%, var(--glow-blue) 0%, transparent 50%),
+                var(--bg-primary);
+            border-bottom: 1px solid var(--border);
+        }
+
+        .hero::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: repeating-linear-gradient(
+                0deg,
+                transparent,
+                transparent 2px,
+                rgba(255, 68, 68, 0.02) 2px,
+                rgba(255, 68, 68, 0.02) 4px
+            );
+            pointer-events: none;
+        }
+
+        .hero-badge {
+            display: inline-block;
+            padding: 0.4rem 1.2rem;
+            background: rgba(255, 68, 68, 0.1);
+            border: 1px solid var(--accent-power);
+            border-radius: 2px;
+            font-size: 0.7rem;
+            letter-spacing: 0.2em;
+            text-transform: uppercase;
+            color: var(--accent-power);
+            margin-bottom: 2rem;
+        }
+
+        .hero h1 {
+            font-size: clamp(2.5rem, 6vw, 5rem);
+            font-weight: 900;
+            letter-spacing: -0.02em;
+            margin-bottom: 1.5rem;
+            background: linear-gradient(135deg, var(--accent-power) 0%, var(--accent-energy) 50%, var(--accent-territory) 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+
+        .hero-subtitle {
+            font-size: 1.1rem;
+            color: var(--text-secondary);
+            max-width: 700px;
+            margin-bottom: 3rem;
+            line-height: 1.8;
+        }
+
+        .hero-subtitle em {
+            color: var(--accent-energy);
+            font-style: normal;
+            font-weight: 600;
+        }
+
+        .hero-quote {
+            max-width: 600px;
+            padding: 1.5rem 2rem;
+            background: var(--bg-card);
+            border-left: 3px solid var(--accent-power);
+            border-radius: 0 4px 4px 0;
+            font-style: italic;
+            color: var(--text-secondary);
+            font-size: 0.9rem;
+            text-align: left;
+        }
+
+        .hero-quote cite {
+            display: block;
+            margin-top: 0.8rem;
+            font-style: normal;
+            color: var(--accent-power);
+            font-size: 0.75rem;
+            letter-spacing: 0.1em;
+            text-transform: uppercase;
+        }
+
+        nav.toc {
+            position: sticky;
+            top: 0;
+            z-index: 100;
+            background: rgba(10, 10, 15, 0.95);
+            backdrop-filter: blur(12px);
+            border-bottom: 1px solid var(--border);
+            padding: 0.8rem 2rem;
+            overflow-x: auto;
+            white-space: nowrap;
+        }
+
+        nav.toc a {
+            display: inline-block;
+            padding: 0.3rem 0.8rem;
+            color: var(--text-dim);
+            text-decoration: none;
+            font-size: 0.7rem;
+            letter-spacing: 0.05em;
+            text-transform: uppercase;
+            transition: color 0.2s;
+            border-radius: 2px;
+        }
+
+        nav.toc a:hover {
+            color: var(--accent-territory);
+            background: rgba(0, 204, 255, 0.05);
+        }
+
+        main {
+            max-width: 1000px;
+            margin: 0 auto;
+            padding: 4rem 2rem;
+        }
+
+        section {
+            margin-bottom: 6rem;
+            scroll-margin-top: 4rem;
+        }
+
+        .section-header {
+            display: flex;
+            align-items: baseline;
+            gap: 1rem;
+            margin-bottom: 2rem;
+            padding-bottom: 1rem;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .section-number {
+            font-size: 0.7rem;
+            color: var(--accent-power);
+            letter-spacing: 0.1em;
+            font-weight: 700;
+        }
+
+        h2 {
+            font-size: 1.8rem;
+            font-weight: 800;
+            letter-spacing: -0.01em;
+        }
+
+        h3 {
+            font-size: 1.1rem;
+            font-weight: 700;
+            color: var(--accent-energy);
+            margin: 2.5rem 0 1rem;
+            padding-left: 1rem;
+            border-left: 2px solid var(--accent-energy);
+        }
+
+        h4 {
+            font-size: 0.9rem;
+            font-weight: 600;
+            color: var(--text-secondary);
+            margin: 1.5rem 0 0.8rem;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+
+        p {
+            margin-bottom: 1.2rem;
+            color: var(--text-secondary);
+            font-size: 0.88rem;
+        }
+
+        .softwar-callout {
+            background: linear-gradient(135deg, rgba(255, 68, 68, 0.05) 0%, rgba(170, 68, 255, 0.05) 100%);
+            border: 1px solid rgba(255, 68, 68, 0.2);
+            border-radius: 4px;
+            padding: 1.5rem 2rem;
+            margin: 2rem 0;
+            position: relative;
+        }
+
+        .softwar-callout::before {
+            content: 'POWER PROJECTION';
+            position: absolute;
+            top: -0.5rem;
+            left: 1rem;
+            background: var(--bg-primary);
+            padding: 0 0.5rem;
+            font-size: 0.6rem;
+            letter-spacing: 0.15em;
+            color: var(--accent-power);
+            font-weight: 700;
+        }
+
+        .softwar-callout p {
+            color: var(--text-primary);
+            margin-bottom: 0;
+        }
+
+        .territory-callout {
+            background: linear-gradient(135deg, rgba(0, 204, 255, 0.05) 0%, rgba(170, 68, 255, 0.05) 100%);
+            border: 1px solid rgba(0, 204, 255, 0.2);
+            border-radius: 4px;
+            padding: 1.5rem 2rem;
+            margin: 2rem 0;
+            position: relative;
+        }
+
+        .territory-callout::before {
+            content: 'CYBER TERRITORY';
+            position: absolute;
+            top: -0.5rem;
+            left: 1rem;
+            background: var(--bg-primary);
+            padding: 0 0.5rem;
+            font-size: 0.6rem;
+            letter-spacing: 0.15em;
+            color: var(--accent-territory);
+            font-weight: 700;
+        }
+
+        .territory-callout p {
+            color: var(--text-primary);
+            margin-bottom: 0;
+        }
+
+        pre {
+            background: var(--bg-secondary);
+            border: 1px solid var(--border);
+            border-radius: 4px;
+            padding: 1.5rem;
+            overflow-x: auto;
+            margin: 1.5rem 0;
+            font-size: 0.78rem;
+            line-height: 1.6;
+        }
+
+        code {
+            background: var(--bg-tertiary);
+            padding: 0.15rem 0.4rem;
+            border-radius: 2px;
+            font-size: 0.82rem;
+            color: var(--accent-territory);
+        }
+
+        pre code {
+            background: none;
+            padding: 0;
+            color: var(--text-primary);
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 1.5rem 0;
+            font-size: 0.8rem;
+        }
+
+        thead {
+            background: var(--bg-tertiary);
+        }
+
+        th {
+            padding: 0.8rem 1rem;
+            text-align: left;
+            font-weight: 600;
+            color: var(--accent-energy);
+            font-size: 0.7rem;
+            letter-spacing: 0.05em;
+            text-transform: uppercase;
+            border-bottom: 2px solid var(--accent-power);
+        }
+
+        td {
+            padding: 0.7rem 1rem;
+            border-bottom: 1px solid var(--border);
+            color: var(--text-secondary);
+        }
+
+        tr:hover td {
+            background: rgba(0, 204, 255, 0.03);
+        }
+
+        .arch-diagram {
+            background: var(--bg-secondary);
+            border: 1px solid var(--border);
+            border-radius: 4px;
+            padding: 2rem;
+            margin: 2rem 0;
+            overflow-x: auto;
+            font-size: 0.72rem;
+            line-height: 1.4;
+            color: var(--accent-territory);
+        }
+
+        .state-machine {
+            background: var(--bg-card);
+            border: 1px solid var(--accent-force);
+            border-radius: 4px;
+            padding: 2rem;
+            margin: 2rem 0;
+            overflow-x: auto;
+            font-size: 0.75rem;
+            line-height: 1.5;
+            color: var(--accent-energy);
+        }
+
+        .wire-format {
+            background: var(--bg-secondary);
+            border-left: 3px solid var(--accent-power);
+            padding: 1.5rem;
+            margin: 1.5rem 0;
+            font-size: 0.75rem;
+        }
+
+        .metric-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 1rem;
+            margin: 2rem 0;
+        }
+
+        .metric-card {
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: 4px;
+            padding: 1.5rem;
+            text-align: center;
+        }
+
+        .metric-card .value {
+            font-size: 1.8rem;
+            font-weight: 900;
+            color: var(--accent-power);
+            display: block;
+            margin-bottom: 0.3rem;
+        }
+
+        .metric-card .label {
+            font-size: 0.65rem;
+            color: var(--text-dim);
+            letter-spacing: 0.1em;
+            text-transform: uppercase;
+        }
+
+        .formula {
+            background: var(--bg-card);
+            border: 1px solid var(--accent-energy);
+            border-radius: 4px;
+            padding: 1.5rem 2rem;
+            margin: 1.5rem 0;
+            font-family: 'Georgia', serif;
+            font-size: 1rem;
+            color: var(--accent-energy);
+            text-align: center;
+            letter-spacing: 0.02em;
+        }
+
+        .flow-step {
+            display: flex;
+            align-items: flex-start;
+            gap: 1rem;
+            margin: 1rem 0;
+            padding: 1rem;
+            background: var(--bg-card);
+            border-radius: 4px;
+            border-left: 3px solid var(--accent-territory);
+        }
+
+        .flow-step .step-num {
+            min-width: 2rem;
+            height: 2rem;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: var(--accent-power);
+            color: #fff;
+            font-weight: 900;
+            font-size: 0.8rem;
+            border-radius: 50%;
+        }
+
+        .flow-step .step-content {
+            flex: 1;
+        }
+
+        .flow-step .step-content strong {
+            color: var(--text-primary);
+            display: block;
+            margin-bottom: 0.3rem;
+        }
+
+        .flow-step .step-content p {
+            margin: 0;
+            font-size: 0.82rem;
+        }
+
+        footer {
+            text-align: center;
+            padding: 4rem 2rem;
+            border-top: 1px solid var(--border);
+            color: var(--text-dim);
+            font-size: 0.75rem;
+        }
+
+        footer .tagline {
+            font-size: 1rem;
+            color: var(--accent-power);
+            margin-bottom: 1rem;
+            font-weight: 700;
+        }
+
+        @media (max-width: 768px) {
+            main { padding: 2rem 1rem; }
+            .hero { padding: 3rem 1.5rem; }
+            .metric-grid { grid-template-columns: 1fr 1fr; }
+            pre { font-size: 0.68rem; padding: 1rem; }
+        }
+    </style>
+</head>
+<body>
+
+<div class="hero">
+    <div class="hero-badge">Protocol Specification v0.1.0</div>
+    <h1>ehash</h1>
+    <p class="hero-subtitle">
+        The projection of <em>physical power</em> into bearer ecash tokens.<br>
+        Mining shares as <em>proof of thermodynamic expenditure</em>,<br>
+        tokenized into transferable instruments of <em>cyber-territorial claim</em>.
+    </p>
+    <div class="hero-quote">
+        "Proof-of-work is the first technology that enables the imposition of physically prohibitive costs
+        in cyberspace... it translates watts into bits of systemic power projection."
+        <cite>Softwar — Jason Lowery, MIT (2023)</cite>
+    </div>
+</div>
+
+<nav class="toc">
+    <a href="#architecture">Architecture</a>
+    <a href="#identity">Identity</a>
+    <a href="#wire-protocol">Wire Protocol</a>
+    <a href="#economics">Power Economics</a>
+    <a href="#lifecycle">Lifecycle</a>
+    <a href="#api">API</a>
+    <a href="#melt">Melt Flow</a>
+    <a href="#iroh">P2P Layer</a>
+    <a href="#trust">Trust Model</a>
+    <a href="#config">Configuration</a>
+    <a href="#flow">Full Flow</a>
+</nav>
+
+<main>
+
+<!-- SECTION 1: ARCHITECTURE -->
+<section id="architecture">
+    <div class="section-header">
+        <span class="section-number">SEC. 01</span>
+        <h2>System Architecture</h2>
+    </div>
+
+    <div class="softwar-callout">
+        <p>In Lowery's framework, Bitcoin mining is the projection of physical power (watts, joules, thermodynamic work) into cyberspace. ehash extends this: each mining share is a discrete quantum of power projection, tokenized into a bearer instrument that can be transferred, accumulated, and redeemed. The ASIC is the weapon; the share is the bullet; the token is the spent casing that proves the shot was fired.</p>
+    </div>
+
+    <p>ehash composes three existing systems into a unified pipeline that transforms raw thermodynamic expenditure into redeemable bearer instruments:</p>
+
+    <div class="arch-diagram"><pre>
+ [PHYSICAL LAYER]         [PROTOCOL LAYER]         [ECONOMIC LAYER]
+ ================         ================         ================
+
+ ┌─────────┐  SV1   ┌────────────┐  SV2   ┌─────────┐  SV2   ┌──────┐
+ │  ASIC   │ ────── │ Translator │ ────── │   JDC   │ ────── │ Pool │
+ │ (watts) │        │ (SV1→SV2)  │        │         │        │      │
+ └─────────┘        └────────────┘        └────┬────┘        └──────┘
+                                                │
+                                      Sv2 Noise │ ext 0x0100
+                                                │
+                                                ▼
+                                        ┌───────────────┐
+                                        │  ehash-mint   │
+                                        │               │
+                                        │  Share ──────────→ Token ──→ Sats
+                                        │  (power)         (claim)    (value)
+                                        │               │
+                                        │  ┌─────────┐  │     ┌────────────┐
+                                        │  │CDK Mint │  │◀────│  Wallets   │
+                                        │  │(blind σ)│  │     │ CLI/GUI/   │
+                                        │  └────┬────┘  │     │  Mobile    │
+                                        │       ▼       │     └────────────┘
+                                        │  ┌─────────┐  │
+                                        │  │LDK Node │  │  ← Lightning settlement
+                                        │  └─────────┘  │
+                                        │  ┌─────────┐  │
+                                        │  │Iroh P2P │  │  ← NAT-traversing control
+                                        │  └─────────┘  │
+                                        └───────────────┘
+    </pre></div>
+
+    <div class="metric-grid">
+        <div class="metric-card">
+            <span class="value">15</span>
+            <span class="label">Crates in workspace</span>
+        </div>
+        <div class="metric-card">
+            <span class="value">5</span>
+            <span class="label">Sv2 message types</span>
+        </div>
+        <div class="metric-card">
+            <span class="value">73B</span>
+            <span class="label">Share report size</span>
+        </div>
+        <div class="metric-card">
+            <span class="value">2%</span>
+            <span class="label">Operator fee</span>
+        </div>
+    </div>
+
+    <h3>Operational Modes</h3>
+    <table>
+        <thead>
+            <tr><th>Mode</th><th>Pool Connection</th><th>Payout Trigger</th><th>Analogy (Softwar)</th></tr>
+        </thead>
+        <tbody>
+            <tr><td><strong>Pool mining</strong></td><td>Connected upstream</td><td>Inbound LN payment &ge; threshold</td><td>Mercenary force (pooled power projection)</td></tr>
+            <tr><td><strong>Solo mining</strong></td><td>Direct to template provider</td><td>Block found (100-block maturity)</td><td>Sovereign force (independent territorial claim)</td></tr>
+            <tr><td><strong>Fallback</strong></td><td>Auto-switch on disconnect</td><td>Solo triggers while disconnected</td><td>Guerrilla mode (autonomous when cut off)</td></tr>
+        </tbody>
+    </table>
+</section>
+
+<!-- SECTION 2: IDENTITY -->
+<section id="identity">
+    <div class="section-header">
+        <span class="section-number">SEC. 02</span>
+        <h2>Identity System</h2>
+    </div>
+
+    <div class="territory-callout">
+        <p>In the Softwar model, identity in cyberspace is established through the capacity to impose costs. The EhashPubkey is not an account &mdash; it is a flag planted in computational territory. It stakes no claim to physical resources, only to the output of thermodynamic work. Disposable, pseudonymous, sovereign.</p>
+    </div>
+
+    <h3>EhashPubkey</h3>
+    <p>A 33-byte compressed secp256k1 public key. The miner's pseudonymous identity &mdash; no accounts, no registration, no KYC.</p>
+
+    <table>
+        <thead><tr><th>Byte Offset</th><th>Length</th><th>Description</th></tr></thead>
+        <tbody>
+            <tr><td>0</td><td>1</td><td>Prefix: <code>0x02</code> (even y) or <code>0x03</code> (odd y)</td></tr>
+            <tr><td>1..33</td><td>32</td><td>x-coordinate on secp256k1 curve</td></tr>
+        </tbody>
+    </table>
+
+    <h3>Bech32m Encoding: "hpub"</h3>
+    <table>
+        <thead><tr><th>Property</th><th>Value</th></tr></thead>
+        <tbody>
+            <tr><td>HRP</td><td><code>hpub</code></td></tr>
+            <tr><td>Variant</td><td>Bech32m (BIP-350)</td></tr>
+            <tr><td>Data</td><td>33 bytes compressed secp256k1</td></tr>
+        </tbody>
+    </table>
+    <p>Example: <code>hpub1q0886en7lnhwa2c2dqx99eeapvzqepdlmjxhj3e9nreuzctw9lqcc57mf0</code></p>
+
+    <h3>Username Formats</h3>
+    <table>
+        <thead><tr><th>Format</th><th>Example</th><th>Description</th></tr></thead>
+        <tbody>
+            <tr><td>Bare hpub</td><td><code>hpub1q08...c57mf0</code></td><td>Entire username is pubkey</td></tr>
+            <tr><td>+ worker suffix</td><td><code>hpub1q08...c57mf0.worker1</code></td><td>Pubkey + weapon designation</td></tr>
+            <tr><td>Multi-part</td><td><code>hpub1q08...c57mf0.rig1.gpu0</code></td><td>First <code>.</code> separates identity from hardware</td></tr>
+        </tbody>
+    </table>
+
+    <h3>SV2 TLV Extension</h3>
+    <div class="wire-format">
+        <pre><code>┌───────────────────┬────────────┬───────────┬──────────────────────┐
+│ extension_type    │ field_type │ length    │ value                │
+│ 0x03 0x00 (2B LE)│ 0x01 (1B)  │ 0x21 0x00 │ &lt;33-byte pubkey&gt;     │
+└───────────────────┴────────────┴───────────┴──────────────────────┘
+Total: 38 bytes</code></pre>
+    </div>
+</section>
+
+<!-- SECTION 3: WIRE PROTOCOL -->
+<section id="wire-protocol">
+    <div class="section-header">
+        <span class="section-number">SEC. 03</span>
+        <h2>Sv2 Wire Protocol</h2>
+    </div>
+
+    <div class="softwar-callout">
+        <p>The Sv2 extension channel is the supply line between the kinetic front (ASIC) and the economic rear (mint). Each ShareReport is a verified attestation that physical energy was irreversibly converted into computational work. The protocol is fire-and-forget &mdash; the power was already spent. No acknowledgment needed; thermodynamics is the receipt.</p>
+    </div>
+
+    <table>
+        <thead><tr><th>Property</th><th>Value</th></tr></thead>
+        <tbody>
+            <tr><td>Extension type</td><td><code>0x0100</code> (256)</td></tr>
+            <tr><td>Transport</td><td>Sv2 Noise protocol (NX handshake)</td></tr>
+            <tr><td>Encoding</td><td>Little-endian binary</td></tr>
+            <tr><td>Semantics</td><td>Fire-and-forget (JDC&rarr;Mint)</td></tr>
+        </tbody>
+    </table>
+
+    <h3>Message Catalog</h3>
+    <table>
+        <thead><tr><th>Type</th><th>Name</th><th>Direction</th><th>Size</th><th>Mode</th></tr></thead>
+        <tbody>
+            <tr><td><code>0x00</code></td><td>ShareReport</td><td>JDC &rarr; Mint</td><td>73 B</td><td>Both</td></tr>
+            <tr><td><code>0x01</code></td><td>BlockFoundReport</td><td>JDC &rarr; Mint</td><td>73 B</td><td>Solo only</td></tr>
+            <tr><td><code>0x02</code></td><td>RegisterChannelPubkey</td><td>JDC &rarr; Mint</td><td>37 B</td><td>Both</td></tr>
+            <tr><td><code>0x03</code></td><td>ChainTipUpdate</td><td>JDC &rarr; Mint</td><td>40 B</td><td>Solo only</td></tr>
+            <tr><td><code>0x04</code></td><td>MintConnectionSetup</td><td>Mint &rarr; JDC</td><td>1+N B</td><td>Both</td></tr>
+        </tbody>
+    </table>
+
+    <h3>ShareReport (0x00) &mdash; The Proof of Power</h3>
+    <div class="wire-format">
+        <pre><code>┌───────────────────┬────────┬──────────────────────────────────────────┐
+│ Field             │ Bytes  │ Description                              │
+├───────────────────┼────────┼──────────────────────────────────────────┤
+│ pubkey            │ 33     │ Compressed secp256k1 (who fired)         │
+│ share_hash        │ 32     │ SHA256d of the share (ballistic ID)      │
+│ difficulty_ratio  │ 8      │ share_diff / network_diff (impact force) │
+├───────────────────┼────────┼──────────────────────────────────────────┤
+│ Total             │ 73     │                                          │
+└───────────────────┴────────┴──────────────────────────────────────────┘</code></pre>
+    </div>
+
+    <p><code>difficulty_ratio</code> stored as raw IEEE 754 f64 bit pattern. Transmitted via <code>ratio.to_bits()</code>, recovered via <code>f64::from_bits(wire_value)</code>.</p>
+
+    <h3>BlockFoundReport (0x01) &mdash; Territory Captured</h3>
+    <p>Identical wire layout to ShareReport. The message type alone distinguishes a territorial capture (block found) from a standard power projection (share). Solo mode only.</p>
+
+    <h3>RegisterChannelPubkey (0x02)</h3>
+    <div class="wire-format">
+        <pre><code>│ channel_id │ 4  │ Channel ID (u32 LE)              │
+│ pubkey     │ 33 │ Compressed secp256k1 pubkey      │
+│ Total      │ 37 │                                  │</code></pre>
+    </div>
+    <p><strong>Timing constraint</strong>: Must arrive within 5 seconds of channel open. Shares before registration are buffered; timeout disconnects the miner.</p>
+
+    <h3>ChainTipUpdate (0x03)</h3>
+    <div class="wire-format">
+        <pre><code>│ prev_hash  │ 32 │ New chain tip block hash         │
+│ height     │ 8  │ Block height (u64 LE)            │
+│ Total      │ 40 │                                  │</code></pre>
+    </div>
+    <p>Used for confirmation counting (coinbase maturity = 100 blocks) and orphan detection.</p>
+
+    <h3>MintConnectionSetup (0x04)</h3>
+    <p>Mint &rarr; JDC. Delivers the LDK wallet's <code>scriptPubKey</code> for solo-mining coinbase outputs. B0255 encoding (1-byte length prefix + script bytes). Sent once per connection.</p>
+</section>
+
+<!-- SECTION 4: TOKEN ECONOMICS -->
+<section id="economics">
+    <div class="section-header">
+        <span class="section-number">SEC. 04</span>
+        <h2>Power Economics</h2>
+    </div>
+
+    <div class="softwar-callout">
+        <p>Lowery argues that proof-of-work creates "physically prohibitive costs" in cyberspace &mdash; the first technology to make digital scarcity physically real. ehash tokens are the bearer certificates of this expenditure. Each token is backed not by a promise, but by <em>irreversible thermodynamic work already performed</em>. The issuance formula converts joules into tokens: watts become claims.</p>
+    </div>
+
+    <h3>Issuance Formula</h3>
+    <div class="formula">
+        amount = (difficulty_ratio - floor) &times; base_reward &times; multiplier
+    </div>
+
+    <table>
+        <thead><tr><th>Parameter</th><th>Source</th><th>Description</th></tr></thead>
+        <tbody>
+            <tr><td><code>difficulty_ratio</code></td><td>ShareReport wire field</td><td>share_diff / network_diff (force magnitude)</td></tr>
+            <tr><td><code>floor</code></td><td>Tranche config</td><td>Minimum ratio for this power band</td></tr>
+            <tr><td><code>base_reward</code></td><td>Tranche config</td><td>Tokens per unit of delta above floor</td></tr>
+            <tr><td><code>multiplier</code></td><td>Message type</td><td>1 (share) or 100 (block found = territory captured)</td></tr>
+        </tbody>
+    </table>
+    <p>Floor of <strong>1 ehash</strong> enforced for any valid share. Every proof of work, no matter how small, earns representation.</p>
+
+    <h3>Difficulty Tranches &mdash; The Power Hierarchy</h3>
+
+    <div class="territory-callout">
+        <p>Just as military forces organize into tiers (infantry, armor, air power, nuclear), mining power organizes into tranches by computational magnitude. Each tier produces tokens of different scarcity and redemption weight &mdash; the more power projected, the denser the claim.</p>
+    </div>
+
+    <table>
+        <thead><tr><th>Tranche</th><th>Difficulty Range</th><th>Hardware Class</th><th>base_reward</th><th>Character</th></tr></thead>
+        <tbody>
+            <tr><td><strong>Iron</strong></td><td>2<sup>8</sup> &ndash; 2<sup>14</sup></td><td>Bitaxe, USB miners</td><td>1,000,000</td><td>Abundant, high velocity</td></tr>
+            <tr><td><strong>Bronze</strong></td><td>2<sup>14</sup> &ndash; 2<sup>19</sup></td><td>S9, small ASICs</td><td>200,000</td><td>Common, workhorse</td></tr>
+            <tr><td><strong>Silver</strong></td><td>2<sup>19</sup> &ndash; 2<sup>24</sup></td><td>S19/S21 single units</td><td>40,000</td><td>Substantial, reliable</td></tr>
+            <tr><td><strong>Gold</strong></td><td>2<sup>24</sup> &ndash; 2<sup>29</sup></td><td>Small farms</td><td>8,000</td><td>Scarce, dense value</td></tr>
+            <tr><td><strong>Firstfruit</strong></td><td>2<sup>29</sup>+</td><td>Large farms, 50+ PH/s</td><td>1,600</td><td>Extremely rare, store of value</td></tr>
+        </tbody>
+    </table>
+
+    <h3>Redemption: Weighted Power Allocation</h3>
+    <div class="formula">
+        ratio<sub>i</sub> = floor(weight<sub>i</sub> &times; issued<sub>i</sub> / weighted_total &times; available_sats) / issued<sub>i</sub>
+    </div>
+    <p>Higher-weight tranches receive proportionally more sats per ehash. More power projected = denser territorial claim = higher redemption value per token.</p>
+
+    <h3>Default Parameters</h3>
+    <table>
+        <thead><tr><th>Parameter</th><th>Default</th><th>Meaning</th></tr></thead>
+        <tbody>
+            <tr><td><code>base_reward</code></td><td>1,000,000</td><td>Ehash per share at network difficulty</td></tr>
+            <tr><td><code>block_bonus_multiplier</code></td><td>100</td><td>Reward for capturing territory (finding block)</td></tr>
+            <tr><td><code>mint_fee_percent</code></td><td>2.0%</td><td>Operator's margin (cost of maintaining the arsenal)</td></tr>
+            <tr><td><code>melting_expiry_blocks</code></td><td>2,016</td><td>Claim window (~2 weeks, one difficulty epoch)</td></tr>
+            <tr><td><code>quote_expiry_secs</code></td><td>86,400</td><td>Time to collect ammunition (24h)</td></tr>
+        </tbody>
+    </table>
+</section>
+
+<!-- SECTION 5: KEYSET LIFECYCLE -->
+<section id="lifecycle">
+    <div class="section-header">
+        <span class="section-number">SEC. 05</span>
+        <h2>Keyset Lifecycle</h2>
+    </div>
+
+    <div class="softwar-callout">
+        <p>The keyset lifecycle mirrors the cycle of military engagement: active deployment (power projection), assessment (calculating losses and gains), territory secured (melting/redemption), or territory lost (orphaned &mdash; the block was reorged, your territorial claim invalidated by a superior force).</p>
+    </div>
+
+    <div class="state-machine"><pre>
+                             [Block Found / Territory Captured]
+    ACTIVE ──────────────────────────────────────────────> CALCULATING
+       │                                                        │
+       │                                                        │ [Orphaned]
+       │                                                        ▼
+       │                                                    ORPHANED ──┐
+       │                                                        ^      │
+       │                                                        │      │ [re-org]
+       │                                                        └──────┘
+       │                                                        │
+       │ [LN Payment ≥ threshold]                               │ [100 confirmations]
+       │                                                        │
+       └────────────> CALCULATING ──────────────────────────────┴──> MELTING ──> EXPIRED
+                      (instant for LN)                                  │
+                                                                        │ [timeout]
+                                                                        ▼
+                                                                    EXPIRED
+    </pre></div>
+
+    <h3>State Definitions</h3>
+    <table>
+        <thead><tr><th>State</th><th>Meaning</th><th>Softwar Analogy</th></tr></thead>
+        <tbody>
+            <tr><td><strong>ACTIVE</strong></td><td>Issuing tokens for shares</td><td>Active deployment &mdash; forces projecting power</td></tr>
+            <tr><td><strong>CALCULATING</strong></td><td>Computing payout ratio</td><td>Battle damage assessment &mdash; counting costs &amp; gains</td></tr>
+            <tr><td><strong>ORPHANED</strong></td><td>Block reorged, bucketed forward</td><td>Territory lost to superior force &mdash; retreat &amp; regroup</td></tr>
+            <tr><td><strong>MELTING</strong></td><td>Tokens redeemable at fixed ratio</td><td>Victory dividend &mdash; converting power into wealth</td></tr>
+            <tr><td><strong>EXPIRED</strong></td><td>Window closed, tokens forfeited</td><td>Unclaimed spoils &mdash; returned to the sovereign</td></tr>
+        </tbody>
+    </table>
+
+    <h3>Payout Triggers</h3>
+    <table>
+        <thead><tr><th>Trigger</th><th>Condition</th><th>Wait</th></tr></thead>
+        <tbody>
+            <tr><td>BlockFound</td><td>Share meets network difficulty (solo)</td><td>100 blocks (coinbase maturity)</td></tr>
+            <tr><td>LnPayment</td><td>Inbound BOLT12 &ge; 1M sats</td><td>Instant</td></tr>
+            <tr><td>DifficultyRetarget</td><td>Network difficulty adjustment</td><td>Epoch boundary</td></tr>
+        </tbody>
+    </table>
+
+    <h3>Orphan Handling</h3>
+    <p>When a block is reorged (your territory captured by a longer chain &mdash; a superior force), the keyset enters ORPHANED. Orphaned keysets accumulate in a bucket and share the next confirmed block's payout. Chained orphans resolve together when a block finally confirms.</p>
+</section>
+
+<!-- SECTION 6: API -->
+<section id="api">
+    <div class="section-header">
+        <span class="section-number">SEC. 06</span>
+        <h2>HTTP API</h2>
+    </div>
+
+    <h3>Cashu NUT Endpoints (CDK-provided)</h3>
+    <table>
+        <thead><tr><th>Method</th><th>Path</th><th>Purpose</th></tr></thead>
+        <tbody>
+            <tr><td>GET</td><td><code>/v1/info</code></td><td>Mint info, supported NUTs</td></tr>
+            <tr><td>GET</td><td><code>/v1/keysets</code></td><td>List all keysets</td></tr>
+            <tr><td>GET</td><td><code>/v1/keys</code></td><td>Active keyset public keys</td></tr>
+            <tr><td>POST</td><td><code>/v1/mint/ehash</code></td><td>Mint tokens from paid quote</td></tr>
+            <tr><td>POST</td><td><code>/v1/swap</code></td><td>Swap tokens (denomination change)</td></tr>
+            <tr><td>POST</td><td><code>/v1/melt/quote/ehash</code></td><td>Create melt quote</td></tr>
+            <tr><td>POST</td><td><code>/v1/melt/ehash</code></td><td>Execute melt (burn &rarr; LN payment)</td></tr>
+        </tbody>
+    </table>
+
+    <h3>ehash Extensions</h3>
+    <table>
+        <thead><tr><th>Method</th><th>Path</th><th>Purpose</th></tr></thead>
+        <tbody>
+            <tr><td>POST</td><td><code>/v1/mint/quote/ehash/pubkey</code></td><td>NUT-28: BIP340-authenticated quote lookup</td></tr>
+            <tr><td>GET</td><td><code>/v1/keysets/lifecycle</code></td><td>All keysets with lifecycle state</td></tr>
+            <tr><td>GET</td><td><code>/v1/keysets/lifecycle/{id}</code></td><td>Single keyset detail</td></tr>
+            <tr><td>POST</td><td><code>/v1/keysets/melt/preview</code></td><td>Preview melt conversion</td></tr>
+            <tr><td>GET</td><td><code>/v1/tranches</code></td><td>Difficulty tranche configuration</td></tr>
+            <tr><td>GET</td><td><code>/v1/info/bolt12-offer</code></td><td>BOLT12 funding offer</td></tr>
+        </tbody>
+    </table>
+
+    <h3>NUT-28 Authentication</h3>
+    <p>Signature message: <code>SHA256("quote_lookup" || pubkey_bytes || timestamp_string || unit || state)</code></p>
+    <p>BIP340 Schnorr signature. Timestamp valid &plusmn;300 seconds.</p>
+
+    <h3>Middleware Stack</h3>
+    <table>
+        <thead><tr><th>Layer</th><th>Protection</th><th>Default</th></tr></thead>
+        <tbody>
+            <tr><td>GovernorLayer</td><td>Per-IP rate limit</td><td>120 req/min (HTTP 429)</td></tr>
+            <tr><td>RequestBodyLimit</td><td>Body size cap</td><td>1 MB (HTTP 413)</td></tr>
+            <tr><td>Compression</td><td>gzip/deflate/br</td><td>Automatic</td></tr>
+            <tr><td>Tracing</td><td>Request/response logging</td><td>INFO level</td></tr>
+        </tbody>
+    </table>
+</section>
+
+<!-- SECTION 7: MELT FLOW -->
+<section id="melt">
+    <div class="section-header">
+        <span class="section-number">SEC. 07</span>
+        <h2>Melt Flow</h2>
+    </div>
+
+    <div class="territory-callout">
+        <p>Melting is the conversion of accumulated power projection (ehash tokens) back into economic value (satoshis). In Softwar terms: converting military victory into economic prosperity. The ratio at which this conversion happens depends on collective force output during the keyset period.</p>
+    </div>
+
+    <div class="flow-step">
+        <div class="step-num">1</div>
+        <div class="step-content">
+            <strong>Quote</strong>
+            <p>Wallet sends keyset_id, ehash_amount, bolt11 to <code>POST /v1/melt/quote/ehash</code>. Mint validates state, computes <code>sat_amount = ehash &times; ratio</code>, checks min/max/expiry.</p>
+        </div>
+    </div>
+
+    <div class="flow-step">
+        <div class="step-num">2</div>
+        <div class="step-content">
+            <strong>Execute</strong>
+            <p>Wallet sends quote_id + token proofs to <code>POST /v1/melt/ehash</code>. Mint re-validates, burns proofs via CDK, pays BOLT11 via LDK (max_fee = 1%, 60s timeout).</p>
+        </div>
+    </div>
+
+    <div class="flow-step">
+        <div class="step-num">3</div>
+        <div class="step-content">
+            <strong>Record</strong>
+            <p>Only after LN success: atomic <code>record_redemption(keyset_id, ehash_amount, sat_amount)</code>. On LN failure: no state change, proofs restored.</p>
+        </div>
+    </div>
+
+    <h3>Atomicity Guarantee</h3>
+    <p><strong>Payment-before-record ordering.</strong> LN payment first &rarr; record only on success. Prevents the state where liquidity is decremented but the miner never received sats. Thermodynamic analogy: you don't count the kill until the target is confirmed down.</p>
+</section>
+
+<!-- SECTION 8: IROH P2P -->
+<section id="iroh">
+    <div class="section-header">
+        <span class="section-number">SEC. 08</span>
+        <h2>Iroh P2P Layer</h2>
+    </div>
+
+    <p>NAT-traversing QUIC transport enabling all ehash components to communicate across network boundaries without port forwarding.</p>
+
+    <h3>ALPN Protocols</h3>
+    <table>
+        <thead><tr><th>ALPN</th><th>Purpose</th></tr></thead>
+        <tbody>
+            <tr><td><code>/ehash/rpc/1</code></td><td>JSON-newline RPC (daemon control, wallet ops)</td></tr>
+            <tr><td><code>/ehash/sv2/1</code></td><td>Stratum V2 over QUIC (Noise NX handshake inside)</td></tr>
+        </tbody>
+    </table>
+
+    <h3>Admission Control</h3>
+    <table>
+        <thead><tr><th>Mode</th><th>Behavior</th></tr></thead>
+        <tbody>
+            <tr><td>Open</td><td>Accept any (dev only)</td></tr>
+            <tr><td>Allowlist</td><td>Pre-registered NodeIds only</td></tr>
+            <tr><td><strong>PairThenAllowlist</strong> (default)</td><td>Single-use 32-byte token, 10-minute TTL, auto-adds to allowlist</td></tr>
+        </tbody>
+    </table>
+
+    <h3>QR Pairing</h3>
+    <pre><code>ehash://connect?ticket=&lt;iroh_node_ticket&gt;&pair=&lt;64-hex-char-token&gt;</code></pre>
+
+    <h3>iroh-tunnel</h3>
+    <p>Bridges TCP (translator upstream) to remote Iroh endpoint. Enables SV2 traffic to traverse NAT without port forwarding:</p>
+    <pre><code>iroh-tunnel --remote &lt;node_id&gt; --listen-port 33333</code></pre>
+</section>
+
+<!-- SECTION 9: TRUST MODEL -->
+<section id="trust">
+    <div class="section-header">
+        <span class="section-number">SEC. 09</span>
+        <h2>Trust Model</h2>
+    </div>
+
+    <div class="softwar-callout">
+        <p>Lowery's central thesis: proof-of-work imposes physically real costs that cannot be faked, forged, or reversed. ehash inherits this property at the share level &mdash; each token is backed by verifiable thermodynamic expenditure. The trust model is narrowed to a single operator (the mint), analogous to how a nation-state's military apparatus requires a chain of command. The cryptographic layer ensures that even the commander (mint operator) cannot surveil individual soldiers' spending.</p>
+    </div>
+
+    <h3>Trust Boundary</h3>
+    <p>The mint is <strong>custodial</strong>. Miners trust it to:</p>
+    <ol style="margin: 1rem 0 1rem 2rem; color: var(--text-secondary); font-size: 0.88rem;">
+        <li>Accurately credit shares (verifiable: share difficulty is cryptographic)</li>
+        <li>Honor token redemptions when keyset matures</li>
+        <li>Not inflate supply beyond collected revenue</li>
+    </ol>
+
+    <h3>Privacy Guarantees</h3>
+    <p><strong>Unlinkability</strong>: Blind signatures (Cashu NUT-00) prevent correlating token issuance to redemption. The mint knows WHO mined but cannot know WHO spent. No accounts. No spending profiles.</p>
+
+    <h3>Threat Surface</h3>
+    <table>
+        <thead><tr><th>Threat</th><th>Mitigation</th></tr></thead>
+        <tbody>
+            <tr><td>Duplicate share</td><td><code>share_hash</code> deduplication set</td></tr>
+            <tr><td>Connection flood</td><td><code>max_connections</code> + 30s handshake timeout</td></tr>
+            <tr><td>HTTP DoS</td><td>Rate limit 120 rpm/IP, 1MB body limit</td></tr>
+            <tr><td>Share withholding</td><td>Statistical detection (Poisson expected vs actual)</td></tr>
+            <tr><td>Band-boundary gaming</td><td>Delta-from-floor formula (no discontinuous jumps)</td></tr>
+            <tr><td>Quote enumeration</td><td>NUT-28 BIP340 signature auth</td></tr>
+            <tr><td>Melt race condition</td><td>Atomic <code>try_record_redemption</code></td></tr>
+            <tr><td>LN payment failure</td><td>Payment-before-record ordering; proofs restored</td></tr>
+        </tbody>
+    </table>
+</section>
+
+<!-- SECTION 10: CONFIGURATION -->
+<section id="config">
+    <div class="section-header">
+        <span class="section-number">SEC. 10</span>
+        <h2>Configuration</h2>
+    </div>
+
+    <p>TOML configuration with environment variable overrides: <code>EHASH_MINT__&lt;SECTION&gt;__&lt;FIELD&gt;=value</code></p>
+
+    <h3>Key Parameters</h3>
+    <table>
+        <thead><tr><th>Parameter</th><th>Default</th><th>Description</th></tr></thead>
+        <tbody>
+            <tr><td><code>sv2.listen_port</code></td><td>34266</td><td>Noise listener for JDC</td></tr>
+            <tr><td><code>mint.listen_port</code></td><td>8092</td><td>HTTP API port</td></tr>
+            <tr><td><code>mint.base_reward</code></td><td>1,000,000</td><td>Ehash per share at network difficulty</td></tr>
+            <tr><td><code>mint.block_bonus_multiplier</code></td><td>100</td><td>Block-finding bonus</td></tr>
+            <tr><td><code>keyset.coinbase_maturity_blocks</code></td><td>100</td><td>Bitcoin consensus rule</td></tr>
+            <tr><td><code>keyset.melting_expiry_blocks</code></td><td>2,016</td><td>Melt window (~2 weeks)</td></tr>
+            <tr><td><code>keyset.ln_liquidity_threshold_sats</code></td><td>1,000,000</td><td>LN trigger threshold</td></tr>
+            <tr><td><code>keyset.mint_fee_percent</code></td><td>2.0</td><td>Operator fee</td></tr>
+            <tr><td><code>keyset.default_min_melt_sats</code></td><td>1,000</td><td>Minimum melt</td></tr>
+            <tr><td><code>rate_limit.global_rpm</code></td><td>120</td><td>HTTP rate limit per IP</td></tr>
+        </tbody>
+    </table>
+
+    <h3>Seed Derivation</h3>
+    <p>If <code>mint_seed</code> not set: <code>seed = SHA-256("ehash-mint-cdk-seed" || authority_secret_key_bytes)</code></p>
+    <p>Cryptographic separation between Sv2 Noise transport key and CDK mint signing key.</p>
+</section>
+
+<!-- SECTION 11: FULL FLOW -->
+<section id="flow">
+    <div class="section-header">
+        <span class="section-number">SEC. 11</span>
+        <h2>Complete Protocol Flow</h2>
+    </div>
+
+    <div class="softwar-callout">
+        <p>The full cycle from thermodynamic expenditure to economic redemption. Watts become shares become tokens become satoshis. Physical power, projected into cyberspace, converted to bearer claims, settled on the Lightning Network. The complete loop of what Lowery calls "powering and securing abstract property rights through physically prohibitive costs."</p>
+    </div>
+
+    <div class="flow-step">
+        <div class="step-num">1</div>
+        <div class="step-content">
+            <strong>Connect &mdash; Declare Identity</strong>
+            <p>Miner provides hpub in <code>mining.authorize</code>. Translator parses it, sends <code>RegisterChannelPubkey</code> to JDC. The flag is planted.</p>
+        </div>
+    </div>
+
+    <div class="flow-step">
+        <div class="step-num">2</div>
+        <div class="step-content">
+            <strong>Mine &mdash; Project Power</strong>
+            <p>ASIC converts watts into valid shares. JDC validates and sends <code>ShareReport</code> (73 bytes each) to mint over Noise channel. Each report is an attestation of irreversible thermodynamic work.</p>
+        </div>
+    </div>
+
+    <div class="flow-step">
+        <div class="step-num">3</div>
+        <div class="step-content">
+            <strong>Quote &mdash; Acknowledge Expenditure</strong>
+            <p>Mint classifies share by difficulty tranche, computes ehash amount, creates pre-paid CDK MintQuote keyed to miner's pubkey. The power is recognized.</p>
+        </div>
+    </div>
+
+    <div class="flow-step">
+        <div class="step-num">4</div>
+        <div class="step-content">
+            <strong>Mint &mdash; Arm the Bearer</strong>
+            <p>Wallet queries quotes via NUT-28 (BIP340 authenticated), redeems for blind-signed ecash tokens. The expenditure is now a transferable instrument &mdash; a bearer claim on future value.</p>
+        </div>
+    </div>
+
+    <div class="flow-step">
+        <div class="step-num">5</div>
+        <div class="step-content">
+            <strong>Transfer &mdash; Trade Power Claims (optional)</strong>
+            <p>Tokens are bearer instruments. <code>ehash send</code> creates a Cashu token string; <code>ehash receive</code> swaps at mint. Power projection becomes tradeable, privately, without accounts.</p>
+        </div>
+    </div>
+
+    <div class="flow-step">
+        <div class="step-num">6</div>
+        <div class="step-content">
+            <strong>Rotate &mdash; The Battle Concludes</strong>
+            <p>Block found (solo) or LN payment (pool) triggers keyset rotation. Active keyset transitions toward MELTING; new keyset opens. One engagement ends; the next begins.</p>
+        </div>
+    </div>
+
+    <div class="flow-step">
+        <div class="step-num">7</div>
+        <div class="step-content">
+            <strong>Melt &mdash; Convert Power to Wealth</strong>
+            <p>Wallet provides BOLT11 invoice + token proofs. Mint validates, burns proofs, pays invoice via LDK. Power projection is settled into economic value. The spoils of war, delivered at the speed of light.</p>
+        </div>
+    </div>
+
+    <div class="flow-step">
+        <div class="step-num">8</div>
+        <div class="step-content">
+            <strong>Expire &mdash; Unclaimed Territory</strong>
+            <p>Unredeemed tokens after <code>melting_expiry_blocks</code> are forfeited. The sats remain with the operator &mdash; a tax on those who project power but fail to claim the yield.</p>
+        </div>
+    </div>
+</section>
+
+</main>
+
+<footer>
+    <div class="tagline">"Proof of work is proof of power." &mdash; Softwar thesis</div>
+    <p>ehash Protocol Specification &bull; v0.1.0 &bull; Generated 2026-06-21 from code</p>
+    <p style="margin-top: 0.5rem;">Watts &rarr; Shares &rarr; Tokens &rarr; Sats</p>
+    <p style="margin-top: 1rem; color: var(--accent-power);">PioneerHash</p>
+</footer>
+
+</body>
+</html>

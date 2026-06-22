@@ -8,6 +8,7 @@ Last updated: 2026-06-17 (assess)
 
 | File | Summary | Tags | Updated |
 |------|---------|------|---------|
+| [spec-ehash-protocol-2026-06-21.md](spec-ehash-protocol-2026-06-21.md) | Full ehash protocol specification derived from code: architecture, identity, Sv2 wire protocol, token economics, keyset lifecycle, HTTP API, melt flow, Iroh P2P, mobile protocol, data model, configuration, trust model, testing strategy | spec, protocol, architecture, sv2, cashu, iroh, ldk | 2026-06-21 |
 | [assess-ehash-2026-06-17.md](assess-ehash-2026-06-17.md) | Full gap analysis: repo vs wiki vs market. 10 alignments, 8 research gaps, 10 opportunities, 11 market gaps. Supersedes Jun 5 assessment. | assessment, gap-analysis, competitive | 2026-06-17 |
 | [assess-ehash-2026-06-05.md](assess-ehash-2026-06-05.md) | Previous gap analysis (superseded by 2026-06-17 version) | assessment, gap-analysis, competitive | 2026-06-05 |
 | [playbook-ehash-gui-daemon-manager-2026-06-02.md](playbook-ehash-gui-daemon-manager-2026-06-02.md) | Implementation playbook: egui daemon manager with SSH/Iroh, 4 slots, JSON persistence | playbook, egui, gui, orchestration | 2026-06-02 |
