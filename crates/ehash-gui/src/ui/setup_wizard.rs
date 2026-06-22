@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
-use crate::channels::{BitcoinIpcDiagnosis, JdcConfig, JdcMode, JdcTpType, JdcUpstream, MinerTranslatorConfig, TranslatorUpstream};
+use crate::channels::{BitcoinIpcDiagnosis, JdcConfig, JdcMode, JdcTpType, JdcUpstream, MinerTranslatorConfig, TrancheEntry, TranchePreset, TranslatorUpstream};
 use crate::supervisor::discovery::{BinaryInfo, DiscoverySource};
 use crate::supervisor::rpc_check::BitcoindStatus;
 use crate::supervisor::systemd::UnitFileState;
@@ -115,6 +115,26 @@ impl<T> AsyncStatus<T> {
     }
 }
 
+/// Editable tranche entry for the wizard form (all strings for text editing).
+#[derive(Debug, Clone)]
+pub struct TrancheEntryForm {
+    pub floor: String,
+    pub ceiling: String,
+    pub base_reward: String,
+    pub weight: String,
+}
+
+impl TrancheEntryForm {
+    pub fn to_entry(&self) -> Option<TrancheEntry> {
+        Some(TrancheEntry {
+            floor: self.floor.parse().ok()?,
+            ceiling: self.ceiling.parse().ok()?,
+            base_reward: self.base_reward.parse().ok()?,
+            weight: self.weight.parse().ok()?,
+        })
+    }
+}
+
 pub struct SetupWizard {
     pub step: WizardStep,
     pub role: Option<Role>,
@@ -169,6 +189,10 @@ pub struct SetupWizard {
     // Database
     pub db_path: String,
 
+    // Tranche configuration
+    pub tranche_preset: TranchePreset,
+    pub tranche_entries: Vec<TrancheEntryForm>,
+
     // JDC Configuration (Operator only)
     pub tp_connection_status: AsyncStatus<()>,
     pub ipc_diagnosis: Option<BitcoinIpcDiagnosis>,
@@ -208,6 +232,9 @@ impl SetupWizard {
             Some(k) => (k.secret, k.public),
             None => (String::new(), String::new()),
         };
+
+        let detected_upstreams = detect_upstreams_from_config(&jdc_config_path);
+        let detected_mode = detect_jdc_mode_from_config(&jdc_config_path);
 
         Self {
             step: WizardStep::Welcome,
@@ -256,18 +283,25 @@ impl SetupWizard {
             mint_block_bonus_multiplier: "100".to_string(),
             db_path: "~/.local/share/ehash-mint/ehash-mint.db".to_string(),
 
+            tranche_preset: TranchePreset::Mainnet5Tier,
+            tranche_entries: mainnet_5tier_forms(),
+
             tp_connection_status: AsyncStatus::Idle,
             ipc_diagnosis: None,
             ipc_enable_status: AsyncStatus::Idle,
             jdc_listen_port: "34265".to_string(),
             jdc_authority_secret_key: jdc_secret,
             jdc_authority_public_key: jdc_public,
-            jdc_mode: JdcMode::FullTemplate,
+            jdc_mode: detected_mode.unwrap_or(JdcMode::FullTemplate),
             jdc_tp_address: "127.0.0.1:8442".to_string(),
             jdc_tp_type_selection: 0,
             jdc_tp_network: "mainnet".to_string(),
             jdc_tp_data_dir: "~/.local/share/bitcoin".to_string(),
-            jdc_upstreams: vec![JdcUpstreamEntry::default()],
+            jdc_upstreams: if detected_upstreams.is_empty() {
+                vec![JdcUpstreamEntry::default()]
+            } else {
+                detected_upstreams
+            },
 
             launch_status: Vec::new(),
 
@@ -932,6 +966,114 @@ impl SetupWizard {
                     });
             });
 
+        ui.add_space(12.0);
+
+        // --- Difficulty Tranches ---
+        egui::CollapsingHeader::new("Difficulty Tranches")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.label("Configure difficulty bands for share classification and token issuance.");
+                ui.add_space(8.0);
+
+                // Preset selector
+                ui.horizontal(|ui| {
+                    ui.label("Preset:");
+                    ui.radio_value(&mut self.tranche_preset, TranchePreset::Mainnet5Tier, "Balanced (5-tier)");
+                    ui.radio_value(&mut self.tranche_preset, TranchePreset::AggressiveLuck, "Aggressive luck");
+                    ui.radio_value(&mut self.tranche_preset, TranchePreset::FlatIssuance, "Flat issuance");
+                    ui.radio_value(&mut self.tranche_preset, TranchePreset::Simple3Tier, "Simple (3-tier)");
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(48.0);
+                    ui.radio_value(&mut self.tranche_preset, TranchePreset::SingleCatchAll, "Single (dev)");
+                    ui.radio_value(&mut self.tranche_preset, TranchePreset::Custom, "Custom");
+                });
+
+                {
+                    let new_entries = match &self.tranche_preset {
+                        TranchePreset::Mainnet5Tier => Some(mainnet_5tier_forms()),
+                        TranchePreset::AggressiveLuck => Some(aggressive_luck_forms()),
+                        TranchePreset::FlatIssuance => Some(flat_issuance_forms()),
+                        TranchePreset::Simple3Tier => Some(simple_3tier_forms()),
+                        TranchePreset::SingleCatchAll => Some(single_catchall_forms()),
+                        TranchePreset::Custom => None,
+                    };
+                    if let Some(entries) = new_entries {
+                        if entries.len() != self.tranche_entries.len()
+                            || entries.iter().zip(self.tranche_entries.iter()).any(|(a, b)| {
+                                a.floor != b.floor || a.ceiling != b.ceiling
+                                    || a.base_reward != b.base_reward || a.weight != b.weight
+                            })
+                        {
+                            self.tranche_entries = entries;
+                        }
+                    }
+                }
+
+                ui.add_space(8.0);
+
+                // Tranche table
+                egui::Grid::new("tranche_grid")
+                    .num_columns(5)
+                    .spacing([8.0, 4.0])
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.strong("Floor");
+                        ui.strong("Ceiling");
+                        ui.strong("Base Reward");
+                        ui.strong("Weight");
+                        ui.strong("");
+                        ui.end_row();
+
+                        let is_custom = self.tranche_preset == TranchePreset::Custom;
+                        let mut remove_idx = None;
+
+                        for (i, entry) in self.tranche_entries.iter_mut().enumerate() {
+                            if is_custom {
+                                ui.add(egui::TextEdit::singleline(&mut entry.floor).desired_width(60.0));
+                                ui.add(egui::TextEdit::singleline(&mut entry.ceiling).desired_width(60.0));
+                                ui.add(egui::TextEdit::singleline(&mut entry.base_reward).desired_width(80.0));
+                                ui.add(egui::TextEdit::singleline(&mut entry.weight).desired_width(50.0));
+                                if ui.small_button("X").clicked() {
+                                    remove_idx = Some(i);
+                                }
+                            } else {
+                                ui.label(&entry.floor);
+                                ui.label(&entry.ceiling);
+                                ui.label(&entry.base_reward);
+                                ui.label(&entry.weight);
+                                ui.label("");
+                            }
+                            ui.end_row();
+                        }
+
+                        if let Some(idx) = remove_idx {
+                            self.tranche_entries.remove(idx);
+                        }
+                    });
+
+                if self.tranche_preset == TranchePreset::Custom {
+                    ui.add_space(4.0);
+                    if ui.button("+ Add Tranche").clicked() {
+                        let last_ceiling = self.tranche_entries.last()
+                            .map(|e| e.ceiling.clone())
+                            .unwrap_or_else(|| "0.0".to_string());
+                        self.tranche_entries.push(TrancheEntryForm {
+                            floor: last_ceiling,
+                            ceiling: "100.0".into(),
+                            base_reward: "1000000".into(),
+                            weight: "1".into(),
+                        });
+                    }
+                }
+
+                ui.add_space(4.0);
+                ui.colored_label(
+                    egui::Color32::GRAY,
+                    "Ratio = share_difficulty / assigned_share_target. Observed range: 0 to 50+.",
+                );
+            });
+
         if self.role == Some(Role::Operator) {
             ui.add_space(24.0);
             ui.separator();
@@ -1162,6 +1304,12 @@ impl SetupWizard {
                     .default_open(true)
                     .show(ui, |ui| {
                         ui.label("Configure pool/JDS servers the JDC connects to for mining work.");
+                        if self.jdc_upstreams.iter().any(|u| !u.authority_pubkey.is_empty()) {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(100, 200, 100),
+                                "Upstreams loaded from previous config.",
+                            );
+                        }
                         ui.add_space(8.0);
 
                         let mut remove_idx = None;
@@ -1442,6 +1590,10 @@ impl SetupWizard {
                             .parse()
                             .unwrap_or(100),
                         db_path: self.db_path.clone(),
+                        tranche_preset: self.tranche_preset.clone(),
+                        tranches: self.tranche_entries.iter()
+                            .filter_map(|e| e.to_entry())
+                            .collect(),
                     })
                 } else {
                     None
@@ -2302,4 +2454,143 @@ fn detect_jdc_authority_pubkey() -> Option<String> {
     let jdc_config_path = std::path::PathBuf::from(home).join(".local/share/ehash-jdc/jdc-config.toml");
     let keys = detect_keys_from_config(&jdc_config_path)?;
     Some(keys.public)
+}
+
+/// Try to read `[[upstreams]]` entries from a previous JDC config TOML.
+fn detect_upstreams_from_config(path: &Path) -> Vec<JdcUpstreamEntry> {
+    let content = match std::fs::read_to_string(path) {
+        Ok(c) => c,
+        Err(_) => return Vec::new(),
+    };
+
+    let mut entries = Vec::new();
+    let mut in_upstream_block = false;
+    let mut current = JdcUpstreamEntry::default();
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+
+        if trimmed == "[[upstreams]]" {
+            if in_upstream_block {
+                entries.push(current.clone());
+            }
+            in_upstream_block = true;
+            current = JdcUpstreamEntry::default();
+            continue;
+        }
+
+        if in_upstream_block {
+            if trimmed.starts_with('[') && trimmed != "[[upstreams]]" {
+                entries.push(current.clone());
+                in_upstream_block = false;
+                continue;
+            }
+
+            if let Some((key, val)) = parse_toml_kv(trimmed) {
+                match key {
+                    "authority_pubkey" => current.authority_pubkey = val,
+                    "pool_address" => current.pool_address = val,
+                    "pool_port" => current.pool_port = val,
+                    "jds_address" => current.jds_address = val,
+                    "jds_port" => current.jds_port = val,
+                    "user_identity" => current.user_identity = val,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    if in_upstream_block {
+        entries.push(current);
+    }
+
+    entries
+}
+
+/// Try to detect the JDC mode from a previous config TOML.
+fn detect_jdc_mode_from_config(path: &Path) -> Option<JdcMode> {
+    let content = std::fs::read_to_string(path).ok()?;
+    for line in content.lines() {
+        if let Some((key, val)) = parse_toml_kv(line.trim()) {
+            if key == "mode" {
+                return match val.to_uppercase().as_str() {
+                    "FULLTEMPLATE" => Some(JdcMode::FullTemplate),
+                    "COINBASEONLY" => Some(JdcMode::CoinbaseOnly),
+                    "SOLOMINING" => Some(JdcMode::SoloMining),
+                    "POOLMINING" => Some(JdcMode::PoolMining),
+                    _ => None,
+                };
+            }
+        }
+    }
+    None
+}
+
+/// Parse a simple `key = "value"` or `key = value` TOML line.
+fn parse_toml_kv(line: &str) -> Option<(&str, String)> {
+    if line.starts_with('#') || line.is_empty() {
+        return None;
+    }
+    let eq_pos = line.find('=')?;
+    let key = line[..eq_pos].trim();
+    let val = line[eq_pos + 1..].trim().trim_matches('"');
+    if key.is_empty() || val.is_empty() {
+        return None;
+    }
+    Some((key, val.to_string()))
+}
+
+/// Mainnet 5-tier tranche preset form entries.
+/// Covers difficulty_ratio range 0 to 50+ (ratio = share_diff / assigned_target).
+fn mainnet_5tier_forms() -> Vec<TrancheEntryForm> {
+    vec![
+        TrancheEntryForm { floor: "0.0".into(), ceiling: "1.0".into(), base_reward: "1000000".into(), weight: "1".into() },
+        TrancheEntryForm { floor: "1.0".into(), ceiling: "5.0".into(), base_reward: "200000".into(), weight: "2".into() },
+        TrancheEntryForm { floor: "5.0".into(), ceiling: "15.0".into(), base_reward: "40000".into(), weight: "4".into() },
+        TrancheEntryForm { floor: "15.0".into(), ceiling: "30.0".into(), base_reward: "8000".into(), weight: "8".into() },
+        TrancheEntryForm { floor: "30.0".into(), ceiling: "50.0".into(), base_reward: "1600".into(), weight: "16".into() },
+    ]
+}
+
+/// Aggressive luck — steep weight curve rewards rare lucky shares heavily.
+/// Weight progression: 1/4/16/64/256 (4x per tier).
+/// Narrower top bands so only truly exceptional shares reach the highest weights.
+fn aggressive_luck_forms() -> Vec<TrancheEntryForm> {
+    vec![
+        TrancheEntryForm { floor: "0.0".into(), ceiling: "2.0".into(), base_reward: "1000000".into(), weight: "1".into() },
+        TrancheEntryForm { floor: "2.0".into(), ceiling: "8.0".into(), base_reward: "250000".into(), weight: "4".into() },
+        TrancheEntryForm { floor: "8.0".into(), ceiling: "20.0".into(), base_reward: "50000".into(), weight: "16".into() },
+        TrancheEntryForm { floor: "20.0".into(), ceiling: "35.0".into(), base_reward: "10000".into(), weight: "64".into() },
+        TrancheEntryForm { floor: "35.0".into(), ceiling: "50.0".into(), base_reward: "2000".into(), weight: "256".into() },
+    ]
+}
+
+/// Flat issuance — same base_reward everywhere, mild weight gradient.
+/// Every unit of luck earns the same token count; weights give a gentle nod to rare shares.
+/// Weight progression: 1/2/3/4/5 (linear, minimal).
+fn flat_issuance_forms() -> Vec<TrancheEntryForm> {
+    vec![
+        TrancheEntryForm { floor: "0.0".into(), ceiling: "1.0".into(), base_reward: "1000000".into(), weight: "1".into() },
+        TrancheEntryForm { floor: "1.0".into(), ceiling: "5.0".into(), base_reward: "1000000".into(), weight: "2".into() },
+        TrancheEntryForm { floor: "5.0".into(), ceiling: "15.0".into(), base_reward: "1000000".into(), weight: "3".into() },
+        TrancheEntryForm { floor: "15.0".into(), ceiling: "30.0".into(), base_reward: "1000000".into(), weight: "4".into() },
+        TrancheEntryForm { floor: "30.0".into(), ceiling: "50.0".into(), base_reward: "1000000".into(), weight: "5".into() },
+    ]
+}
+
+/// Simple 3-tier — easy to reason about. Low/mid/high luck bands.
+/// Good starting point for operators who want tranches but not complexity.
+fn simple_3tier_forms() -> Vec<TrancheEntryForm> {
+    vec![
+        TrancheEntryForm { floor: "0.0".into(), ceiling: "3.0".into(), base_reward: "1000000".into(), weight: "1".into() },
+        TrancheEntryForm { floor: "3.0".into(), ceiling: "15.0".into(), base_reward: "200000".into(), weight: "5".into() },
+        TrancheEntryForm { floor: "15.0".into(), ceiling: "50.0".into(), base_reward: "40000".into(), weight: "25".into() },
+    ]
+}
+
+/// Single catch-all tranche for testnet/dev.
+fn single_catchall_forms() -> Vec<TrancheEntryForm> {
+    vec![
+        TrancheEntryForm { floor: "0.0".into(), ceiling: "100.0".into(), base_reward: "1000000".into(), weight: "1".into() },
+    ]
 }
