@@ -2,9 +2,25 @@
 
 > Guides, official docs, blog posts, and industry reports.
 
-Last updated: 2026-06-05
+Last updated: 2026-06-21
 
 ## Contents
+
+### Lightning Service Providers (2026-06-21)
+
+| File | Summary | Tags | Updated |
+|------|---------|------|---------|
+| [lsps-specification-family](2026-06-21-lsps-specification-family.md) | LSPS0/1/2/5 bLIP specifications: transport, channel purchase, JIT channels, webhooks | lsp, lsps, specifications, protocol | 2026-06-21 |
+| [lightning-liquidity-crate](2026-06-21-lightning-liquidity-crate.md) | LDK's reference LSPS implementation: LiquidityManager, HTLC interception API, module structure | ldk, lsps, rust, implementation | 2026-06-21 |
+| [phoenix-splicing-lsp-architecture](2026-06-21-phoenix-splicing-lsp-architecture.md) | ACINQ's 3rd-gen wallet: splicing, single-channel-per-user, BLIP36 on-the-fly funding, fee structure | phoenix, acinq, splicing, lsp | 2026-06-21 |
+| [lsp-criticisms-trust-privacy](2026-06-21-lsp-criticisms-trust-privacy.md) | Eight criticism dimensions: privacy, centralization, lock-in, SPOF, trust, zero-conf, capital, censorship | lsp, privacy, centralization, criticism | 2026-06-21 |
+| [lsp-landscape-evolution](2026-06-21-lsp-landscape-evolution.md) | Timeline 2018-2026: manual era → first LSPs → LSPS standardization → splicing → market consolidation | lsp, history, evolution, market | 2026-06-21 |
+| [liquidity-ads-bolt-878](2026-06-21-liquidity-ads-bolt-878.md) | BOLT PR #878 option_will_fund: decentralized liquidity via gossip, CSV enforcement, dual-funding integration | liquidity-ads, bolt, decentralized | 2026-06-21 |
+| [lsp-economics-fee-models](2026-06-21-lsp-economics-fee-models.md) | Fee comparison (Phoenix/Zeus/LSPS2), capital requirements, sustainability evidence, pricing model analysis | lsp, economics, fees, sustainability | 2026-06-21 |
+| [zero-conf-channels-jit-mechanics](2026-06-21-zero-conf-channels-jit-mechanics.md) | Zero-conf trust model, JIT channel full flow, HTLC interception in LDK, MPP handling, challenges | zero-conf, jit-channels, trust-model, ldk | 2026-06-21 |
+| [ldk-node-lsps-client-api](2026-06-21-ldk-node-lsps-client-api.md) | LDK Node v0.7.0 LSPS1/2 builder config + runtime APIs, cdk-ldk-node gap analysis, integration recipe | ldk-node, lsps, cdk-ldk-node, api | 2026-06-21 |
+| [ldk-splicing-implementation](2026-06-21-ldk-splicing-implementation.md) | LDK splicing: shipped v0.2, LDK Node v0.7.0 APIs, tracking issue #4284, interop status, v0.3 hardening | ldk, splicing, implementation, interop | 2026-06-21 |
+| [channel-factories-spillman-superscalar](2026-06-21-channel-factories-spillman-superscalar.md) | Spillman one-way channels, factory architecture, SuperScalar (no soft-fork LSP factory), Ark, CTV timeout trees | channel-factories, spillman, superscalar, ark | 2026-06-21 |
 
 ### FinCEN money transmission / mining / ecash regulatory (2026-06-05)
 
@@ -190,8 +206,13 @@ Last updated: 2026-06-05
 
 - **machine-migration**: iroh-identity-portability-and-migration, ldk-node-state-migration-safety, sv2-reconnection-and-jdc-fallback, iroh-blobs-state-transfer, sqlite-live-migration-techniques
 
+## Categories
+
+- **lsp**: lsps-specification-family, lightning-liquidity-crate, phoenix-splicing-lsp-architecture, lsp-criticisms-trust-privacy, lsp-landscape-evolution, liquidity-ads-bolt-878, lsp-economics-fee-models, zero-conf-channels-jit-mechanics
+
 ## Recent Changes
 
+- 2026-06-21: 10 articles for Lightning Service Providers research (8 deep + 3 gap-closing agents, 10 sources ingested from ~45 found)
 - 2026-06-17: 5 articles for machine migration via Iroh research (5 parallel agents)
 - 2026-06-17: 8 articles for fork management & submodule maintenance research (5 parallel agents)
 - 2026-06-06: 11 articles for tranche configuration UI/UX patterns research (8 deep agents)

@@ -60,3 +60,11 @@
 ## [2026-06-17] ll | "Braiins pool connectivity & key format unification" → raw/notes/2026-06-17-ll-braiins-pool-connectivity.md (2 lessons, 0 articles updated)
 
 ## [2026-06-18] ll | "Share pipeline break & pool disconnect" → raw/notes/2026-06-18-ll-share-pipeline-pool-disconnect.md (5 lessons, 0 articles updated)
+
+## [2026-06-20] ll | "Cargo patch resolution & fork rebase lockstep" → raw/notes/2026-06-20-ll-cargo-patch-rebase-lockstep.md (5 lessons, 0 articles updated)
+
+## [2026-06-21] research | "Lightning Service Providers" --deep --local → 8 agents, 7 sources ingested (LSPS bLIP specs, lightning-liquidity crate, Phoenix splicing architecture, LSP criticisms, market evolution, liquidity ads BOLT #878, economics/fee models, zero-conf JIT mechanics), 5 concept articles compiled (lsps-protocol-stack, zero-conf-jit-channel-mechanics, lsp-economics-and-fee-models, lsp-landscape-and-market, lsp-trust-privacy-tradeoffs), 1 topic article (lightning-service-providers)
+
+## [2026-06-21] research | gap-closing (gaps 1,2,5): LDK Node LSPS client API + cdk-ldk-node integration, LDK splicing status, channel factories + Spillman channels → 3 agents, 3 sources ingested, 3 concept articles compiled (ldk-node-lsps-integration, ldk-splicing-status, channel-factories-and-scaling). Key findings: LSPS1 recommended for ehash-mint (~50 line integration); splicing shipped LDK v0.2 but experimental; SuperScalar is the leading no-soft-fork factory design for LSPs.
+
+## [2026-06-21] thesis | "Spillman channels are perfect for mining since creating a coinbase Spillman channel helps account for the 100 block coinbase lockup" --deep --local → 8 agents, 0 new sources ingested (used existing wiki + web research). Verdict: **PARTIALLY SUPPORTED** (medium confidence). The mechanical alignment is genuine and novel (nLockTime ≤ height+100 is costless, construction is consensus-valid), but "perfect" overstates: reorg risk during maturation, topology scaling problems, and Lightning/OCEAN alternatives dominate. Best framed as "coinbase maturity provides free runway for a longer-lived Spillman" not "100 blocks IS the channel."

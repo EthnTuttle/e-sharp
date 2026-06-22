@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Coinbase-Funded Spillman Channels: Free Lockup Alignment for Mining Payouts</title>
+<style>
+:root {
+  --bg: #1a1a2e;
+  --surface: #16213e;
+  --surface2: #0f3460;
+  --text: #e0e0e0;
+  --text-muted: #a0a0b0;
+  --accent: #e94560;
+  --accent2: #f5a623;
+  --link: #64b5f6;
+  --link-hover: #90caf9;
+  --code-bg: #0d1b2a;
+  --border: #2a2a4a;
+  --success: #66bb6a;
+  --warning: #ffa726;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.7;
+  padding: 2rem 1rem;
+}
+.container {
+  max-width: 780px;
+  margin: 0 auto;
+}
+h1 {
+  font-size: 2rem;
+  font-weight: 700;
+  margin-bottom: 0.5rem;
+  color: #fff;
+  border-bottom: 3px solid var(--accent);
+  padding-bottom: 0.75rem;
+}
+.subtitle {
+  color: var(--text-muted);
+  font-size: 0.9rem;
+  margin-bottom: 2rem;
+}
+h2 {
+  font-size: 1.5rem;
+  font-weight: 600;
+  margin-top: 2.5rem;
+  margin-bottom: 1rem;
+  color: #fff;
+  border-left: 4px solid var(--accent);
+  padding-left: 0.75rem;
+}
+h3 {
+  font-size: 1.15rem;
+  font-weight: 600;
+  margin-top: 1.75rem;
+  margin-bottom: 0.75rem;
+  color: var(--accent2);
+}
+p {
+  margin-bottom: 1rem;
+}
+a {
+  color: var(--link);
+  text-decoration: none;
+  border-bottom: 1px solid transparent;
+  transition: border-color 0.2s;
+}
+a:hover {
+  color: var(--link-hover);
+  border-bottom-color: var(--link-hover);
+}
+code {
+  font-family: 'JetBrains Mono', 'Fira Code', 'SF Mono', Consolas, monospace;
+  background: var(--code-bg);
+  padding: 0.15em 0.4em;
+  border-radius: 3px;
+  font-size: 0.88em;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 1.25rem;
+  overflow-x: auto;
+  margin: 1.25rem 0;
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+pre code {
+  background: none;
+  padding: 0;
+}
+blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 0.75rem 1rem;
+  margin: 1.25rem 0;
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+  font-style: italic;
+  color: var(--text-muted);
+}
+ol, ul {
+  margin: 0.75rem 0 1rem 1.5rem;
+}
+li {
+  margin-bottom: 0.4rem;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1.25rem 0;
+  font-size: 0.9rem;
+}
+th {
+  background: var(--surface2);
+  color: #fff;
+  padding: 0.6rem 0.75rem;
+  text-align: left;
+  border-bottom: 2px solid var(--accent);
+}
+td {
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+tr:hover td {
+  background: var(--surface);
+}
+strong {
+  color: #fff;
+}
+em {
+  color: var(--accent2);
+  font-style: italic;
+}
+.callout {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 1rem 1.25rem;
+  margin: 1.5rem 0;
+}
+.callout-title {
+  font-weight: 600;
+  margin-bottom: 0.5rem;
+  color: var(--accent2);
+}
+.refs {
+  margin-top: 2rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--border);
+}
+.refs ul {
+  list-style: none;
+  margin-left: 0;
+}
+.refs li {
+  margin-bottom: 0.5rem;
+  padding-left: 1rem;
+  position: relative;
+}
+.refs li::before {
+  content: "→";
+  position: absolute;
+  left: 0;
+  color: var(--accent);
+}
+.tag {
+  display: inline-block;
+  background: var(--surface2);
+  color: var(--text-muted);
+  padding: 0.15rem 0.5rem;
+  border-radius: 3px;
+  font-size: 0.75rem;
+  margin-right: 0.3rem;
+}
+</style>
+</head>
+<body>
+<div class="container">
+
+<h1>Coinbase-Funded Spillman Channels: Free Lockup Alignment for Mining Payouts</h1>
+<p class="subtitle">
+  <span class="tag">spillman</span>
+  <span class="tag">coinbase</span>
+  <span class="tag">mining</span>
+  <span class="tag">payment-channels</span>
+  <span class="tag">payout</span>
+  &mdash; Draft for delvingbitcoin.org
+</p>
+
+<h2>Summary</h2>
+<p>I want to explore an observation about the interaction between coinbase maturity and Spillman-style payment channels that I haven't seen discussed before. The 100-block coinbase maturity rule creates a consensus-enforced lockup period that is redundant with a Spillman channel's refund timelock &mdash; meaning a pool can fund a one-way payment channel directly from a coinbase output at <strong>zero additional opportunity cost</strong>. The channel accumulates share-proportional state updates during the maturity window, then becomes settleable at exactly the moment the coinbase matures.</p>
+<p>This isn't a complete proposal &mdash; I'm presenting the observation, analyzing where it holds and where it breaks down, and asking whether the construction has value beyond what Lightning and direct coinbase payouts already provide.</p>
+
+<h2>Background</h2>
+
+<h3>Spillman Channels (2013)</h3>
+<p><a href="https://lists.linuxfoundation.org/pipermail/bitcoin-dev/2013-April/002433.html">Jeremy Spilman's original proposal</a> &mdash; a one-way payment channel construction:</p>
+<ol>
+  <li>Sender funds a 2-of-2 multisig output on-chain</li>
+  <li>Before broadcasting, sender obtains a pre-signed refund tx with <code>nLockTime = T</code> (future block height)</li>
+  <li>Sender creates incrementally-updated settlement txs shifting value to receiver</li>
+  <li>Receiver broadcasts the latest settlement tx before <code>T</code>; sender reclaims via refund after <code>T</code> if receiver is absent</li>
+</ol>
+<p>Post-SegWit (and especially with Taproot/MuSig2), the original malleability concern is eliminated. <a href="https://github.com/bitcoin/bips/blob/master/bip-0065.mediawiki">BIP-65 (OP_CHECKLOCKTIMEVERIFY)</a> was partially motivated by improving Spillman channel safety. The construction is simple, requires no routing infrastructure, and has no penalty mechanism &mdash; the worst case is the sender reclaims via the refund at timeout.</p>
+<p>Luke Childs' <a href="https://gist.github.com/lukechilds/307341239beac72c9d8cfe3198f9bfff">Spillman-funded ecash mints</a> (November 2024, formalized as <a href="https://github.com/cashubtc/nuts/pull/296">NUT-XX PR #296</a>) demonstrated that Spillman's apparent limitations &mdash; unidirectional and time-bounded &mdash; become <em>features</em> in the right context.</p>
+
+<h3>Coinbase Maturity</h3>
+<p>Consensus rule (<a href="https://github.com/bitcoin/bitcoin/blob/master/src/consensus/tx_verify.cpp">Bitcoin Core <code>tx_verify.cpp</code></a>): coinbase outputs cannot be spent until 100 confirmations (<code>nSpendHeight - coin.nHeight &lt; COINBASE_MATURITY</code>). This exists to protect against reorg-induced UTXO evaporation. The output is committed to the block's merkle root (and thus to the PoW), but deep reorgs could invalidate it.</p>
+
+<h3>Mining Pool Payout Topology</h3>
+<p>Pool&rarr;miner value flow is strictly one-way. Miners submit shares; pools owe them proportional reward. This is exactly the Spillman sender&rarr;receiver direction. The Bitcoin Wiki <a href="https://en.bitcoin.it/wiki/Contracts#Example_7:_Rapidly-adjusted_.28micro.29payments_to_a_pre-determined_party">explicitly lists mining pool payouts</a> as the canonical Spillman use case. Mike Hearn's bitcoinj implementation (2013) cited this use case directly.</p>
+
+<h3>Prior Art: Coinbase-Funded Lightning Channels</h3>
+<p><a href="https://github.com/lightning/bolts/blob/master/02-peer-protocol.md">BOLT #2</a> already specifies coinbase-funded channels: "MUST wait for at least 100 blocks if the funding transaction is the coinbase transaction." <a href="https://github.com/lightning/bolts/issues/1011">Issue #1011</a> (July 2022) noted that miners could "open a lightning channel directly from the coinbase transaction to spend funds locked in there for 100 blocks." <a href="https://github.com/lightning/bolts/pull/1338">PR #1338</a> (merged June 2026) codified the delay requirement. <a href="https://github.com/lightningnetwork/lnd/pull/7925">LND #7925</a> (merged October 2023) implements coinbase maturity detection in the funding manager.</p>
+<p>The Lightning community treated this as a constraint to enforce &mdash; not as a feature to exploit for simpler (Spillman) constructions.</p>
+
+<h2>The Observation</h2>
+<p>A mining pool that places a 2-of-2 multisig (pool + miner) in a coinbase output creates a Spillman channel where:</p>
+<pre><code>refund_nLockTime = block_height + N    (where N >= 100)</code></pre>
+<p>For any <code>N &lt;= 100</code>, the refund timelock is <strong>entirely redundant</strong> with coinbase maturity. The pool's capital is not locked for any additional time beyond what consensus already enforces. The first 100 blocks of channel lifetime are "free" &mdash; the pool was going to wait anyway.</p>
+
+<h3>Construction</h3>
+<pre><code>Block at height H:
+  Coinbase tx:
+    output[0]: OP_1 &lt;pool_key + miner_key (MuSig2 aggregate)&gt; OP_CHECKSIG
+               (looks like standard P2TR on-chain)
+
+Pre-signed refund (held by pool):
+    input: coinbase_txid:0
+    nLockTime: H + 100  (or H + N for N > 100)
+    output: pool_address
+
+State updates (off-chain, from pool to miner):
+    input: coinbase_txid:0
+    output[0]: miner_address (increasing with each share)
+    output[1]: pool_address (decreasing)
+    (no nLockTime — immediately broadcastable after maturity)</code></pre>
+<p>After block <code>H + 100</code>:</p>
+<ul>
+  <li>Miner can broadcast the latest state update (claims accumulated earnings)</li>
+  <li>If miner is absent, pool broadcasts refund at <code>H + N</code></li>
+  <li>Cooperative close: both sign a clean settlement tx</li>
+</ul>
+
+<h3>Why This Is Safe</h3>
+<p><strong>No malleability vector</strong>: The coinbase txid is committed to the merkle root, which is committed to the block header hash (PoW). The pool constructs the coinbase, computes the txid, constructs the refund tx referencing it, then mines the block. No mempool relay, no third-party malleation opportunity. This is actually <em>safer</em> than a standard Spillman channel whose funding tx passes through the mempool.</p>
+<p><strong>No script restriction</strong>: Bitcoin consensus places no constraint on coinbase output script types. <a href="https://github.com/bitcoin/bitcoin/blob/master/src/consensus/tx_check.cpp"><code>CheckTransaction()</code></a> validates the input (scriptSig 2-100 bytes, null prevout) but outputs can be any valid scriptPubKey. Coinbase transactions <a href="https://github.com/bitcoin/bitcoin/blob/master/src/policy/policy.cpp">bypass all standardness checks</a> because they never enter the mempool. A P2TR output wrapping a MuSig2 2-of-2 is indistinguishable from any other Taproot output.</p>
+<p><strong>SegWit protection</strong>: Even if someone could somehow alter the coinbase after mining (they can't), SegWit protects the spending transaction's witness from malleation.</p>
+
+<h2>Analysis: Where It Works</h2>
+
+<h3>The Free Lockup Is Real</h3>
+<p>The economic argument is sound: if <code>refund_nLockTime &lt;= H + 100</code>, the pool bears zero additional opportunity cost from the channel construction. The funds were going to be immovable for 100 blocks regardless. Setting <code>refund_nLockTime = H + 100</code> makes the Spillman refund and coinbase maturity expire simultaneously.</p>
+<p>For longer-lived channels (<code>refund_nLockTime = H + 1000</code>, roughly one week), the first 100 blocks are still "free" and only blocks 101-1000 represent actual lockup commitment.</p>
+
+<h3>OP_CSV Formulation</h3>
+<p>A cleaner version uses <a href="https://github.com/bitcoin/bips/blob/master/bip-0068.mediawiki"><code>OP_CHECKSEQUENCEVERIFY</code> (BIP-68/BIP-112)</a> instead of absolute <code>nLockTime</code>:</p>
+<pre><code>Refund script path (Taproot script-path spend):
+  &lt;100&gt; OP_CSV OP_DROP &lt;pool_key&gt; OP_CHECKSIG</code></pre>
+<p><code>OP_CSV = 100</code> on a coinbase output creates perfect alignment: the relative timelock requirement (<code>spend_height - confirm_height &gt;= 100</code>) is identical to the maturity requirement. They are the same check expressed differently.</p>
+
+<h3>Directionality Is Correct</h3>
+<p>Pool&rarr;miner is a one-way value flow. Spillman channels are unidirectional. The pool (sender/funder) creates incrementally-larger payments to the miner (receiver) as shares are submitted. This is the natural direction.</p>
+
+<h3>On-Chain Efficiency</h3>
+<p>The coinbase output itself IS the channel funding &mdash; no separate funding transaction required:</p>
+<table>
+  <thead><tr><th>Approach</th><th>Funding tx cost</th><th>Settlement tx cost</th><th>Total</th></tr></thead>
+  <tbody>
+    <tr><td>Wait 100 blocks, then open Spillman</td><td>~140 vB</td><td>~110 vB</td><td>~250 vB</td></tr>
+    <tr><td>Coinbase-funded Spillman</td><td>0 (IS the coinbase)</td><td>~110 vB</td><td>~110 vB</td></tr>
+    <tr><td>Direct coinbase payout (OCEAN)</td><td>0 (IS the coinbase)</td><td>0</td><td>0</td></tr>
+  </tbody>
+</table>
+
+<h2>Analysis: Where It Breaks Down</h2>
+
+<h3>1. Reorg Risk During Maturation</h3>
+<p>The 100-block maturity rule exists because blocks can be reorged. If the block at height <code>H</code> is orphaned:</p>
+<ul>
+  <li>The coinbase ceases to exist</li>
+  <li>The 2-of-2 multisig UTXO vanishes</li>
+  <li>All state updates become worthless</li>
+</ul>
+<p>State updates accumulated during blocks <code>H</code> to <code>H+99</code> carry reorg risk. A miner accepting "I'm owed 50,000 sats based on the latest state update" must trust that the block won't be reorged. For deep blocks (6+ confirmations), this risk is negligible. For the first few blocks, it's real.</p>
+<div class="callout">
+  <div class="callout-title">Mitigation</div>
+  Don't credit high-confidence state updates until 6+ confirmations. Use the early blocks for tentative accounting that firms up as confirmations accrue. This is how every other coinbase-dependent system works (exchanges require 3-6 confirmations).
+</div>
+
+<h3>2. Pool Topology Scaling</h3>
+<p>A pool with 1,000 miners would need 1,000 separate MuSig2 outputs in the coinbase &mdash; one per miner. Each P2TR output is 43 bytes. 1,000 outputs = ~43 KB in the coinbase transaction alone, consuming significant block weight.</p>
+<p>OCEAN currently manages ~62 outputs per coinbase with direct payouts and already hits firmware-imposed size limits. Spillman channels use the same output size (P2TR is P2TR) but add per-channel state management (O(N) refund txs, O(N &times; shares) state updates).</p>
+<div class="callout">
+  <div class="callout-title">Mitigation</div>
+  Combine with a factory-like structure. A single coinbase output funds a tree (timeout tree or SuperScalar-style construction) whose leaves are individual Spillman channels. <a href="https://delvingbitcoin.org/t/superscalar-laddered-timeout-tree-structured-decker-wattenhofer-factories/1143">ZmnSCPxj's SuperScalar</a> already includes "Spillman-style simplex channels" as leaf-level components.
+</div>
+
+<h3>3. Lightning Already Captures This</h3>
+<p>BOLT #2 specifies coinbase-funded Lightning channels:</p>
+<blockquote>"MUST wait for at least 100 blocks if the funding transaction is the coinbase transaction."</blockquote>
+<p>A standard Lightning channel funded from coinbase gets the same "free 100-block lockup" benefit while being bidirectional, penalty-enforced, fee-bumpable, and routable.</p>
+<p><strong>Counter-argument</strong>: Spillman's simplicity is the point. No routing, no penalty mechanism, no persistent node required, no watchtower needed. For a mining payout channel that lasts hours-to-days with a known counterparty, Lightning's complexity may be unjustified overhead. The miner doesn't need to route payments through this channel &mdash; they just need to receive their accumulated share earnings.</p>
+
+<h3>4. Direct Coinbase Is Simpler</h3>
+<p><a href="https://ocean.xyz/docs/tides">OCEAN's TIDES</a> approach: one P2TR output per miner in the coinbase. Zero additional transactions. Non-custodial by construction. <a href="https://en.bitcoin.it/wiki/Eligius">Eligius</a> (Luke Dashjr, 2011-2018) pioneered this pattern.</p>
+<p>The Spillman channel adds complexity for two possible advantages:</p>
+<ol>
+  <li><strong>UTXO consolidation</strong>: A miner paid via direct coinbase for 30 blocks accumulates 30 UTXOs. A Spillman channel settles to 1 UTXO. At 67 vB per input, this saves <code>29 &times; 67 &times; fee_rate</code> in future spending. At 10 sat/vB: ~19,430 sats. Non-trivial.</li>
+  <li><strong>Instant credit</strong>: State updates can be treated as "pending balance" even before maturity. UX improvement &mdash; miner sees earnings accumulate in real-time.</li>
+</ol>
+
+<h3>5. The 100-Block Window Is Short</h3>
+<p>At 10 min/block, 100 blocks &asymp; 16.7 hours. A pool with 3% of network hashrate finds ~3.4 blocks in that window &mdash; only 3-4 payout events.</p>
+<p><strong>But the channel doesn't have to end at 100 blocks.</strong> Setting <code>refund_nLockTime = H + 1000</code> (~1 week) gives a meaningful operational window. The first 100 blocks are "free"; blocks 101-1000 are conventional lockup. The thesis's insight is about the free <em>runway</em>, not the total lifetime.</p>
+
+<h2>Comparison with Related Work</h2>
+
+<h3>vnprc's CTV-Coinbase Construction</h3>
+<p>vnprc's <a href="https://delvingbitcoin.org/t/ctv-op-templatehash-and-op-inputamounts/1682">CTV-coinbase proposal</a> uses <code>OP_CHECKTEMPLATEVERIFY</code> to commit to a payout tree in the coinbase. Kulpreet Singh's <a href="https://delvingbitcoin.org/t/mining-pool-payouts-using-ctv-commitments-in-the-coinbase/1547">"Trading Shares for Bitcoin"</a> extension proposes "miners trade shares off-chain during the 100-block window to consolidate the tree." Same design space &mdash; 100-block maturity as productive time for off-chain settlement &mdash; but requires a soft fork. Spillman works today.</p>
+
+<h3>SuperScalar (ZmnSCPxj)</h3>
+<p><a href="https://delvingbitcoin.org/t/superscalar-laddered-timeout-tree-structured-decker-wattenhofer-factories/1143">SuperScalar</a>'s three-layer architecture is designed for the LSP topology (one operator, many users) and requires no consensus changes. It explicitly includes "Spillman-style simplex channels" for efficient cooperative closes. ZmnSCPxj also proposed a <a href="https://delvingbitcoin.org/t/pluggable-channel-factories/1252">pluggable channel factory BOLT</a> (November 2024). A coinbase-funded SuperScalar would combine factory-level scaling with the free-lockup insight.</p>
+
+<h3>ehash/hashpool Ecash Approach</h3>
+<p>The ehash project issues ecash tokens immediately upon share submission, deferring sat-denomination until after coinbase maturity. Tokens are transferable during the 100-block wait. Trade-off: ecash requires trust in the mint for the token lifecycle; Spillman is trustless (counterparty can always broadcast latest state).</p>
+
+<h2>Open Questions</h2>
+<ol>
+  <li><strong>Is the UTXO consolidation benefit worth the protocol complexity?</strong> For a miner receiving 30 direct coinbase outputs per day vs. settling 1 Spillman channel per day, the savings are ~19K sats at moderate fees. Is that enough to justify key-exchange and state-management overhead?</li>
+  <li><strong>Can a coinbase-funded SuperScalar factory with Spillman leaves achieve practical scale?</strong> The topology match (one pool, many miners, one-way flows) seems ideal. Has anyone analyzed this specific combination?</li>
+  <li><strong>Pre-mining protocol</strong>: The refund must be signed before the block is mined. In SV2 with Job Declaration, the miner controls the template. Could the JDC handle key exchange and refund pre-signing as part of template construction?</li>
+  <li><strong>Reorg-safe state crediting</strong>: What's the minimum confirmation depth before a rational miner should treat Spillman state updates as "probably safe"?</li>
+  <li><strong>Hybrid construction</strong>: A coinbase funds a single Spillman channel to an ecash mint. The mint issues tokens to individual miners. The channel consolidates N separate coinbase outputs into 1, and the mint handles fan-out via blind signatures. Is this the practical sweet spot?</li>
+</ol>
+
+<h2>Conclusion</h2>
+<p>The alignment between coinbase maturity and Spillman refund timelocks is genuine, mechanically sound, and (as far as I can determine) previously unobserved as an explicit construction. The "free lockup" argument holds: <code>nLockTime &lt;= H + 100</code> costs nothing because the funds are immovable anyway.</p>
+<p>However, "perfect" overstates the fit. The construction faces real challenges at pool scale (O(N) outputs, O(N) state management), competes with simpler alternatives (direct coinbase, Lightning), and the 100-block window alone is too short for meaningful standalone utility.</p>
+<p>The insight's highest value is probably not as a standalone channel construction, but as a building block: coinbase-funded factory roots whose leaves are Spillman channels, or coinbase-funded channels to aggregation points (ecash mints, LSPs) that handle the per-miner fan-out. The free 100-block runway makes the first tier of any such construction costless.</p>
+<p>I'd be interested in whether anyone has explored coinbase-funded SuperScalar specifically, or whether there are consensus/relay policy considerations I've missed that would prevent a P2TR MuSig2 output in a coinbase from being spent cooperatively at maturity.</p>
+
+<div class="refs">
+<h2>References</h2>
+<ul>
+  <li><a href="https://lists.linuxfoundation.org/pipermail/bitcoin-dev/2013-April/002433.html">Jeremy Spilman's original payment channel proposal</a> (April 2013)</li>
+  <li><a href="https://github.com/bitcoin/bips/blob/master/bip-0065.mediawiki">BIP-65: OP_CHECKLOCKTIMEVERIFY</a> &mdash; motivated by Spillman channel safety</li>
+  <li><a href="https://github.com/bitcoin/bips/blob/master/bip-0068.mediawiki">BIP-68: Relative Lock-Time</a> &mdash; OP_CSV for modern channel constructions</li>
+  <li><a href="https://github.com/lightning/bolts/blob/master/02-peer-protocol.md">BOLT #2: Peer Protocol</a> &mdash; coinbase-funded channel spec</li>
+  <li><a href="https://github.com/lightning/bolts/issues/1011">BOLT Issue #1011</a> &mdash; "Miners can evade the 100 block relative timelock with lightning" (July 2022)</li>
+  <li><a href="https://github.com/lightning/bolts/pull/1338">BOLT PR #1338</a> &mdash; coinbase channel_ready delay (merged June 2026)</li>
+  <li><a href="https://github.com/lightningnetwork/lnd/pull/7925">LND PR #7925</a> &mdash; coinbase maturity funding implementation (merged October 2023)</li>
+  <li><a href="https://gist.github.com/lukechilds/307341239beac72c9d8cfe3198f9bfff">Luke Childs: Spillman-funded ecash mints</a> (November 2024)</li>
+  <li><a href="https://github.com/cashubtc/nuts/pull/296">NUT-XX: Spillman Channel Funding (Cashu PR #296)</a></li>
+  <li><a href="https://delvingbitcoin.org/t/superscalar-laddered-timeout-tree-structured-decker-wattenhofer-factories/1143">SuperScalar: Laddered Timeout-Tree-Structured Decker-Wattenhofer Factories</a> (ZmnSCPxj, November 2024)</li>
+  <li><a href="https://delvingbitcoin.org/t/pluggable-channel-factories/1252">Pluggable Channel Factories</a> (ZmnSCPxj, November 2024)</li>
+  <li><a href="https://delvingbitcoin.org/t/ctv-op-templatehash-and-op-inputamounts/1682">vnprc: CTV + OP_TEMPLATEHASH coinbase payouts</a></li>
+  <li><a href="https://delvingbitcoin.org/t/mining-pool-payouts-using-ctv-commitments-in-the-coinbase/1547">Kulpreet Singh: Trading Shares for Bitcoin</a></li>
+  <li><a href="https://ocean.xyz/docs/tides">OCEAN TIDES documentation</a></li>
+  <li><a href="https://en.bitcoin.it/wiki/Eligius">Eligius Pool</a> &mdash; first production coinbase-direct payouts (2011-2018)</li>
+  <li><a href="https://en.bitcoin.it/wiki/Contracts#Example_7:_Rapidly-adjusted_.28micro.29payments_to_a_pre-determined_party">Bitcoin Wiki: Contracts &mdash; Rapidly-adjusted micropayments</a></li>
+  <li><a href="https://github.com/bitcoin/bitcoin/blob/master/src/consensus/tx_verify.cpp">Bitcoin Core <code>tx_verify.cpp</code></a> &mdash; coinbase maturity check</li>
+  <li><a href="https://github.com/bitcoin/bitcoin/blob/master/src/consensus/tx_check.cpp">Bitcoin Core <code>tx_check.cpp</code></a> &mdash; no coinbase output script restrictions</li>
+  <li><a href="https://github.com/stratum-mining/sv2-spec/discussions/192">Stratum V2 Non-Custodial Payouts RFC</a> (April 2026)</li>
+</ul>
+</div>
+
+</div>
+</body>
+</html>

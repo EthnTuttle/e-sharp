@@ -2,9 +2,22 @@
 
 > Bounded ideas, each explainable in 1-3 pages.
 
-Last updated: 2026-06-17
+Last updated: 2026-06-21
 
 ## Contents
+
+### Lightning Service Providers (2026-06-21)
+
+| File | Summary | Tags | Updated |
+|------|---------|------|---------|
+| [lsps-protocol-stack](lsps-protocol-stack.md) | LSPS0/1/2/5 specification family: transport (JSON-RPC over BOLT8), channel purchase, JIT channels, webhooks. Finalized as bLIPs Dec 2024. | lsp, lsps, protocol, specifications | 2026-06-21 |
+| [zero-conf-jit-channel-mechanics](zero-conf-jit-channel-mechanics.md) | How JIT channels work: HTLC interception, zero-conf trust model, LDK API (HTLCIntercepted event), MPP handling, fee calculation | zero-conf, jit-channels, htlc, ldk | 2026-06-21 |
+| [lsp-economics-and-fee-models](lsp-economics-and-fee-models.md) | Fee comparison (Phoenix/Zeus/LSPS2), capital economics, sustainability evidence (Voltage/Mutiny shutdowns), two dominant pricing models | lsp, economics, fees, sustainability | 2026-06-21 |
+| [lsp-landscape-and-market](lsp-landscape-and-market.md) | Historical arc 2018-2026, five competing approaches, ACINQ vs LSPS split, adjacent technologies (liquidity ads, splicing, channel factories) | lsp, market, history, evolution | 2026-06-21 |
+| [lsp-trust-privacy-tradeoffs](lsp-trust-privacy-tradeoffs.md) | Eight criticisms: privacy erosion, centralization, vendor lock-in, SPOF, operational trust, zero-conf risk, capital inefficiency, censorship surface | lsp, privacy, trust, centralization | 2026-06-21 |
+| [ldk-node-lsps-integration](ldk-node-lsps-integration.md) | LDK Node v0.7.0 LSPS1/2 client API, cdk-ldk-node integration gap (~50 lines), LSPS1 recommendation for ehash-mint | ldk-node, lsps, cdk-ldk-node, integration | 2026-06-21 |
+| [ldk-splicing-status](ldk-splicing-status.md) | Splicing shipped LDK v0.2 (Nov 2025), splice_in/splice_out in LDK Node v0.7.0 (experimental), interop in progress, v0.3 hardening | ldk, splicing, channel-management | 2026-06-21 |
+| [channel-factories-and-scaling](channel-factories-and-scaling.md) | Spillman channels (2013 one-way), SuperScalar (no-soft-fork LSP factory), Ark (mainnet), CTV timeout trees, covenant status | channel-factories, spillman, superscalar, scaling | 2026-06-21 |
 
 ### Regulatory classification (2026-06-05)
 
@@ -112,6 +125,7 @@ Last updated: 2026-06-17
 
 ## Categories
 
+- **lsp**: lsps-protocol-stack, zero-conf-jit-channel-mechanics, lsp-economics-and-fee-models, lsp-landscape-and-market, lsp-trust-privacy-tradeoffs, ldk-node-lsps-integration, ldk-splicing-status, channel-factories-and-scaling
 - **machine-migration**: machine-migration-via-iroh
 - **fork-management**: fork-submodule-maintenance-patterns, fork-sync-automation, llm-assisted-fork-rebase, cargo-patch-failure-modes
 - **mining-economics**: mining-pool-payout-scheme-mathematics, mining-pool-payout-attacks-and-risks, share-tokenization-landscape
@@ -128,6 +142,7 @@ Last updated: 2026-06-17
 
 ## Recent Changes
 
+- 2026-06-21: 8 new concept articles — LSPS protocol stack, zero-conf/JIT mechanics, LSP economics, LSP landscape/market, LSP trust/privacy trade-offs, LDK Node LSPS integration, LDK splicing status, channel factories/Spillman/SuperScalar (8 deep + 3 gap-closing agents, 10 sources ingested)
 - 2026-06-17: 1 new concept article — machine migration via Iroh playbook (5 research agents, 5 sources ingested)
 - 2026-06-17: 4 new concept articles — fork submodule maintenance patterns, fork sync automation, LLM-assisted fork rebase, cargo [patch] failure modes (5 research agents, 8 sources ingested)
 - 2026-06-17: 1 new concept article — tranche difficulty band calibration (5 research agents, 5 sources ingested: Rosenfeld 2011, Schrijvers et al. 2016, OCEAN DATUM vardiff, SV2 target formulas, Chang SWH 2020)

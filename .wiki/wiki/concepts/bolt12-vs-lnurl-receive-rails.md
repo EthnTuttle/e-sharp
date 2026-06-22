@@ -65,6 +65,8 @@ LNURL-pay does not unlock OCEAN — OCEAN explicitly does not accept Lightning A
 - [[lnurl-payments-implementation-rust|LNURL-pay Implementation in Rust]] ([LNURL-pay Implementation in Rust](../concepts/lnurl-payments-implementation-rust.md))
 - [[bitcoin-lightning-mint-operations|Bitcoin/Lightning/Mint Operations]] ([Bitcoin/Lightning/Mint Operations](../concepts/bitcoin-lightning-mint-operations.md)) — the existing BOLT12 offer is part of normal mint ops
 - [[ehash-lnurl-payment-receiving|e# LNURL Payment-Receiving Playbook]] ([e# LNURL Payment-Receiving Playbook](../topics/ehash-lnurl-payment-receiving.md))
+- [[lsps-protocol-stack|LSPS Protocol Stack]] ([LSPS Protocol Stack](../concepts/lsps-protocol-stack.md)) — standardized LSP protocols for inbound liquidity provisioning
+- [[lightning-service-providers|Lightning Service Providers]] ([Lightning Service Providers](../topics/lightning-service-providers.md)) — LSP landscape and how it relates to payment receiving
 
 ## Sources
 
