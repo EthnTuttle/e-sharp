@@ -6,7 +6,7 @@ Last updated: 2026-06-21
 
 ## Contents
 
-### Lightning Service Providers (2026-06-21)
+### Lightning Service Providers (2026-06-22)
 
 | File | Summary | Tags | Updated |
 |------|---------|------|---------|
@@ -16,6 +16,7 @@ Last updated: 2026-06-21
 | [lsp-landscape-and-market](lsp-landscape-and-market.md) | Historical arc 2018-2026, five competing approaches, ACINQ vs LSPS split, adjacent technologies (liquidity ads, splicing, channel factories) | lsp, market, history, evolution | 2026-06-21 |
 | [lsp-trust-privacy-tradeoffs](lsp-trust-privacy-tradeoffs.md) | Eight criticisms: privacy erosion, centralization, vendor lock-in, SPOF, operational trust, zero-conf risk, capital inefficiency, censorship surface | lsp, privacy, trust, centralization | 2026-06-21 |
 | [ldk-node-lsps-integration](ldk-node-lsps-integration.md) | LDK Node v0.7.0 LSPS1/2 client API, cdk-ldk-node integration gap (~50 lines), LSPS1 recommendation for ehash-mint | ldk-node, lsps, cdk-ldk-node, integration | 2026-06-21 |
+| [lsp-selection-criteria](lsp-selection-criteria.md) | LSP evaluation framework (4 tiers), provider assessment (Olympus recommended, Blocktank uncertain, C= offline), capacity sizing (5-10M sat), multi-LSP strategy, alternatives comparison | lsp, selection, evaluation, zeus, capacity | 2026-06-22 |
 | [ldk-splicing-status](ldk-splicing-status.md) | Splicing shipped LDK v0.2 (Nov 2025), splice_in/splice_out in LDK Node v0.7.0 (experimental), interop in progress, v0.3 hardening | ldk, splicing, channel-management | 2026-06-21 |
 | [channel-factories-and-scaling](channel-factories-and-scaling.md) | Spillman channels (2013 one-way), SuperScalar (no-soft-fork LSP factory), Ark (mainnet), CTV timeout trees, covenant status | channel-factories, spillman, superscalar, scaling | 2026-06-21 |
 

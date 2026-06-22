@@ -2,12 +2,14 @@
 
 > Generated artifacts (playbooks, reports, summaries).
 
-Last updated: 2026-06-17 (assess)
+Last updated: 2026-06-22 (plan: DB scaling)
 
 ## Contents
 
 | File | Summary | Tags | Updated |
 |------|---------|------|---------|
+| [plan-db-scaling-share-batching-2026-06-22.md](plan-db-scaling-share-batching-2026-06-22.md) | Plan: DB scaling via 30s epoch batching, Iron floor raise to 1,024 with sub-floor aggregation, base_reward reduction. 5 phases, 4 decisions, ~30x write reduction. | plan, scaling, batching, tranche, sqlite, performance | 2026-06-22 |
+| [plan-lsp-integration-2026-06-22.md](plan-lsp-integration-2026-06-22.md) | Plan: integrate LSPS1/2 liquidity source into ehash-mint via cdk-ldk-node — builder passthrough, config, CLI, HTTP API, JIT fallback, auto-purchase. 6 phases, 4 architecture decisions. | plan, lsp, lsps, ldk-node, cdk-ldk-node, liquidity | 2026-06-22 |
 | [spec-ehash-protocol-2026-06-21.md](spec-ehash-protocol-2026-06-21.md) | Full ehash protocol specification derived from code: architecture, identity, Sv2 wire protocol, token economics, keyset lifecycle, HTTP API, melt flow, Iroh P2P, mobile protocol, data model, configuration, trust model, testing strategy | spec, protocol, architecture, sv2, cashu, iroh, ldk | 2026-06-21 |
 | [assess-ehash-2026-06-17.md](assess-ehash-2026-06-17.md) | Full gap analysis: repo vs wiki vs market. 10 alignments, 8 research gaps, 10 opportunities, 11 market gaps. Supersedes Jun 5 assessment. | assessment, gap-analysis, competitive | 2026-06-17 |
 | [assess-ehash-2026-06-05.md](assess-ehash-2026-06-05.md) | Previous gap analysis (superseded by 2026-06-17 version) | assessment, gap-analysis, competitive | 2026-06-05 |

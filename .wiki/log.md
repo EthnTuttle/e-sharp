@@ -70,3 +70,8 @@
 ## [2026-06-21] thesis | "Spillman channels are perfect for mining since creating a coinbase Spillman channel helps account for the 100 block coinbase lockup" --deep --local → 8 agents, 0 new sources ingested (used existing wiki + web research). Verdict: **PARTIALLY SUPPORTED** (medium confidence). The mechanical alignment is genuine and novel (nLockTime ≤ height+100 is costless, construction is consensus-valid), but "perfect" overstates: reorg risk during maturation, topology scaling problems, and Lightning/OCEAN alternatives dominate. Best framed as "coinbase maturity provides free runway for a longer-lived Spillman" not "100 blocks IS the channel."
 
 ## [2026-06-21] plan | "ehash protocol spec from code" --format spec --local → output/spec-ehash-protocol-2026-06-21.md (55 articles consulted, 15 sections, derived entirely from codebase: 15 crates explored, 5 Sv2 message types, 5 keyset states, 6 HTTP endpoint groups, Iroh P2P layer, mobile protocol)
+## [2026-06-22] query | "how can we integrate an LSP option for the ehash mint's LDK node?" → answered from 7 articles (standard)
+## [2026-06-22] plan | "integrate LSPS1/2 liquidity source into ehash-mint via cdk-ldk-node" → output/plan-lsp-integration-2026-06-22.md (10 articles consulted, 4 decisions, 6 phases)
+## [2026-06-22] query | "how do the tranche settings affect database scaling?" → answered from 3 articles (standard)
+## [2026-06-22] research | "LSP selection criteria" → 5 sources ingested, 1 article compiled (standard, 5 agents)
+## [2026-06-22] plan | "DB scaling via share batching & tranche tuning" → output/plan-db-scaling-share-batching-2026-06-22.md (7 articles consulted, 4 decisions, 5 phases)

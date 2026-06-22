@@ -106,6 +106,7 @@ Notable shutdowns: Voltage Flow 2.0 (Sept 2024), Mutiny Wallet (Dec 2024) — bo
 - [[lsp-landscape-and-market]] — History, evolution, consolidation
 - [[lsp-trust-privacy-tradeoffs]] — Criticisms and mitigations
 - [[ldk-node-lsps-integration]] — How to integrate LSPS with cdk-ldk-node (~50 line gap)
+- [[lsp-selection-criteria]] — Evaluation framework, provider assessment, capacity sizing
 - [[ldk-splicing-status]] — LDK splicing: shipped v0.2, experimental, v0.3 hardening
 - [[channel-factories-and-scaling]] — Spillman channels, SuperScalar, Ark, CTV timeout trees
 
