@@ -1,5 +1,6 @@
 mod app;
 mod config;
+mod mint_transport;
 mod wallet_task;
 mod translator;
 mod ui;

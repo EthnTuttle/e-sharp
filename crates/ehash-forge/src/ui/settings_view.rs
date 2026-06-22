@@ -2,13 +2,15 @@
 
 use eframe::egui;
 
-use crate::config::ForgeConfig;
+use crate::config::{ForgeConfig, MintTransport};
 use crate::ui::theme;
 
 /// Mutable state for the settings form fields.
 #[derive(Debug, Clone)]
 pub struct SettingsForm {
     pub mint_url: String,
+    pub transport: MintTransport,
+    pub mint_node_id: String,
     /// Status message after save attempt.
     pub status_message: Option<(String, bool)>,
 }
@@ -18,15 +20,25 @@ impl SettingsForm {
     pub fn from_config(config: &ForgeConfig) -> Self {
         Self {
             mint_url: config.mint_url.clone(),
+            transport: config.transport.clone(),
+            mint_node_id: config.mint_node_id.clone().unwrap_or_default(),
             status_message: None,
         }
     }
 
     /// Save form values back to disk.
     pub fn save(&mut self) {
+        let mint_node_id = if self.mint_node_id.trim().is_empty() {
+            None
+        } else {
+            Some(self.mint_node_id.trim().to_string())
+        };
+
         let config = ForgeConfig {
             mint_url: self.mint_url.clone(),
             hpub: String::new(),
+            transport: self.transport.clone(),
+            mint_node_id,
         };
 
         match config.save() {
@@ -49,10 +61,31 @@ pub fn render(ui: &mut egui::Ui, form: &mut SettingsForm, wallet_hpub: Option<&s
     ui.monospace(ForgeConfig::path().display().to_string());
     ui.add_space(12.0);
 
-    // Mint URL field
-    ui.strong("Mint URL");
+    // Transport selector
+    ui.strong("Mint Transport");
     ui.add_space(2.0);
-    ui.text_edit_singleline(&mut form.mint_url);
+    ui.horizontal(|ui| {
+        ui.radio_value(&mut form.transport, MintTransport::Http, "HTTP");
+        ui.radio_value(&mut form.transport, MintTransport::Iroh, "Iroh");
+    });
+    ui.add_space(8.0);
+
+    match form.transport {
+        MintTransport::Http => {
+            // Mint URL field
+            ui.strong("Mint URL");
+            ui.add_space(2.0);
+            ui.text_edit_singleline(&mut form.mint_url);
+        }
+        MintTransport::Iroh => {
+            // Mint Node ID field
+            ui.strong("Mint Node ID");
+            ui.add_space(2.0);
+            ui.text_edit_singleline(&mut form.mint_node_id);
+            ui.add_space(2.0);
+            ui.weak("Paste the mint operator's Iroh Node ID (base32).");
+        }
+    }
     ui.add_space(12.0);
 
     // HPub display (read-only, derived from wallet key)

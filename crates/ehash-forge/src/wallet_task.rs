@@ -117,6 +117,20 @@ pub struct PendingQuote {
     pub created_at: u64,
 }
 
+/// Connection status for the mint transport.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectionStatus {
+    Connected,
+    Connecting,
+    Disconnected,
+}
+
+impl Default for ConnectionStatus {
+    fn default() -> Self {
+        Self::Connecting
+    }
+}
+
 /// Aggregate wallet state sent to the UI.
 #[derive(Debug, Clone)]
 pub struct WalletState {
@@ -125,6 +139,7 @@ pub struct WalletState {
     pub tranche_config: Option<TrancheConfig>,
     pub pending_quotes: Vec<PendingQuote>,
     pub loading: bool,
+    pub connection_status: ConnectionStatus,
 }
 
 impl Default for WalletState {
@@ -135,6 +150,7 @@ impl Default for WalletState {
             tranche_config: None,
             pending_quotes: Vec::new(),
             loading: true,
+            connection_status: ConnectionStatus::Connecting,
         }
     }
 }
@@ -285,12 +301,12 @@ async fn refresh_wallet_state(client: &MintClient, token_path: &PathBuf, wallet:
 
     let total_balance = token_store.balance();
 
-    // Get keyset lifecycle info from the mint
-    let keysets = match client.get_keysets_lifecycle().await {
-        Ok(lifecycle_infos) => build_keyset_balances(&token_store, &lifecycle_infos),
+    // Get keyset lifecycle info from the mint — also serves as connectivity check
+    let (keysets, mint_reachable) = match client.get_keysets_lifecycle().await {
+        Ok(lifecycle_infos) => (build_keyset_balances(&token_store, &lifecycle_infos), true),
         Err(e) => {
             debug!("Could not reach mint for keyset lifecycle: {}", e);
-            build_keyset_balances_local(&token_store)
+            (build_keyset_balances_local(&token_store), false)
         }
     };
 
@@ -326,12 +342,19 @@ async fn refresh_wallet_state(client: &MintClient, token_path: &PathBuf, wallet:
         Vec::new()
     };
 
+    let connection_status = if mint_reachable {
+        ConnectionStatus::Connected
+    } else {
+        ConnectionStatus::Disconnected
+    };
+
     WalletState {
         total_balance,
         keysets,
         tranche_config,
         pending_quotes,
         loading: false,
+        connection_status,
     }
 }
 

@@ -13,6 +13,7 @@ use crate::ui::onboarding_view::OnboardingForm;
 use crate::ui::receive_view::ReceiveForm;
 use crate::ui::send_view::SendForm;
 use crate::ui::settings_view::SettingsForm;
+use crate::ui::translator_view::TranslatorForm;
 use crate::wallet_task::{WalletCommand, WalletEvent, WalletState};
 use ehash_cli::melt::MeltPreviewResponse;
 
@@ -71,6 +72,7 @@ pub struct ForgeApp {
     active_tab: ActiveTab,
     wallet_state: WalletState,
     translator_status: TranslatorStatus,
+    translator_form: TranslatorForm,
     forge_view: ForgeView,
     previous_balance: Option<u64>,
     melt_form: MeltForm,
@@ -140,6 +142,7 @@ impl ForgeApp {
             active_tab: ActiveTab::Wallet,
             wallet_state: WalletState::default(),
             translator_status: TranslatorStatus::default(),
+            translator_form: TranslatorForm::default(),
             forge_view: ForgeView::new(),
             previous_balance: None,
             melt_form: MeltForm::default(),
@@ -332,6 +335,21 @@ impl eframe::App for ForgeApp {
                 ui.selectable_value(&mut self.active_tab, ActiveTab::Translator, "Translator");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.selectable_value(&mut self.active_tab, ActiveTab::Settings, "\u{2699}");
+
+                    // Connection status indicator
+                    let (color, tooltip) = match self.wallet_state.connection_status {
+                        crate::wallet_task::ConnectionStatus::Connected => {
+                            (crate::ui::theme::SUCCESS, "Mint: connected")
+                        }
+                        crate::wallet_task::ConnectionStatus::Connecting => {
+                            (crate::ui::theme::WARNING, "Mint: connecting...")
+                        }
+                        crate::wallet_task::ConnectionStatus::Disconnected => {
+                            (crate::ui::theme::ERROR, "Mint: disconnected")
+                        }
+                    };
+                    let dot = ui.colored_label(color, "\u{25CF}");
+                    dot.on_hover_text(tooltip);
                 });
             });
         });
@@ -379,7 +397,7 @@ impl eframe::App for ForgeApp {
                     ui::tranches_view::render(ui, &self.wallet_state);
                 }
                 ActiveTab::Translator => {
-                    ui::translator_view::render(ui, &self.translator_status, &self.config);
+                    ui::translator_view::render(ui, &self.translator_status, self.wallet_hpub.as_deref(), &mut self.translator_form);
                 }
                 ActiveTab::Settings => {
                     ui::settings_view::render(ui, &mut self.settings_form, self.wallet_hpub.as_deref());

@@ -5,13 +5,30 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+/// Transport mode for connecting to the mint.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MintTransport {
+    /// HTTP REST (default, works for local or LAN mints).
+    #[default]
+    Http,
+    /// Iroh QUIC (NAT-traversing, for remote mints).
+    Iroh,
+}
+
 /// Forge configuration stored on disk.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ForgeConfig {
-    /// Mint URL for the cashu wallet.
+    /// Mint URL for the cashu wallet (used when transport = "http").
     pub mint_url: String,
     /// Hash public key for share attribution in the SV2 translator.
     pub hpub: String,
+    /// Transport mode: "http" (default) or "iroh".
+    #[serde(default)]
+    pub transport: MintTransport,
+    /// Iroh NodeId of the mint (required when transport = "iroh").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mint_node_id: Option<String>,
 }
 
 impl Default for ForgeConfig {
@@ -19,6 +36,8 @@ impl Default for ForgeConfig {
         Self {
             mint_url: "http://127.0.0.1:8092".to_string(),
             hpub: String::new(),
+            transport: MintTransport::default(),
+            mint_node_id: None,
         }
     }
 }
