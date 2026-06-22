@@ -466,12 +466,13 @@ pub struct TrancheConfig {
 }
 
 pub fn default_tranches() -> Vec<TrancheConfig> {
-    vec![TrancheConfig {
-        floor: 0.0,
-        ceiling: 1.0,
-        base_reward: 100_000,
-        weight: 1,
-    }]
+    vec![
+        TrancheConfig { floor: 0.0, ceiling: 2.0, base_reward: 100_000, weight: 1 },
+        TrancheConfig { floor: 2.0, ceiling: 8.0, base_reward: 25_000, weight: 4 },
+        TrancheConfig { floor: 8.0, ceiling: 20.0, base_reward: 5_000, weight: 16 },
+        TrancheConfig { floor: 20.0, ceiling: 50.0, base_reward: 1_000, weight: 64 },
+        TrancheConfig { floor: 50.0, ceiling: 1000.0, base_reward: 200, weight: 256 },
+    ]
 }
 
 impl TrancheConfig {
