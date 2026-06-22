@@ -1,0 +1,317 @@
+use eframe::egui;
+use rand::Rng;
+
+use crate::app::EhashGui;
+use crate::types::ServiceId;
+use crate::ui::daemon_hud::DaemonMetrics;
+
+/// State for the Connections view.
+#[derive(Debug, Clone, Default)]
+pub struct ConnectionsState {
+    /// The JDC's Iroh Node ID (parsed from logs/metrics).
+    pub jdc_node_id: Option<String>,
+    /// The authority public key (from JDC config or mint NodeInfo).
+    pub authority_pubkey: Option<String>,
+    /// Generated invitation URI.
+    pub invitation_uri: Option<String>,
+    /// QR code texture handle (not Clone-able, managed separately).
+    pub qr_texture_name: Option<String>,
+    /// Connected/paired peer node IDs.
+    pub paired_peers: Vec<String>,
+    /// Status message to display.
+    pub status_message: Option<String>,
+}
+
+impl EhashGui {
+    pub fn render_connections_view(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.heading("Connections");
+            ui.add_space(4.0);
+            ui.label("Manage Iroh peer connections for remote mining.");
+            ui.add_space(16.0);
+
+            // Gather metrics for JDC and Mint to find node IDs
+            let jdc_metrics = DaemonMetrics::parse_from_logs(ServiceId::Jdc, &self.log_buffer);
+            let mint_metrics = DaemonMetrics::parse_from_logs(ServiceId::EhashMint, &self.log_buffer);
+
+            // Prefer JDC iroh_node_id, fall back to Mint's
+            let node_id = jdc_metrics
+                .iroh_node_id
+                .or(mint_metrics.iroh_node_id)
+                .or_else(|| self.connections_state.jdc_node_id.clone());
+
+            // Authority pubkey from wallet NodeInfo (mint's sv2 authority pubkey)
+            let authority_pubkey = self
+                .wallet_state
+                .node_info
+                .as_ref()
+                .map(|info| info.authority_pubkey.clone())
+                .or_else(|| self.connections_state.authority_pubkey.clone());
+
+            // Update cached state
+            if node_id.is_some() {
+                self.connections_state.jdc_node_id = node_id.clone();
+            }
+            if authority_pubkey.is_some() {
+                self.connections_state.authority_pubkey = authority_pubkey.clone();
+            }
+
+            // --- Section: JDC Iroh Node ID ---
+            ui.heading("JDC Iroh Node ID");
+            ui.add_space(4.0);
+
+            match &node_id {
+                Some(id) => {
+                    ui.horizontal(|ui| {
+                        ui.label("Node ID:");
+                        let truncated = if id.len() > 24 {
+                            format!("{}...{}", &id[..12], &id[id.len() - 12..])
+                        } else {
+                            id.clone()
+                        };
+                        ui.monospace(&truncated).on_hover_text(id);
+                        if ui.small_button("Copy").clicked() {
+                            ui.ctx().copy_text(id.clone());
+                        }
+                    });
+                }
+                None => {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(158, 158, 158),
+                        "Not available - start JDC or Mint with Iroh enabled",
+                    );
+                }
+            }
+
+            ui.add_space(12.0);
+
+            // --- Section: Authority Public Key ---
+            ui.heading("Authority Public Key");
+            ui.add_space(4.0);
+
+            match &authority_pubkey {
+                Some(pubkey) => {
+                    ui.horizontal(|ui| {
+                        ui.label("Pubkey:");
+                        let truncated = if pubkey.len() > 24 {
+                            format!("{}...{}", &pubkey[..12], &pubkey[pubkey.len() - 12..])
+                        } else {
+                            pubkey.clone()
+                        };
+                        ui.monospace(&truncated).on_hover_text(pubkey);
+                        if ui.small_button("Copy").clicked() {
+                            ui.ctx().copy_text(pubkey.clone());
+                        }
+                    });
+                }
+                None => {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(158, 158, 158),
+                        "Not available - start Mint to detect authority key",
+                    );
+                }
+            }
+
+            ui.add_space(16.0);
+            ui.separator();
+            ui.add_space(12.0);
+
+            // --- Section: Generate Invitation ---
+            ui.heading("Generate Pair Invitation");
+            ui.add_space(4.0);
+
+            let can_generate = node_id.is_some() && authority_pubkey.is_some();
+
+            if !can_generate {
+                ui.colored_label(
+                    egui::Color32::from_rgb(200, 150, 50),
+                    "Requires both Node ID and Authority Pubkey to generate an invitation.",
+                );
+                ui.add_space(4.0);
+            }
+
+            ui.add_enabled_ui(can_generate, |ui| {
+                if ui.button("Generate Invitation URI").clicked() {
+                    if let (Some(nid), Some(pk)) = (&node_id, &authority_pubkey) {
+                        let token = generate_pair_token();
+                        let uri = format!("ehash-pair://{}/{}/{}", nid, token, pk);
+                        self.connections_state.invitation_uri = Some(uri);
+                        self.connections_state.status_message = Some(
+                            "Invitation generated. Note: token must be registered with the \
+                             running JDC for pairing to succeed."
+                                .to_string(),
+                        );
+                        // Clear any old QR texture so it regenerates
+                        self.connections_state.qr_texture_name = None;
+                    }
+                }
+            });
+
+            ui.add_space(8.0);
+
+            // Show generated invitation
+            if let Some(ref uri) = self.connections_state.invitation_uri.clone() {
+                egui::Frame::new()
+                    .fill(ui.visuals().faint_bg_color)
+                    .inner_margin(12.0)
+                    .corner_radius(4.0)
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new("Invitation URI").strong());
+                        ui.add_space(4.0);
+
+                        // Copyable text field
+                        ui.horizontal(|ui| {
+                            let truncated = if uri.len() > 60 {
+                                format!("{}...{}", &uri[..30], &uri[uri.len() - 20..])
+                            } else {
+                                uri.clone()
+                            };
+                            ui.monospace(&truncated).on_hover_text(uri);
+                            if ui.small_button("Copy URI").clicked() {
+                                ui.ctx().copy_text(uri.clone());
+                            }
+                        });
+
+                        ui.add_space(12.0);
+
+                        // QR Code
+                        render_qr_code(ui, uri);
+                    });
+            }
+
+            // Status message
+            if let Some(ref msg) = self.connections_state.status_message {
+                ui.add_space(8.0);
+                ui.colored_label(egui::Color32::from_rgb(200, 180, 50), msg);
+            }
+
+            ui.add_space(16.0);
+            ui.separator();
+            ui.add_space(12.0);
+
+            // --- Section: Connected Miners ---
+            ui.heading("Connected Miners");
+            ui.add_space(4.0);
+
+            // Pull connected miners count from JDC or Translator metrics
+            let jdc_connected = self
+                .structured_metrics
+                .get(&ServiceId::Jdc)
+                .and_then(|m| m.connected_miners);
+            let translator_connected = self
+                .structured_metrics
+                .get(&ServiceId::Translator)
+                .and_then(|m| m.connected_miners);
+
+            let connected_count = jdc_connected.or(translator_connected);
+
+            match connected_count {
+                Some(n) => {
+                    ui.label(format!("{} downstream miner(s) connected", n));
+                }
+                None => {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(158, 158, 158),
+                        "No connection data available. Start JDC or Translator to see miners.",
+                    );
+                }
+            }
+
+            if !self.connections_state.paired_peers.is_empty() {
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("Paired Peers").strong());
+                ui.add_space(4.0);
+
+                for peer in &self.connections_state.paired_peers {
+                    ui.horizontal(|ui| {
+                        ui.label("\u{2022}");
+                        let truncated = if peer.len() > 24 {
+                            format!("{}...{}", &peer[..12], &peer[peer.len() - 12..])
+                        } else {
+                            peer.clone()
+                        };
+                        ui.monospace(&truncated).on_hover_text(peer);
+                        if ui.small_button("Copy").clicked() {
+                            ui.ctx().copy_text(peer.clone());
+                        }
+                    });
+                }
+            }
+        });
+    }
+}
+
+/// Generate a random 32-byte hex pair token.
+fn generate_pair_token() -> String {
+    let mut rng = rand::thread_rng();
+    let bytes: [u8; 32] = rng.gen();
+    hex::encode(bytes)
+}
+
+/// Render a QR code for the given data string as an egui image.
+fn render_qr_code(ui: &mut egui::Ui, data: &str) {
+    use qrcode::QrCode;
+
+    let code = match QrCode::new(data.as_bytes()) {
+        Ok(c) => c,
+        Err(_) => {
+            ui.colored_label(
+                egui::Color32::from_rgb(255, 80, 80),
+                "Failed to generate QR code",
+            );
+            return;
+        }
+    };
+
+    let module_count = code.width();
+    let colors = code.to_colors();
+
+    // Add a 2-module quiet zone on each side
+    let quiet_zone = 2;
+    let total_modules = module_count + quiet_zone * 2;
+
+    // Scale: each module is scale x scale pixels
+    let scale = 4usize;
+    let img_size = total_modules * scale;
+
+    let mut pixels = vec![egui::Color32::WHITE; img_size * img_size];
+
+    for row_idx in 0..module_count {
+        for col_idx in 0..module_count {
+            let color = colors[row_idx * module_count + col_idx];
+            let pixel_color = match color {
+                qrcode::Color::Dark => egui::Color32::BLACK,
+                qrcode::Color::Light => egui::Color32::WHITE,
+            };
+
+            let base_y = (row_idx + quiet_zone) * scale;
+            let base_x = (col_idx + quiet_zone) * scale;
+
+            for dy in 0..scale {
+                for dx in 0..scale {
+                    let py = base_y + dy;
+                    let px = base_x + dx;
+                    if py < img_size && px < img_size {
+                        pixels[py * img_size + px] = pixel_color;
+                    }
+                }
+            }
+        }
+    }
+
+    let color_image = egui::ColorImage {
+        size: [img_size, img_size],
+        pixels,
+    };
+
+    let texture_id = format!("qr_code_{}", &data[..data.len().min(32)]);
+    let texture = ui.ctx().load_texture(
+        &texture_id,
+        color_image,
+        egui::TextureOptions::NEAREST,
+    );
+
+    let size = egui::vec2(200.0, 200.0);
+    let image = egui::Image::from_texture(&texture).fit_to_exact_size(size);
+    ui.add(image);
+}

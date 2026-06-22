@@ -15,6 +15,7 @@ use crate::supervisor::monitor::ProcessStats;
 use crate::supervisor::supervisor_task;
 use crate::types::{ServiceId, ServiceState};
 use crate::ui::alerts::{Alert, AlertLevel, AlertRing};
+use crate::ui::connections::ConnectionsState;
 use crate::ui::log_viewer::LogBuffer;
 use crate::ui::setup_wizard::SetupWizard;
 use crate::wallet::balance::empty_wallet;
@@ -46,6 +47,7 @@ pub struct LnManagementForm {
 pub enum ActiveView {
     Stack,
     Lightning,
+    Connections,
 }
 
 pub struct EhashGui {
@@ -67,6 +69,7 @@ pub struct EhashGui {
     pub confirm_dialog: Option<ConfirmDialog>,
     pub ln_form: LnManagementForm,
     pub ln_view: LightningViewState,
+    pub connections_state: ConnectionsState,
 
     event_rx: Receiver<Event>,
     cmd_tx: tokio_mpsc::UnboundedSender<Command>,
@@ -142,6 +145,7 @@ impl EhashGui {
             confirm_dialog: None,
             ln_form: LnManagementForm::default(),
             ln_view: LightningViewState::default(),
+            connections_state: ConnectionsState::default(),
             event_rx,
             cmd_tx,
             wallet_cmd_tx,
@@ -465,7 +469,7 @@ impl eframe::App for EhashGui {
             ActiveView::Stack => {
                 self.render_left_panel(ctx);
             }
-            ActiveView::Lightning => {}
+            ActiveView::Lightning | ActiveView::Connections => {}
         }
 
         self.render_central_panel(ctx);

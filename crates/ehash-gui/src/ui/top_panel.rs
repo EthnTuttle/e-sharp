@@ -23,6 +23,12 @@ impl EhashGui {
                 {
                     self.active_view = ActiveView::Lightning;
                 }
+                if ui
+                    .selectable_label(self.active_view == ActiveView::Connections, "Connections")
+                    .clicked()
+                {
+                    self.active_view = ActiveView::Connections;
+                }
 
                 // Right-aligned buttons
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

@@ -14,8 +14,9 @@ use tracing::{debug, error, info, warn};
 use ehash_cli::melt::{calculate_meltable_balance, KeysetLifecycleInfo, TrancheConfigResponse};
 use ehash_cli::mint::{token_store_path, MintRedeemer, StoredProof};
 use ehash_cli::wallet::{self, wallet_path, Wallet};
-use ehash_cli::{select_proofs_for_amount, stored_proof_to_melt, MintClient, QuoteState, TokenStore};
+use ehash_cli::{select_proofs_for_amount, stored_proof_to_melt, QuoteState, TokenStore};
 
+use crate::mint_transport::MintTransportClient;
 use crate::translator::TranslatorStatus;
 
 /// Commands from the UI to the wallet background task.
@@ -161,13 +162,11 @@ impl Default for WalletState {
 /// token store to build wallet state. Handles wallet key management, minting,
 /// send/receive, and melt commands.
 pub async fn wallet_task(
-    mint_url: String,
+    transport: Box<dyn MintTransportClient>,
     event_tx: Sender<WalletEvent>,
     mut cmd_rx: tokio_mpsc::UnboundedReceiver<WalletCommand>,
     ctx: egui::Context,
 ) {
-    let client = MintClient::new(&mint_url);
-
     // Determine wallet and token store paths
     let wallet_file_path = match wallet_path() {
         Ok(wp) => wp,
@@ -202,7 +201,7 @@ pub async fn wallet_task(
     loop {
         tokio::select! {
             _ = poll_interval.tick() => {
-                let state = refresh_wallet_state(&client, &token_path, wallet.as_ref()).await;
+                let state = refresh_wallet_state(transport.as_ref(), &token_path, wallet.as_ref()).await;
                 let _ = event_tx.send(WalletEvent::StateUpdate(state));
                 ctx.request_repaint();
             }
@@ -210,13 +209,13 @@ pub async fn wallet_task(
                 match cmd {
                     Some(WalletCommand::RefreshBalance) => {
                         debug!("Manual wallet refresh requested");
-                        let state = refresh_wallet_state(&client, &token_path, wallet.as_ref()).await;
+                        let state = refresh_wallet_state(transport.as_ref(), &token_path, wallet.as_ref()).await;
                         let _ = event_tx.send(WalletEvent::StateUpdate(state));
                         ctx.request_repaint();
                     }
                     Some(WalletCommand::ExecuteMelt { keyset_id, amount, invoice }) => {
                         info!(keyset_id = %keyset_id, amount, "Executing melt");
-                        handle_melt(&client, &token_path, &event_tx, &ctx, keyset_id, amount, invoice).await;
+                        handle_melt(transport.as_ref(), &token_path, &event_tx, &ctx, keyset_id, amount, invoice).await;
                     }
                     Some(WalletCommand::GenerateWallet) => {
                         let w = Wallet::generate();
@@ -255,7 +254,8 @@ pub async fn wallet_task(
                     }
                     Some(WalletCommand::MintAllQuotes) => {
                         if let Some(ref w) = wallet {
-                            handle_mint_all(&client, &mint_url, &token_path, w, &event_tx, &ctx).await;
+                            let mint_url = transport.mint_url().to_string();
+                            handle_mint_all(transport.as_ref(), &mint_url, &token_path, w, &event_tx, &ctx).await;
                         } else {
                             let _ = event_tx.send(WalletEvent::Error("Wallet not initialized".to_string()));
                             ctx.request_repaint();
@@ -263,20 +263,22 @@ pub async fn wallet_task(
                     }
                     Some(WalletCommand::MintQuote { quote_id }) => {
                         if let Some(ref w) = wallet {
-                            handle_mint_quote(&client, &mint_url, &token_path, w, &quote_id, &event_tx, &ctx).await;
+                            let mint_url = transport.mint_url().to_string();
+                            handle_mint_quote(transport.as_ref(), &mint_url, &token_path, w, &quote_id, &event_tx, &ctx).await;
                         } else {
                             let _ = event_tx.send(WalletEvent::Error("Wallet not initialized".to_string()));
                             ctx.request_repaint();
                         }
                     }
                     Some(WalletCommand::SendTokens { amount, memo }) => {
+                        let mint_url = transport.mint_url().to_string();
                         handle_send(&wallet_file_path, &mint_url, amount, memo, &event_tx, &ctx).await;
                     }
                     Some(WalletCommand::ReceiveToken { token_str }) => {
                         handle_receive(&wallet_file_path, &token_str, &event_tx, &ctx).await;
                     }
                     Some(WalletCommand::MeltPreview { keyset_id, amount }) => {
-                        handle_melt_preview(&client, &event_tx, &ctx, keyset_id, amount).await;
+                        handle_melt_preview(transport.as_ref(), &event_tx, &ctx, keyset_id, amount).await;
                     }
                     None => {
                         info!("Wallet command channel closed, exiting wallet task");
@@ -289,7 +291,11 @@ pub async fn wallet_task(
 }
 
 /// Fetch current wallet state from the mint and local token store.
-async fn refresh_wallet_state(client: &MintClient, token_path: &PathBuf, wallet: Option<&Wallet>) -> WalletState {
+async fn refresh_wallet_state(
+    transport: &dyn MintTransportClient,
+    token_path: &PathBuf,
+    wallet: Option<&Wallet>,
+) -> WalletState {
     // Load local token store
     let token_store = match TokenStore::load(token_path) {
         Ok(ts) => ts,
@@ -302,7 +308,7 @@ async fn refresh_wallet_state(client: &MintClient, token_path: &PathBuf, wallet:
     let total_balance = token_store.balance();
 
     // Get keyset lifecycle info from the mint — also serves as connectivity check
-    let (keysets, mint_reachable) = match client.get_keysets_lifecycle().await {
+    let (keysets, mint_reachable) = match transport.get_keysets_lifecycle().await {
         Ok(lifecycle_infos) => (build_keyset_balances(&token_store, &lifecycle_infos), true),
         Err(e) => {
             debug!("Could not reach mint for keyset lifecycle: {}", e);
@@ -311,7 +317,7 @@ async fn refresh_wallet_state(client: &MintClient, token_path: &PathBuf, wallet:
     };
 
     // Fetch tranche config
-    let tranche_config = match client.get_tranches().await {
+    let tranche_config = match transport.get_tranches().await {
         Ok(resp) => Some(convert_tranche_config(&resp)),
         Err(e) => {
             debug!("Could not fetch tranche config: {}", e);
@@ -321,7 +327,7 @@ async fn refresh_wallet_state(client: &MintClient, token_path: &PathBuf, wallet:
 
     // Query all quotes (requires wallet for NUT-28 auth)
     let pending_quotes = if let Some(w) = wallet {
-        match client.query_quotes_by_pubkey(w, Some("ehash"), QuoteState::All).await {
+        match transport.query_quotes_by_pubkey(w, Some("ehash"), QuoteState::All).await {
             Ok(quotes) => quotes
                 .iter()
                 .map(|q| PendingQuote {
@@ -444,14 +450,14 @@ fn build_keyset_balances_local(token_store: &TokenStore) -> Vec<KeysetBalance> {
 
 /// Handle minting all pending PAID quotes.
 async fn handle_mint_all(
-    client: &MintClient,
+    transport: &dyn MintTransportClient,
     mint_url: &str,
     token_path: &PathBuf,
     wallet: &Wallet,
     event_tx: &Sender<WalletEvent>,
     ctx: &egui::Context,
 ) {
-    let quotes = match client.query_quotes_by_pubkey(wallet, Some("ehash"), QuoteState::Paid).await {
+    let quotes = match transport.query_quotes_by_pubkey(wallet, Some("ehash"), QuoteState::Paid).await {
         Ok(q) => q,
         Err(e) => {
             let _ = event_tx.send(WalletEvent::Error(format!("Failed to fetch quotes: {}", e)));
@@ -518,14 +524,14 @@ async fn handle_mint_all(
     }
 
     // Refresh state
-    let state = refresh_wallet_state(client, token_path, Some(wallet)).await;
+    let state = refresh_wallet_state(transport, token_path, Some(wallet)).await;
     let _ = event_tx.send(WalletEvent::StateUpdate(state));
     ctx.request_repaint();
 }
 
 /// Handle minting a single quote by ID.
 async fn handle_mint_quote(
-    client: &MintClient,
+    transport: &dyn MintTransportClient,
     mint_url: &str,
     token_path: &PathBuf,
     wallet: &Wallet,
@@ -533,7 +539,7 @@ async fn handle_mint_quote(
     event_tx: &Sender<WalletEvent>,
     ctx: &egui::Context,
 ) {
-    let quotes = match client.query_quotes_by_pubkey(wallet, Some("ehash"), QuoteState::Paid).await {
+    let quotes = match transport.query_quotes_by_pubkey(wallet, Some("ehash"), QuoteState::Paid).await {
         Ok(q) => q,
         Err(e) => {
             let _ = event_tx.send(WalletEvent::Error(format!("Failed to fetch quotes: {}", e)));
@@ -588,7 +594,7 @@ async fn handle_mint_quote(
         }
     }
 
-    let state = refresh_wallet_state(client, token_path, Some(wallet)).await;
+    let state = refresh_wallet_state(transport, token_path, Some(wallet)).await;
     let _ = event_tx.send(WalletEvent::StateUpdate(state));
     ctx.request_repaint();
 }
@@ -635,7 +641,7 @@ async fn handle_receive(
 
 /// Handle a melt command: create quote, select proofs, execute melt.
 async fn handle_melt(
-    client: &MintClient,
+    transport: &dyn MintTransportClient,
     token_path: &PathBuf,
     event_tx: &Sender<WalletEvent>,
     ctx: &egui::Context,
@@ -644,7 +650,7 @@ async fn handle_melt(
     invoice: String,
 ) {
     // Step 1: Create a melt quote
-    let quote = match client.create_melt_quote(&keyset_id, amount, &invoice).await {
+    let quote = match transport.create_melt_quote(&keyset_id, amount, &invoice).await {
         Ok(q) => q,
         Err(e) => {
             error!("Failed to create melt quote: {}", e);
@@ -692,7 +698,7 @@ async fn handle_melt(
         .collect();
 
     // Step 3: Execute the melt
-    match client.execute_melt(&quote.quote, proofs_for_melt).await {
+    match transport.execute_melt(&quote.quote, proofs_for_melt).await {
         Ok(result) => {
             info!(
                 quote_id = %result.quote,
@@ -714,7 +720,7 @@ async fn handle_melt(
 
             // Refresh and send updated state
             let _ = event_tx.send(WalletEvent::MeltSuccess);
-            let state = refresh_wallet_state(client, token_path, None).await;
+            let state = refresh_wallet_state(transport, token_path, None).await;
             let _ = event_tx.send(WalletEvent::StateUpdate(state));
             ctx.request_repaint();
         }
@@ -728,13 +734,13 @@ async fn handle_melt(
 
 /// Handle melt preview request.
 async fn handle_melt_preview(
-    client: &MintClient,
+    transport: &dyn MintTransportClient,
     event_tx: &Sender<WalletEvent>,
     ctx: &egui::Context,
     keyset_id: String,
     amount: u64,
 ) {
-    match client.melt_preview(&keyset_id, amount).await {
+    match transport.melt_preview(&keyset_id, amount).await {
         Ok(preview) => {
             let _ = event_tx.send(WalletEvent::MeltPreviewResult { preview });
         }

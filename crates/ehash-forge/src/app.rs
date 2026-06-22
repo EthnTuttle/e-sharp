@@ -5,7 +5,8 @@ use tokio::sync::mpsc as tokio_mpsc;
 
 use refiner_fire::{ForgeEvent, ForgeView, KeysetPhase, KeysetState, Tier, TrancheInfo, WalletSnapshot};
 
-use crate::config::ForgeConfig;
+use crate::config::{ForgeConfig, MintTransport};
+use crate::mint_transport::{HttpMintTransport, MintTransportClient};
 use crate::translator::TranslatorStatus;
 use crate::ui;
 use crate::ui::cashout_view::MeltForm;
@@ -122,10 +123,36 @@ impl ForgeApp {
         // Determine mint URL: env var > forge config > legacy forge.toml > default
         let mint_url = resolve_mint_url(&config);
 
+        // Construct the appropriate transport based on config
+        let transport: Box<dyn MintTransportClient> = match config.transport {
+            MintTransport::Http => {
+                Box::new(HttpMintTransport::new(&mint_url))
+            }
+            MintTransport::Iroh => {
+                #[cfg(feature = "iroh-transport")]
+                {
+                    use crate::mint_transport::IrohMintTransport;
+                    let node_id_str = config.mint_node_id.as_deref().unwrap_or("");
+                    match IrohMintTransport::parse_node_id(node_id_str) {
+                        Ok(endpoint_id) => Box::new(IrohMintTransport::new(endpoint_id)),
+                        Err(e) => {
+                            tracing::warn!("Invalid Iroh node ID ({}), falling back to HTTP", e);
+                            Box::new(HttpMintTransport::new(&mint_url))
+                        }
+                    }
+                }
+                #[cfg(not(feature = "iroh-transport"))]
+                {
+                    tracing::warn!("Iroh transport selected but feature not enabled, falling back to HTTP");
+                    Box::new(HttpMintTransport::new(&mint_url))
+                }
+            }
+        };
+
         // Spawn wallet background task
         let event_tx_clone = event_tx.clone();
         runtime.spawn(crate::wallet_task::wallet_task(
-            mint_url,
+            transport,
             event_tx_clone,
             cmd_rx,
             ctx.clone(),

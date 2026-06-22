@@ -22,3 +22,8 @@ reqwest = { version = "0.11", default-features = false, features = ["json", "nat
 directories = "6"
 hex = "0.4"
 async-trait = { workspace = true }
+ehash-iroh = { workspace = true, optional = true }
+
+[features]
+default = []
+iroh-transport = ["dep:ehash-iroh"]

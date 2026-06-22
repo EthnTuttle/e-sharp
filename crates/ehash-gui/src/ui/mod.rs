@@ -1,6 +1,7 @@
 pub mod alerts;
 pub mod bottom_panel;
 pub mod central_panel;
+pub mod connections;
 pub mod daemon_hud;
 pub mod left_panel;
 pub mod lightning;

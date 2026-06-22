@@ -11,6 +11,7 @@ impl EhashGui {
             match self.active_view {
                 ActiveView::Stack => self.render_stack_view(ui),
                 ActiveView::Lightning => self.render_lightning_view(ui),
+                ActiveView::Connections => self.render_connections_view(ui),
             }
         });
     }

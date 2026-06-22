@@ -159,6 +159,13 @@ impl DaemonMetrics {
                 m.connected_miners = Some(1);
             }
         }
+        if m.iroh_node_id.is_none() {
+            if line.contains("Iroh endpoint bound") || line.contains("Iroh RPC endpoint started") || line.contains("iroh node_id") {
+                if let Some(id) = extract_after(line, "node_id=") {
+                    m.iroh_node_id = Some(id.to_string());
+                }
+            }
+        }
     }
 
     fn parse_iroh_tunnel_line(m: &mut Self, line: &str) {
