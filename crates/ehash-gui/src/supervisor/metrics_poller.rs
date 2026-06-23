@@ -61,6 +61,8 @@ pub struct ServiceMetrics {
     pub active_keysets: Option<u32>,
     /// Iroh node ID (from /v1/iroh/info).
     pub iroh_node_id: Option<String>,
+    /// SV2 authority public key (from JDC config).
+    pub authority_pubkey: Option<String>,
 }
 
 /// Container for all polled structured metrics.
@@ -83,6 +85,8 @@ pub struct PollerConfig {
     pub jdc_monitoring_port: u16,
     /// ehash-mint HTTP base URL.
     pub mint_url: Option<String>,
+    /// SV2 authority public key read from JDC config.
+    pub jdc_authority_pubkey: Option<String>,
 }
 
 impl Default for PollerConfig {
@@ -93,6 +97,7 @@ impl Default for PollerConfig {
             translator_monitoring_port: 8080,
             jdc_monitoring_port: 8081,
             mint_url: None,
+            jdc_authority_pubkey: None,
         }
     }
 }
@@ -101,7 +106,8 @@ impl PollerConfig {
     /// Build poller config from the app's environment.
     ///
     /// Reads the .env file (if configured) to find BITCOIND_RPC_URL and cookie path,
-    /// and uses conventions for SV2 monitoring ports.
+    /// reads the JDC config for monitoring_address, and reads the mint config for
+    /// its listen port. Falls back to hardcoded defaults if configs aren't found.
     pub fn from_env(env_file: Option<&Path>, mint_url: Option<&str>) -> Self {
         let mut cfg = Self::default();
 
@@ -155,7 +161,99 @@ impl PollerConfig {
             }
         }
 
+        // Read JDC monitoring port and authority key from its config file
+        if let Ok(home) = std::env::var("HOME") {
+            let jdc_config_path = PathBuf::from(&home).join(".local/share/ehash-jdc/jdc-config.toml");
+            if let Ok(contents) = std::fs::read_to_string(&jdc_config_path) {
+                if let Some(port) = parse_monitoring_port(&contents) {
+                    cfg.jdc_monitoring_port = port;
+                }
+                cfg.jdc_authority_pubkey = parse_authority_pubkey(&contents);
+            }
+        }
+
+        // Derive mint URL from its config if not explicitly set
+        if cfg.mint_url.is_none() {
+            if let Ok(home) = std::env::var("HOME") {
+                let mint_config_path = PathBuf::from(&home).join(".local/share/ehash-mint/config.toml");
+                if let Ok(contents) = std::fs::read_to_string(&mint_config_path) {
+                    if let Some(url) = parse_mint_listen_url(&contents) {
+                        cfg.mint_url = Some(url);
+                    }
+                }
+            }
+        }
+
         cfg
+    }
+}
+
+/// Parse `authority_public_key = "..."` from a JDC TOML config.
+fn parse_authority_pubkey(toml_content: &str) -> Option<String> {
+    for line in toml_content.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("authority_public_key") {
+            let rest = rest.trim_start();
+            if let Some(rest) = rest.strip_prefix('=') {
+                let val = rest.trim().trim_matches('"').trim_matches('\'');
+                if !val.is_empty() {
+                    return Some(val.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Parse `monitoring_address = "host:port"` from a JDC TOML config.
+fn parse_monitoring_port(toml_content: &str) -> Option<u16> {
+    for line in toml_content.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("monitoring_address") {
+            let rest = rest.trim_start();
+            if let Some(rest) = rest.strip_prefix('=') {
+                let val = rest.trim().trim_matches('"').trim_matches('\'');
+                if let Some((_host, port_str)) = val.rsplit_once(':') {
+                    return port_str.parse().ok();
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Parse mint `[mint]` section's listen_host/listen_port into an HTTP URL.
+fn parse_mint_listen_url(toml_content: &str) -> Option<String> {
+    let mut in_mint_section = false;
+    let mut host: Option<String> = None;
+    let mut port: Option<u16> = None;
+
+    for line in toml_content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_mint_section = trimmed == "[mint]";
+            continue;
+        }
+        if !in_mint_section {
+            continue;
+        }
+        if let Some((key, value)) = trimmed.split_once('=') {
+            let key = key.trim();
+            let value = value.trim().trim_matches('"').trim_matches('\'');
+            match key {
+                "listen_host" => host = Some(value.to_string()),
+                "listen_port" => port = value.parse().ok(),
+                _ => {}
+            }
+        }
+    }
+
+    match (host, port) {
+        (Some(h), Some(p)) => {
+            let h = if h == "0.0.0.0" { "127.0.0.1".to_string() } else { h };
+            Some(format!("http://{}:{}", h, p))
+        }
+        _ => None,
     }
 }
 
@@ -196,7 +294,10 @@ pub async fn metrics_poller_task(
         if let Some(m) = translator_result {
             metrics_map.insert(ServiceId::Translator, m);
         }
-        if let Some(m) = jdc_result {
+        if let Some(mut m) = jdc_result {
+            if m.authority_pubkey.is_none() {
+                m.authority_pubkey = config.jdc_authority_pubkey.clone();
+            }
             metrics_map.insert(ServiceId::Jdc, m);
         }
         if let Some(m) = mint_result {
@@ -326,7 +427,7 @@ async fn poll_bitcoind(client: &reqwest::Client, config: &PollerConfig) -> Optio
 struct Sv2GlobalResponse {
     #[serde(default)]
     server: Option<Sv2ServerSummary>,
-    #[serde(default)]
+    #[serde(default, alias = "sv2_clients")]
     clients: Option<Sv2ClientsSummary>,
     #[serde(default)]
     uptime_secs: Option<u64>,
@@ -336,7 +437,7 @@ struct Sv2GlobalResponse {
 struct Sv2ServerSummary {
     #[serde(default)]
     connected: Option<bool>,
-    #[serde(default)]
+    #[serde(default, alias = "total_hashrate")]
     hashrate_total: Option<f64>,
     #[serde(default)]
     shares_accepted_total: Option<u64>,
@@ -346,8 +447,10 @@ struct Sv2ServerSummary {
 
 #[derive(Deserialize, Default)]
 struct Sv2ClientsSummary {
-    #[serde(default)]
+    #[serde(default, alias = "total_clients")]
     total: Option<u32>,
+    #[serde(default, alias = "total_hashrate")]
+    hashrate_total: Option<f64>,
 }
 
 async fn poll_sv2_monitoring(
@@ -394,10 +497,13 @@ async fn poll_sv2_global(client: &reqwest::Client, base: &str) -> Option<Service
     let server = global.server.unwrap_or_default();
     let clients = global.clients.unwrap_or_default();
 
+    let hashrate = server.hashrate_total.or(clients.hashrate_total);
+    let connected_miners = clients.total;
+
     Some(ServiceMetrics {
-        connected_miners: clients.total,
+        connected_miners,
         shares_accepted: server.shares_accepted_total,
-        hashrate: server.hashrate_total,
+        hashrate,
         upstream_connected: server.connected,
         blocks_found: server.blocks_found_total,
         uptime_secs: global.uptime_secs,

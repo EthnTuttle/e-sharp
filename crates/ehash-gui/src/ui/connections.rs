@@ -46,12 +46,24 @@ impl EhashGui {
                 .or(jdc_metrics.iroh_node_id)
                 .or_else(|| self.connections_state.jdc_node_id.clone());
 
-            // Authority pubkey from wallet NodeInfo (mint's sv2 authority pubkey)
+            // Authority pubkey: prefer JDC structured metrics (SV2 authority key from config),
+            // fall back to wallet NodeInfo
             let authority_pubkey = self
-                .wallet_state
-                .node_info
-                .as_ref()
-                .map(|info| info.authority_pubkey.clone())
+                .structured_metrics
+                .get(&ServiceId::Jdc)
+                .and_then(|m| m.authority_pubkey.clone())
+                .or_else(|| {
+                    self.wallet_state
+                        .node_info
+                        .as_ref()
+                        .and_then(|info| {
+                            if info.authority_pubkey.is_empty() {
+                                None
+                            } else {
+                                Some(info.authority_pubkey.clone())
+                            }
+                        })
+                })
                 .or_else(|| self.connections_state.authority_pubkey.clone());
 
             // Update cached state
