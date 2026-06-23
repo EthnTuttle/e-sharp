@@ -198,12 +198,21 @@ pub async fn wallet_task(
     let mut poll_interval = tokio::time::interval(Duration::from_secs(5));
     poll_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
+    let mut auto_mint_interval = tokio::time::interval(Duration::from_secs(30));
+    auto_mint_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
     loop {
         tokio::select! {
             _ = poll_interval.tick() => {
                 let state = refresh_wallet_state(transport.as_ref(), &token_path, wallet.as_ref()).await;
                 let _ = event_tx.send(WalletEvent::StateUpdate(state));
                 ctx.request_repaint();
+            }
+            _ = auto_mint_interval.tick() => {
+                if let Some(ref w) = wallet {
+                    let mint_url = transport.mint_url().to_string();
+                    handle_auto_mint(transport.as_ref(), &mint_url, &token_path, w, &event_tx, &ctx).await;
+                }
             }
             cmd = cmd_rx.recv() => {
                 match cmd {
@@ -446,6 +455,79 @@ fn build_keyset_balances_local(token_store: &TokenStore) -> Vec<KeysetBalance> {
             tranche_index: 0,
         })
         .collect()
+}
+
+/// Auto-mint: silently redeem any PAID quotes every 30s.
+async fn handle_auto_mint(
+    transport: &dyn MintTransportClient,
+    mint_url: &str,
+    token_path: &PathBuf,
+    wallet: &Wallet,
+    event_tx: &Sender<WalletEvent>,
+    ctx: &egui::Context,
+) {
+    let quotes = match transport.query_quotes_by_pubkey(wallet, Some("ehash"), QuoteState::Paid).await {
+        Ok(q) => q,
+        Err(e) => {
+            debug!("Auto-mint: could not fetch quotes: {}", e);
+            return;
+        }
+    };
+
+    if quotes.is_empty() {
+        return;
+    }
+
+    let redeemer = MintRedeemer::new(mint_url);
+
+    let keyset_id = match redeemer.get_ehash_keyset_id().await {
+        Ok(id) => id,
+        Err(e) => {
+            debug!("Auto-mint: failed to get keyset: {}", e);
+            return;
+        }
+    };
+
+    let keys = match redeemer.get_keyset_keys(&keyset_id).await {
+        Ok(k) => k,
+        Err(e) => {
+            debug!("Auto-mint: failed to get keys: {}", e);
+            return;
+        }
+    };
+
+    let mut total_amount = 0u64;
+    let mut total_count = 0usize;
+    let mut token_store = TokenStore::load(token_path).unwrap_or_default();
+
+    for quote in &quotes {
+        match redeemer.mint_tokens(quote, keyset_id, &keys, wallet).await {
+            Ok(proofs) => {
+                let minted: u64 = proofs.iter().map(|p| u64::from(p.amount)).sum();
+                let stored: Vec<StoredProof> = proofs
+                    .iter()
+                    .map(|p| StoredProof::from_proof(p, mint_url))
+                    .collect();
+                token_store.add_proofs(stored);
+                total_amount += minted;
+                total_count += 1;
+            }
+            Err(e) => {
+                debug!(quote_id = %quote.quote, error = %e, "Auto-mint: failed to mint quote");
+            }
+        }
+    }
+
+    if total_count > 0 {
+        if let Err(e) = token_store.save(token_path) {
+            error!("Auto-mint: failed to save token store: {}", e);
+        }
+        info!(amount = total_amount, count = total_count, "Auto-mint: minted tokens");
+        let _ = event_tx.send(WalletEvent::MintSuccess { amount: total_amount, count: total_count });
+        let state = refresh_wallet_state(transport, token_path, Some(wallet)).await;
+        let _ = event_tx.send(WalletEvent::StateUpdate(state));
+        ctx.request_repaint();
+    }
 }
 
 /// Handle minting all pending PAID quotes.
