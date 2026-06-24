@@ -385,6 +385,40 @@ pub async fn supervisor_task(
                         }
                         ctx.request_repaint();
                     }
+                    Command::ResetWalletDb => {
+                        let result = reset_wallet_db().await;
+                        let (success, message) = match result {
+                            Ok(msg) => (true, msg),
+                            Err(e) => (false, format!("Failed: {}", e)),
+                        };
+                        let _ = event_tx.send(Event::DbResetResult { success, message });
+                        ctx.request_repaint();
+                    }
+                    Command::ResetMintDb => {
+                        // Stop mint first
+                        let _ = supervisor.stop_service(ServiceId::EhashMint).await;
+                        let result = reset_mint_db().await;
+                        let (success, message) = match result {
+                            Ok(msg) => (true, msg),
+                            Err(e) => (false, format!("Failed: {}", e)),
+                        };
+                        let _ = event_tx.send(Event::DbResetResult { success, message });
+                        ctx.request_repaint();
+                    }
+                    Command::ResetAllDbs => {
+                        // Stop mint first
+                        let _ = supervisor.stop_service(ServiceId::EhashMint).await;
+                        let wallet_result = reset_wallet_db().await;
+                        let mint_result = reset_mint_db().await;
+                        let (success, message) = match (wallet_result, mint_result) {
+                            (Ok(w), Ok(m)) => (true, format!("{} {}", w, m)),
+                            (Err(e), Ok(_)) => (false, format!("Wallet reset failed: {}", e)),
+                            (Ok(_), Err(e)) => (false, format!("Mint reset failed: {}", e)),
+                            (Err(e1), Err(e2)) => (false, format!("Both failed: {}; {}", e1, e2)),
+                        };
+                        let _ = event_tx.send(Event::DbResetResult { success, message });
+                        ctx.request_repaint();
+                    }
                     Command::WriteUnitsAndLaunch {
                         role,
                         operator_config,
@@ -772,6 +806,76 @@ async fn enable_bitcoin_ipc(service_path: &std::path::Path, bitcoin_node_bin: &s
 
     info!("Updated {} to use bitcoin-node for IPC support", service_path.display());
     Ok(())
+}
+
+/// Delete the local wallet files (~/.ehash/wallet.json, ~/.ehash/tokens.json).
+async fn reset_wallet_db() -> Result<String> {
+    use anyhow::Context as _;
+
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    let ehash_dir = PathBuf::from(&home).join(".ehash");
+
+    let mut deleted = Vec::new();
+
+    let wallet_file = ehash_dir.join("wallet.json");
+    if wallet_file.exists() {
+        tokio::fs::remove_file(&wallet_file).await
+            .context("removing wallet.json")?;
+        deleted.push("wallet.json");
+    }
+
+    let tokens_file = ehash_dir.join("tokens.json");
+    if tokens_file.exists() {
+        tokio::fs::remove_file(&tokens_file).await
+            .context("removing tokens.json")?;
+        deleted.push("tokens.json");
+    }
+
+    if deleted.is_empty() {
+        Ok("Wallet: no files found to delete.".to_string())
+    } else {
+        info!("Wallet DB reset: deleted {:?}", deleted);
+        Ok(format!("Wallet reset: deleted {}.", deleted.join(", ")))
+    }
+}
+
+/// Delete the mint SQLite database (~/.local/share/ehash-mint/ehash-mint.db).
+async fn reset_mint_db() -> Result<String> {
+    use anyhow::Context as _;
+
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    let data_dir = PathBuf::from(&home).join(".local/share/ehash-mint");
+
+    let mut deleted = Vec::new();
+
+    // The main DB file
+    let db_file = data_dir.join("ehash-mint.db");
+    if db_file.exists() {
+        tokio::fs::remove_file(&db_file).await
+            .context("removing ehash-mint.db")?;
+        deleted.push("ehash-mint.db");
+    }
+
+    // SQLite WAL and SHM companion files
+    let wal_file = data_dir.join("ehash-mint.db-wal");
+    if wal_file.exists() {
+        tokio::fs::remove_file(&wal_file).await
+            .context("removing ehash-mint.db-wal")?;
+        deleted.push("ehash-mint.db-wal");
+    }
+    let shm_file = data_dir.join("ehash-mint.db-shm");
+    if shm_file.exists() {
+        tokio::fs::remove_file(&shm_file).await
+            .context("removing ehash-mint.db-shm")?;
+        deleted.push("ehash-mint.db-shm");
+    }
+
+    if deleted.is_empty() {
+        Ok("Mint: no database files found to delete.".to_string())
+    } else {
+        info!("Mint DB reset: deleted {:?}", deleted);
+        Ok(format!("Mint reset: deleted {}.", deleted.join(", ")))
+    }
 }
 
 /// Restart the bitcoin node service via systemctl --user restart.

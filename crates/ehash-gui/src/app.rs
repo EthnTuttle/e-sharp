@@ -50,6 +50,13 @@ pub enum ActiveView {
     Connections,
 }
 
+/// Status message from a DB reset operation.
+#[derive(Debug, Clone)]
+pub struct DbResetStatus {
+    pub success: bool,
+    pub message: String,
+}
+
 pub struct EhashGui {
     pub active_view: ActiveView,
     pub selected_service: Option<ServiceId>,
@@ -67,6 +74,7 @@ pub struct EhashGui {
     pub alerts: AlertRing,
     pub setup_wizard: Option<SetupWizard>,
     pub confirm_dialog: Option<ConfirmDialog>,
+    pub db_reset_status: Option<DbResetStatus>,
     pub ln_form: LnManagementForm,
     pub ln_view: LightningViewState,
     pub connections_state: ConnectionsState,
@@ -143,6 +151,7 @@ impl EhashGui {
             alerts: AlertRing::new(),
             setup_wizard: None,
             confirm_dialog: None,
+            db_reset_status: None,
             ln_form: LnManagementForm::default(),
             ln_view: LightningViewState::default(),
             connections_state: ConnectionsState::default(),
@@ -379,6 +388,9 @@ impl EhashGui {
                 Event::PeersUpdate(peers) => {
                     self.ln_view.peers = peers;
                 }
+                Event::DbResetResult { success, message } => {
+                    self.db_reset_status = Some(DbResetStatus { success, message });
+                }
             }
         }
     }
@@ -449,6 +461,43 @@ impl eframe::App for EhashGui {
                 }
             }
             return;
+        }
+
+        // Render confirmation dialog as a modal window if active.
+        if let Some(dialog) = self.confirm_dialog.clone() {
+            let mut dismissed = false;
+            egui::Window::new(&dialog.title)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new(&dialog.message)
+                            .color(egui::Color32::from_rgb(255, 180, 100)),
+                    );
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button(egui::RichText::new("Cancel").strong())
+                            .clicked()
+                        {
+                            dismissed = true;
+                        }
+                        ui.add_space(20.0);
+                        let confirm_btn = ui.button(
+                            egui::RichText::new("Yes, Delete Permanently")
+                                .color(egui::Color32::from_rgb(255, 80, 80)),
+                        );
+                        if confirm_btn.clicked() {
+                            self.send_command(dialog.command.clone());
+                            dismissed = true;
+                        }
+                    });
+                });
+            if dismissed {
+                self.confirm_dialog = None;
+            }
         }
 
         self.render_top_panel(ctx);

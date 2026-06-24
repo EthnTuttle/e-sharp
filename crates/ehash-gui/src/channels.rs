@@ -193,6 +193,11 @@ pub enum Command {
         tunnel_binary: Option<PathBuf>,
         remote_node_id: String,
     },
+
+    // Database reset commands
+    ResetWalletDb,
+    ResetMintDb,
+    ResetAllDbs,
 }
 
 #[derive(Debug, Clone)]
@@ -232,6 +237,9 @@ pub enum Event {
     UnitWriteResult(Result<(), String>),
     ServiceLaunchProgress { service: String, success: bool },
     SetupComplete,
+
+    // Database reset results
+    DbResetResult { success: bool, message: String },
 }
 
 #[derive(Debug, Clone)]
