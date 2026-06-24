@@ -80,7 +80,19 @@ impl EhashGui {
                                         .color(egui::Color32::from_rgb(200, 80, 80)),
                                 );
                             });
-                            if tier_idx > 0 {
+                            if msg.contains("no wallet configured") {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(24.0);
+                                    if ui.small_button("Run Setup Wizard").clicked() {
+                                        self.setup_wizard = Some(
+                                            crate::ui::setup_wizard::SetupWizard::new(
+                                                crate::supervisor::systemd::UnitFileState::NotFound,
+                                                crate::supervisor::systemd::UnitFileState::NotFound,
+                                            ),
+                                        );
+                                    }
+                                });
+                            } else if tier_idx > 0 {
                                 ui.horizontal(|ui| {
                                     ui.add_space(24.0);
                                     ui.label(
