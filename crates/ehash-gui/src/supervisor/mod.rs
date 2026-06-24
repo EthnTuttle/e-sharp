@@ -109,6 +109,12 @@ impl Supervisor {
 
     /// Start a single service via its configured systemd unit.
     pub async fn start_service(&mut self, service: ServiceId) -> Result<()> {
+        if service == ServiceId::Translator && !wallet_exists() {
+            let msg = "Cannot start translator: no wallet configured (run setup wizard first)";
+            self.emit_state(service, ServiceState::Failed(msg.into()));
+            anyhow::bail!(msg);
+        }
+
         let unit = self.config.unit_name(service);
         self.emit_state(service, ServiceState::Starting);
 
@@ -386,6 +392,8 @@ pub async fn supervisor_task(
                         ctx.request_repaint();
                     }
                     Command::ResetWalletDb => {
+                        // Stop translator — it can't run without a wallet identity
+                        let _ = supervisor.stop_service(ServiceId::Translator).await;
                         let result = reset_wallet_db().await;
                         let (success, message) = match result {
                             Ok(msg) => {
@@ -414,8 +422,9 @@ pub async fn supervisor_task(
                         ctx.request_repaint();
                     }
                     Command::ResetAllDbs => {
-                        // Stop mint first
+                        // Stop mint and translator
                         let _ = supervisor.stop_service(ServiceId::EhashMint).await;
+                        let _ = supervisor.stop_service(ServiceId::Translator).await;
                         let wallet_result = reset_wallet_db().await;
                         let mint_result = reset_mint_db().await;
                         let (success, message) = match (wallet_result, mint_result) {
@@ -556,6 +565,12 @@ fn write_setup_complete_marker() {
     }
     let _ = std::fs::write(&marker_path, "1");
     info!("Wrote setup complete marker: {}", marker_path.display());
+}
+
+/// Check whether the local wallet file exists.
+fn wallet_exists() -> bool {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    PathBuf::from(home).join(".ehash/wallet.json").exists()
 }
 
 /// Remove the setup complete marker so the wizard re-triggers.
