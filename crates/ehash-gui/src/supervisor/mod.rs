@@ -388,7 +388,11 @@ pub async fn supervisor_task(
                     Command::ResetWalletDb => {
                         let result = reset_wallet_db().await;
                         let (success, message) = match result {
-                            Ok(msg) => (true, msg),
+                            Ok(msg) => {
+                                remove_setup_complete_marker();
+                                let _ = event_tx.send(Event::SetupNeeded(true));
+                                (true, msg)
+                            }
                             Err(e) => (false, format!("Failed: {}", e)),
                         };
                         let _ = event_tx.send(Event::DbResetResult { success, message });
@@ -399,7 +403,11 @@ pub async fn supervisor_task(
                         let _ = supervisor.stop_service(ServiceId::EhashMint).await;
                         let result = reset_mint_db().await;
                         let (success, message) = match result {
-                            Ok(msg) => (true, msg),
+                            Ok(msg) => {
+                                remove_setup_complete_marker();
+                                let _ = event_tx.send(Event::SetupNeeded(true));
+                                (true, msg)
+                            }
                             Err(e) => (false, format!("Failed: {}", e)),
                         };
                         let _ = event_tx.send(Event::DbResetResult { success, message });
@@ -411,7 +419,11 @@ pub async fn supervisor_task(
                         let wallet_result = reset_wallet_db().await;
                         let mint_result = reset_mint_db().await;
                         let (success, message) = match (wallet_result, mint_result) {
-                            (Ok(w), Ok(m)) => (true, format!("{} {}", w, m)),
+                            (Ok(w), Ok(m)) => {
+                                remove_setup_complete_marker();
+                                let _ = event_tx.send(Event::SetupNeeded(true));
+                                (true, format!("{} {}", w, m))
+                            }
                             (Err(e), Ok(_)) => (false, format!("Wallet reset failed: {}", e)),
                             (Ok(_), Err(e)) => (false, format!("Mint reset failed: {}", e)),
                             (Err(e1), Err(e2)) => (false, format!("Both failed: {}; {}", e1, e2)),
@@ -544,6 +556,25 @@ fn write_setup_complete_marker() {
     }
     let _ = std::fs::write(&marker_path, "1");
     info!("Wrote setup complete marker: {}", marker_path.display());
+}
+
+/// Remove the setup complete marker so the wizard re-triggers.
+fn remove_setup_complete_marker() {
+    use directories::ProjectDirs;
+
+    let marker_path = if let Some(dirs) = ProjectDirs::from("com", "ehash", "ehash-gui") {
+        dirs.config_dir().join("setup_complete")
+    } else {
+        PathBuf::from(
+            std::env::var("HOME").unwrap_or_else(|_| "/tmp".into()),
+        )
+        .join(".config/ehash-gui/setup_complete")
+    };
+
+    if marker_path.exists() {
+        let _ = std::fs::remove_file(&marker_path);
+        info!("Removed setup complete marker: {}", marker_path.display());
+    }
 }
 
 /// Returns true if the setup wizard should be shown.
