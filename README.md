@@ -17,6 +17,8 @@
 
 ehash issues [Cashu](https://cashu.tech/) ecash tokens to Bitcoin miners for their Stratum V2 shares. Miners earn tokens proportional to the work they contribute, held as cryptographic bearer proofs in their own wallets. When payouts unlock — either because a block matures or Lightning liquidity arrives at the mint — miners *melt* their tokens to pay a Lightning invoice.
 
+ehash enables any community to run a mining pool that offers FPPS-like payout smoothing through peer-to-peer share trading, without requiring the capital reserves of large FPPS pools.
+
 The mint never custodies miners' tokens (Cashu proofs are bearer instruments held client-side) and cannot link a miner's payout to their hashrate contribution thanks to blinded signatures.
 
 ## Architecture

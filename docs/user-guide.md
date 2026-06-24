@@ -18,7 +18,7 @@
 
 ## 1. What is ehash?
 
-ehash turns your mining shares into ecash tokens you can redeem for sats.
+ehash turns your mining shares into ecash tokens you can redeem for sats — enabling any community to run their own mining pool with variance-smoothed payouts, no FPPS-scale capital required.
 
 ```
     Mine shares        Earn tokens         Redeem for sats

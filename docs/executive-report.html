@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ehash — Executive Report: Tradeable Hashrate Tokens for Bitcoin Mining</title>
+    <title>ehash — Executive Report: Community Mining Without FPPS Capital</title>
     <style>
         :root {
             --bg-primary: #0c0c12;
@@ -594,25 +594,25 @@
     <span class="hero-badge">Executive Overview &mdash; June 2026</span>
     <h1>ehash</h1>
     <p class="hero-subtitle">
-        Tradeable hashrate tokens for Bitcoin miners.<br>
-        Every share becomes a bearer instrument. Sell it before settlement. Find your own liquidity.
+        Run your own mining pool. No FPPS capital required.<br>
+        Every share is a bearer token. Smooth variance through peer trading, not massive reserves.
     </p>
     <div class="hero-stats">
         <div class="hero-stat">
-            <div class="hero-stat-value">Instant</div>
-            <div class="hero-stat-label">Token Issuance</div>
+            <div class="hero-stat-value">Any Scale</div>
+            <div class="hero-stat-label">Pool Size</div>
         </div>
         <div class="hero-stat">
-            <div class="hero-stat-value">Tradeable</div>
-            <div class="hero-stat-label">Before Settlement</div>
+            <div class="hero-stat-value">Bearer</div>
+            <div class="hero-stat-label">Token Type</div>
+        </div>
+        <div class="hero-stat">
+            <div class="hero-stat-value">Peers</div>
+            <div class="hero-stat-label">Variance Smoothing</div>
         </div>
         <div class="hero-stat">
             <div class="hero-stat-value">SV2</div>
             <div class="hero-stat-label">Protocol Standard</div>
-        </div>
-        <div class="hero-stat">
-            <div class="hero-stat-value">Bearer</div>
-            <div class="hero-stat-label">Instrument Type</div>
         </div>
     </div>
 </div>
@@ -621,48 +621,48 @@
 <section>
     <div class="container">
         <span class="section-label">The Problem</span>
-        <h2>Hashrate Has No Liquidity</h2>
+        <h2>FPPS Economics Lock Out Small Operators</h2>
         <p class="lead">
-            Miners produce the most provably scarce commodity in Bitcoin&mdash;proof of work&mdash;but
-            have no way to monetize it until a pool decides to pay them. The miner's work is
-            instantly consumed by the network, yet the miner waits.
+            Full Pay Per Share (FPPS) pools absorb all luck variance on behalf of miners&mdash;paying
+            out regardless of whether the pool finds a block. This requires enormous capital reserves.
+            Only mega-pools with exahashes of throughput can afford it, and every halving makes it more expensive.
         </p>
 
         <div class="card-grid">
             <div class="card">
-                <div class="card-icon">&#9201;</div>
-                <h4>Locked Capital</h4>
-                <p>
-                    Miners produce value every second but can't access it until settlement.
-                    Pools batch payouts on their schedule. Work performed today becomes
-                    liquidity tomorrow&mdash;or next week.
-                </p>
-            </div>
-            <div class="card">
-                <div class="card-icon">&#128275;</div>
-                <h4>No Secondary Market</h4>
-                <p>
-                    A miner's share contribution has no transferable representation.
-                    You can't sell your hashrate output to someone willing to pay now.
-                    There's no instrument to trade.
-                </p>
-            </div>
-            <div class="card">
                 <div class="card-icon">&#127974;</div>
-                <h4>Single Counterparty</h4>
+                <h4>FPPS Requires Massive Scale</h4>
                 <p>
-                    Miners are locked into their pool as the sole source of liquidity.
-                    The pool sets terms, timing, and fees. Miners have no leverage
-                    and no alternative buyer for their work.
+                    To guarantee daily payouts through bad luck streaks, FPPS pools need
+                    deep capital reserves proportional to total hashrate serviced. A meetup-sized
+                    pool or heating co-op cannot offer these terms. The minimum viable scale is enormous.
                 </p>
             </div>
             <div class="card">
-                <div class="card-icon">&#128176;</div>
-                <h4>No Price Discovery</h4>
+                <div class="card-icon">&#9878;</div>
+                <h4>Centralization Pressure</h4>
                 <p>
-                    Without a tradeable instrument, there's no market mechanism
-                    to price hashrate between production and settlement. Value is
-                    left on the table at every payout cycle.
+                    Because only mega-pools can offer FPPS, hashrate concentrates into a handful
+                    of operators. Miners have few real choices. Small communities who want to
+                    mine together on their own terms are forced into pools they don't control.
+                </p>
+            </div>
+            <div class="card">
+                <div class="card-icon">&#127922;</div>
+                <h4>Variance Kills Small Pools</h4>
+                <p>
+                    A small pool running PPLNS might go weeks without finding a block.
+                    Miners can't cover operational costs during dry spells, so they leave
+                    for FPPS pools. The community fractures under luck variance.
+                </p>
+            </div>
+            <div class="card">
+                <div class="card-icon">&#128683;</div>
+                <h4>No Middle Ground</h4>
+                <p>
+                    Today you either accept FPPS terms from a mega-pool, or you mine on a tiny
+                    pool and eat the full variance yourself. There is no mechanism to smooth
+                    payouts at small scale without the capital reserves of a large operation.
                 </p>
             </div>
         </div>
@@ -673,19 +673,21 @@
 <section>
     <div class="container">
         <span class="section-label">The Solution</span>
-        <h2>Make Hashrate Tradeable</h2>
+        <h2>FPPS-Like Payouts at Any Scale</h2>
         <p class="lead">
             ehash issues Cashu ecash bearer tokens to miners the instant they submit valid
-            Stratum V2 shares. These tokens represent a claim on future settlement liquidity&mdash;and
-            critically, they can be <strong>traded before that settlement occurs</strong>.
+            Stratum V2 shares. These tokens represent a claim on the next block reward&mdash;and
+            critically, they can be <strong>sold to peers before that block is found</strong>.
+            This lets any community smooth variance without FPPS capital.
         </p>
 
         <div class="highlight-box">
             <p>
-                <strong>Core innovation:</strong> A miner no longer needs to wait for their pool
-                to pay them. The moment a share is accepted, the miner holds a bearer token they
-                can sell to anyone&mdash;an OTC desk, a peer, a market maker, another miner&mdash;at
-                whatever price the market offers. The miner finds their own liquidity.
+                <strong>Core innovation:</strong> A miner doesn't need a pool with deep capital
+                reserves to get paid predictably. The moment a share is accepted, the miner holds
+                a bearer token they can sell to a peer&mdash;a friend, a community member, another
+                miner in their group&mdash;at a slight discount. The buyer takes on only timing risk:
+                when will the pool find its next block? No counterparty risk. No credit risk.
             </p>
         </div>
 
@@ -710,9 +712,9 @@
                 </div>
                 <div class="flow-arrow">&rarr;</div>
                 <div class="flow-step">
-                    <div class="flow-step-circle active">&#128200;</div>
-                    <div class="flow-step-label">Trade or Wait</div>
-                    <div class="flow-step-desc">Sell now or redeem later</div>
+                    <div class="flow-step-circle active">&#129309;</div>
+                    <div class="flow-step-label">Sell or Wait</div>
+                    <div class="flow-step-desc">Sell to a peer or wait for block</div>
                 </div>
                 <div class="flow-arrow">&rarr;</div>
                 <div class="flow-step">
@@ -725,16 +727,17 @@
 
         <h3 class="mt-3">The Key Difference</h3>
         <p>
-            In traditional mining, the pool is your only buyer. With ehash, you hold a
-            bearer instrument. Anyone who believes the token will be redeemable at settlement
-            is a potential buyer <em>right now</em>. This creates a market where none existed:
-            a market for pre-settlement hashrate claims.
+            In traditional mining, you either need a mega-pool's capital reserves (FPPS) or you
+            eat the full luck variance yourself (PPLNS). ehash creates a middle path: peers in
+            your community buy your shares at a small discount, absorbing the timing uncertainty
+            for you. They're not taking credit risk against you&mdash;the tokens will be
+            redeemable when the next block is found. The only question is <em>when</em>.
         </p>
         <p>
-            A miner who needs cash flow today can sell ehash tokens at a discount to someone
-            willing to wait for full redemption. A market maker can bid on tokens from many
-            miners and profit on the spread. An exchange can list ehash pairs. The miner's
-            optionality goes from zero to infinite.
+            A miner who needs to cover operational costs sells today's tokens to someone
+            in their group who can afford to wait. The buyer collects the full value at
+            redemption. Both sides benefit. No one needs FPPS-scale capital. The community
+            smooths its own variance through peer trading.
         </p>
     </div>
 </section>
@@ -769,8 +772,8 @@
                 <p><strong>Base reward:</strong> 1,000,000 ehash</p>
                 <p><strong>Tokens issued:</strong> 1,000 ehash (instant, in miner's wallet)</p>
                 <p style="margin-top: 0.8rem; color: var(--accent-gold);"><strong>Miner's choice:</strong></p>
-                <p>&#8226; <strong>Trade now:</strong> Sell 1,000 ehash to a buyer at market rate (discount to face value)</p>
-                <p>&#8226; <strong>Wait for settlement:</strong> Redeem at full ehash:sat ratio when keyset matures</p>
+                <p>&#8226; <strong>Sell to a peer:</strong> Sell 1,000 ehash to someone in your community at a slight discount</p>
+                <p>&#8226; <strong>Wait for block:</strong> Redeem at full ehash:sat ratio when the pool finds a block</p>
             </div>
         </div>
 
@@ -826,56 +829,58 @@
     </div>
 </section>
 
-<!-- MARKET DYNAMICS -->
+<!-- COMMUNITY USE CASES -->
 <section>
     <div class="container">
-        <span class="section-label">Market Structure</span>
-        <h2>What Tradeable Hashrate Enables</h2>
+        <span class="section-label">Community Mining</span>
+        <h2>What This Enables</h2>
         <p class="lead">
             ehash tokens are Cashu bearer instruments. They can be transferred peer-to-peer
             with no on-chain transaction, no pool permission, and no identity linkage.
-            This creates entirely new market dynamics for hashrate.
+            Any group&mdash;a meetup, a heating co-op, a circle of friends&mdash;can run their
+            own pool and smooth variance internally.
         </p>
 
         <div class="card-grid">
             <div class="card">
-                <h4>Immediate Cash Flow</h4>
+                <h4>Peer-to-Peer Share Buying</h4>
                 <p>
-                    A miner running thin on opex doesn't need to wait for pool settlement.
-                    Sell today's tokens at a small discount and cover costs now. The buyer
-                    earns the spread at redemption. Both sides win.
+                    A miner who needs to cover electricity sells today's tokens to a friend
+                    in their group at a slight discount. The friend waits for the block and
+                    redeems at full value. Variance smoothing without a corporate treasury.
                 </p>
             </div>
             <div class="card">
-                <h4>Market Making</h4>
+                <h4>Timing Risk, Not Counterparty Risk</h4>
                 <p>
-                    Desks can bid on ehash tokens from many miners, aggregate positions,
-                    and redeem at settlement. The bid-ask spread is their margin. Liquidity
-                    flows to miners who need it most.
+                    The only risk a token buyer takes is timing: when will the pool find its
+                    next block? The coinbase reward is deterministic once found. No credit risk
+                    against the miner. No pool insolvency risk. Just the clock.
                 </p>
             </div>
             <div class="card">
-                <h4>Hashrate as Collateral</h4>
+                <h4>Tranche-Based Inclusivity</h4>
                 <p>
-                    Bearer tokens with a known redemption window and calculable expected
-                    value can serve as short-term collateral. Miners can borrow against
-                    production without selling their operation.
+                    A Bitaxe home miner earns Iron-tranche tokens. An S21 earns Bronze.
+                    The tranche system lets hardware of all sizes participate meaningfully
+                    in the same community pool. Lucky shares can hit higher tranches regardless of hardware.
                 </p>
             </div>
             <div class="card">
-                <h4>Price Discovery</h4>
+                <h4>One Mint Per Community</h4>
                 <p>
-                    A secondary market for ehash tokens reveals the market's real-time
-                    valuation of pre-settlement hashrate. This signal is useful for
-                    difficulty forecasting, fee estimation, and treasury planning.
+                    A hashrate-heating group runs their own mint. A Bitcoin meetup runs another.
+                    Each community sets its own fee structure and terms. No permission needed
+                    from a central operator. Sovereignty at the community level.
                 </p>
             </div>
             <div class="card">
-                <h4>Multi-Mint Arbitrage</h4>
+                <h4>Variance Smoothing Without Capital</h4>
                 <p>
-                    Different mints may offer different ratios, fee structures, or settlement
-                    speeds. Miners route hashrate to the best terms. Market participants
-                    arbitrage across mints. Competition drives efficiency.
+                    Traditional variance smoothing (FPPS) requires the pool to front capital
+                    during bad luck. ehash distributes that function across willing peers
+                    in the community. The capital requirement drops to zero&mdash;replaced by
+                    social trust and time preference differences among members.
                 </p>
             </div>
             <div class="card">
@@ -932,9 +937,9 @@
                 <div class="stack-layer-desc">Desktop/mobile wallet&mdash;holds tokens, initiates trades, redeems to Lightning invoices</div>
             </div>
             <div class="stack-layer">
-                <div class="stack-layer-icon">&#128200;</div>
-                <div class="stack-layer-name">Secondary Market</div>
-                <div class="stack-layer-desc">OTC desks, P2P swaps, exchanges&mdash;anywhere a buyer meets a seller of bearer tokens</div>
+                <div class="stack-layer-icon">&#129309;</div>
+                <div class="stack-layer-name">Peer Trading</div>
+                <div class="stack-layer-desc">P2P swaps within mining communities&mdash;friends and peers buying shares at a discount</div>
             </div>
         </div>
 
@@ -954,72 +959,73 @@
         <span class="section-label">Positioning</span>
         <h2>How ehash Compares</h2>
         <p class="lead">
-            No existing payout mechanism gives miners a tradeable instrument.
-            ehash creates one.
+            FPPS smooths variance but requires massive scale. PPLNS works at any scale but
+            passes all variance to miners. ehash gives you both: variance smoothing at any scale,
+            through peer trading of bearer tokens.
         </p>
 
         <table class="comparison-table">
             <thead>
                 <tr>
                     <th>Attribute</th>
+                    <th>FPPS Pool</th>
                     <th>Traditional Pool (PPLNS)</th>
-                    <th>Lightning Pool Payouts</th>
                     <th>ehash</th>
                 </tr>
             </thead>
             <tbody>
                 <tr>
-                    <td>Token Issuance</td>
-                    <td>None (balance in pool DB)</td>
-                    <td>None (direct payment)</td>
-                    <td><span class="badge-yes">Per-share bearer token</span></td>
+                    <td>Variance Smoothing</td>
+                    <td>Pool absorbs all luck</td>
+                    <td><span class="badge-no">None &mdash; miners eat variance</span></td>
+                    <td><span class="badge-yes">Peers buy shares at discount</span></td>
                 </tr>
                 <tr>
-                    <td>Tradeable Before Settlement</td>
-                    <td><span class="badge-no">No</span></td>
-                    <td><span class="badge-no">No</span></td>
-                    <td><span class="badge-yes">Yes &mdash; to any buyer</span></td>
+                    <td>Capital Required</td>
+                    <td><span class="badge-no">Massive reserves needed</span></td>
+                    <td>None</td>
+                    <td><span class="badge-yes">None &mdash; peers provide it</span></td>
                 </tr>
                 <tr>
-                    <td>Liquidity Source</td>
-                    <td>Pool only</td>
-                    <td>Pool only</td>
-                    <td><span class="badge-yes">Any market participant</span></td>
+                    <td>Minimum Pool Scale</td>
+                    <td><span class="badge-no">~1 EH/s to be viable</span></td>
+                    <td><span class="badge-partial">Any (but painful variance)</span></td>
+                    <td><span class="badge-yes">Any scale works</span></td>
                 </tr>
                 <tr>
                     <td>Payout Timing</td>
+                    <td>Daily (if pool has capital)</td>
                     <td>Hours to days</td>
-                    <td>Per-block</td>
-                    <td><span class="badge-yes">Miner's choice</span></td>
+                    <td><span class="badge-yes">Miner's choice via peer sale</span></td>
+                </tr>
+                <tr>
+                    <td>Counterparty Risk</td>
+                    <td><span class="badge-no">Pool insolvency</span></td>
+                    <td><span class="badge-partial">Pool withholding</span></td>
+                    <td><span class="badge-yes">Timing risk only</span></td>
+                </tr>
+                <tr>
+                    <td>Token Issuance</td>
+                    <td>None (balance in pool DB)</td>
+                    <td>None (balance in pool DB)</td>
+                    <td><span class="badge-yes">Per-share bearer token</span></td>
                 </tr>
                 <tr>
                     <td>Privacy</td>
+                    <td><span class="badge-no">KYC + on-chain identity</span></td>
                     <td><span class="badge-no">On-chain link to identity</span></td>
-                    <td><span class="badge-partial">Invoice metadata</span></td>
                     <td><span class="badge-yes">Blind signatures</span></td>
                 </tr>
                 <tr>
-                    <td>Pool Modification Required</td>
-                    <td>N/A</td>
-                    <td><span class="badge-no">Custom integration</span></td>
-                    <td><span class="badge-yes">None (SV2 standard)</span></td>
-                </tr>
-                <tr>
-                    <td>Miner Hardware Change</td>
-                    <td>None</td>
-                    <td>None</td>
-                    <td><span class="badge-yes">None (SV1 translated)</span></td>
-                </tr>
-                <tr>
-                    <td>Secondary Market</td>
-                    <td><span class="badge-no">Impossible</span></td>
-                    <td><span class="badge-no">Impossible</span></td>
-                    <td><span class="badge-yes">Bearer tokens = transferable</span></td>
+                    <td>Community Sovereignty</td>
+                    <td><span class="badge-no">Controlled by pool operator</span></td>
+                    <td><span class="badge-partial">Self-hosted possible</span></td>
+                    <td><span class="badge-yes">Any group runs their own</span></td>
                 </tr>
                 <tr>
                     <td>Solo Fallback</td>
-                    <td><span class="badge-no">Manual switchover</span></td>
                     <td><span class="badge-no">Not applicable</span></td>
+                    <td><span class="badge-no">Manual switchover</span></td>
                     <td><span class="badge-yes">Automatic failover</span></td>
                 </tr>
             </tbody>
@@ -1045,17 +1051,17 @@
             <div class="card">
                 <h4>Miner Optionality</h4>
                 <p>
-                    Miners choose: sell tokens immediately at market discount for instant
-                    cash flow, or hold to redemption for full value. The choice is theirs,
+                    Miners choose: sell tokens to a peer at a slight discount for immediate
+                    sats, or hold to redemption for full value. The choice is theirs,
                     not the pool's. Different miners optimize for different needs.
                 </p>
             </div>
             <div class="card">
-                <h4>Market Maker Economics</h4>
+                <h4>Peer Buyer Economics</h4>
                 <p>
-                    Buyers bid on ehash tokens below face value, redeem at settlement,
-                    and pocket the spread. This is a duration trade: the buyer is lending
-                    the miner liquidity in exchange for a known time-bounded return.
+                    Anyone in the community can buy tokens at a discount. They wait for the
+                    pool to find its next block, then redeem at full value. The discount is
+                    their reward for absorbing the timing uncertainty. Simple, no expertise required.
                 </p>
             </div>
             <div class="card">
@@ -1091,8 +1097,9 @@ available_sats = liquidity_received - (liquidity_received &times; fee_percent / 
         <h2>Trust Assumptions</h2>
         <p class="lead">
             ehash is honest about its trust model. The mint is a custodian of settlement
-            liquidity. The innovation isn't eliminating trust&mdash;it's giving miners
-            an exit option that doesn't require trusting anyone for payment.
+            liquidity. The innovation isn't eliminating trust&mdash;it's reducing it to
+            timing risk: tokens will be redeemable when the next block is found.
+            The only question is when.
         </p>
 
         <div class="risk-grid">
@@ -1105,11 +1112,11 @@ available_sats = liquidity_received - (liquidity_received &times; fee_percent / 
                 </p>
             </div>
             <div class="risk-item">
-                <h4>&#128200; Market as Exit</h4>
+                <h4>&#129309; Timing Risk Only</h4>
                 <p>
-                    Miners who don't want to trust the mint until settlement can sell tokens
-                    immediately. The buyer assumes the mint risk. The miner's exposure is
-                    measured in seconds, not weeks.
+                    A peer who buys tokens takes on timing risk: when will the pool find its
+                    next block? That's it. No credit risk against the miner. No counterparty
+                    insolvency risk. The block reward is deterministic once found.
                 </p>
             </div>
             <div class="risk-item">
@@ -1132,10 +1139,10 @@ available_sats = liquidity_received - (liquidity_received &times; fee_percent / 
 
         <div class="highlight-box mt-3">
             <p>
-                <strong>The key insight:</strong> Traditional pools require miners to trust a single
-                counterparty with no exit. ehash gives miners a bearer instrument they can exit
-                through any market. Trust in the mint is optional&mdash;you can sell to someone
-                else who trusts it more, or who can verify it themselves.
+                <strong>The key insight:</strong> FPPS pools require miners to trust a single
+                counterparty with deep capital and no exit. ehash separates the roles: the mint
+                handles issuance, but the miner can sell tokens to a peer immediately. Trust in
+                the mint is time-bounded and auditable. The peer buyer's risk is purely timing.
             </p>
         </div>
     </div>
@@ -1237,18 +1244,19 @@ available_sats = liquidity_received - (liquidity_received &times; fee_percent / 
             </div>
             <div class="timeline-item">
                 <div class="timeline-phase">Next</div>
-                <div class="timeline-title">Secondary Market Infrastructure</div>
+                <div class="timeline-title">Community Tooling</div>
                 <div class="timeline-desc">
-                    OTC desk integration. Token marketplace. Multi-mint ecosystem.
-                    Epoch batching for high-throughput operations. Market maker APIs.
+                    Community onboarding flows. Multi-mint federation (one per group).
+                    P2P swap interface. Epoch batching for high-throughput operations.
                 </div>
             </div>
             <div class="timeline-item">
                 <div class="timeline-phase">Future</div>
-                <div class="timeline-title">Hashrate Finance</div>
+                <div class="timeline-title">Halving Preparedness</div>
                 <div class="timeline-desc">
-                    Hashrate derivatives backed by ehash tokens. Cross-mint swaps.
-                    Collateralization protocols. Ark integration for reduced on-chain footprint.
+                    Cross-community token interoperability. Ark integration for reduced
+                    on-chain footprint. Scaling infrastructure for when subsidy halvings
+                    compress margins and FPPS becomes uneconomical.
                 </div>
             </div>
         </div>
@@ -1275,15 +1283,16 @@ available_sats = liquidity_received - (liquidity_received &times; fee_percent / 
                 <p>
                     Cashu ecash has proven its model for instant, private Bitcoin-native tokens.
                     Wallet implementations proliferate. ehash extends Cashu from payments
-                    into hashrate finance&mdash;the first industrial application of ecash.
+                    into community mining infrastructure&mdash;the first industrial application of ecash.
                 </p>
             </div>
             <div class="card">
-                <h4>Hashrate Financialization Demand</h4>
+                <h4>Subsidy Halvings Compress Margins</h4>
                 <p>
-                    Mining operations increasingly operate on tight margins with institutional
-                    capital structures. The need for real-time treasury tools, hedging instruments,
-                    and working capital solutions has never been higher.
+                    Each halving makes FPPS more expensive for pools to offer&mdash;the capital
+                    cost of absorbing luck variance grows relative to revenue. ehash is
+                    infrastructure for that future: when FPPS becomes uneconomical, communities
+                    will need an alternative. Building now means the tool exists when the need is urgent.
                 </p>
             </div>
             <div class="card">
@@ -1306,36 +1315,36 @@ available_sats = liquidity_received - (liquidity_received &times; fee_percent / 
 
         <div class="highlight-box">
             <p>
-                ehash turns every Bitcoin mining share into a <strong>tradeable bearer token</strong>.
-                Miners no longer wait for a single counterparty to decide when and how much to pay them.
-                They hold an instrument they can sell into any market that will take it&mdash;immediately,
-                privately, and on their own terms. The pool becomes a liquidity source, not a gatekeeper.
+                ehash <strong>reduces the minimum viable scale of a Bitcoin mining pool</strong>.
+                Any community&mdash;a meetup, a heating co-op, a group of friends&mdash;can run their
+                own pool and smooth variance through peer-to-peer share trading, without needing
+                FPPS-scale capital. Every share is a bearer token. Sell it to a peer or wait for the block.
             </p>
         </div>
 
         <div class="card-grid mt-2">
             <div class="card" style="border-color: var(--accent-green);">
-                <h4 class="text-green">For Miners</h4>
+                <h4 class="text-green">For Community Miners</h4>
                 <p>
-                    Instant tokenization of work. Sell tokens now at discount or wait
-                    for full redemption. Multiple liquidity options. No single-counterparty
-                    dependency. Automatic solo fallback if pool drops.
+                    Mine on a pool your community controls. Sell tokens to peers when you need
+                    sats now, or wait for full redemption. Tranche system makes every hardware
+                    size viable&mdash;from Bitaxe to S21. Automatic solo fallback if pool drops.
                 </p>
             </div>
             <div class="card" style="border-color: var(--accent-gold);">
-                <h4 class="text-gold">For Operators</h4>
+                <h4 class="text-gold">For Community Pool Operators</h4>
                 <p>
-                    Predictable fee revenue on hashrate serviced. Differentiated offering
-                    for miner acquisition. Works with existing SV2 pool infrastructure.
-                    No upstream modifications needed.
+                    Run a competitive mining pool without FPPS capital reserves. Serve your
+                    local community&mdash;meetup, heating co-op, friend group. Predictable fee
+                    revenue. Works with existing SV2 infrastructure. Low hardware requirements.
                 </p>
             </div>
             <div class="card" style="border-color: var(--accent-blue);">
-                <h4 class="text-blue">For Market Participants</h4>
+                <h4 class="text-blue">For Peers &amp; Share Buyers</h4>
                 <p>
-                    A new asset class: pre-settlement hashrate claims. Known redemption
-                    windows. Calculable expected value. Duration-based spread opportunities.
-                    The foundation for hashrate derivatives.
+                    Buy tokens from miners in your community at a slight discount. Your only
+                    risk is timing&mdash;when the pool finds a block, you redeem at full value.
+                    No counterparty risk. Support your community while earning a return on patience.
                 </p>
             </div>
         </div>
