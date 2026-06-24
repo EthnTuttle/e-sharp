@@ -31,11 +31,11 @@ pub struct TrancheEntry {
 /// Raw tranche config as defined in the mint's TOML.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawTrancheConfig {
-    /// Minimum difficulty ratio (inclusive), 0.0–1.0
+    /// Minimum difficulty ratio (inclusive). Log-scale, typically 1e-10 to 10.0.
     pub floor: f64,
-    /// Maximum difficulty ratio (exclusive), 0.0–1.0
+    /// Maximum difficulty ratio (exclusive). Log-scale, typically 1e-10 to 10.0.
     pub ceiling: f64,
-    /// Ehash minted per unit of delta above floor
+    /// Maximum ehash tokens per share in this band
     pub base_reward: u64,
     /// Redemption weight for weighted pool allocation
     pub weight: u64,

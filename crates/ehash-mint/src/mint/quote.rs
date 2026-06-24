@@ -165,7 +165,8 @@ impl QuoteManager {
         epoch_duration_secs: u64,
         _subfloor_ttl_secs: u64,
     ) -> Self {
-        let iron_floor = tranches.first().map(|t| t.floor).unwrap_or(0.0);
+        let iron_floor = tranches.first().map(|t| t.floor).unwrap_or(1e-10);
+        let iron_ceiling = tranches.first().map(|t| t.ceiling).unwrap_or(1e-7);
         let iron_base_reward = tranches.first().map(|t| t.base_reward).unwrap_or(100);
 
         Self {
@@ -179,6 +180,7 @@ impl QuoteManager {
             ))),
             subfloor_accumulator: Arc::new(RwLock::new(SubFloorAccumulator::new(
                 iron_floor,
+                iron_ceiling,
                 iron_base_reward,
             ))),
             epoch_duration_secs,
@@ -546,7 +548,7 @@ mod tests {
         ShareReportData {
             pubkey: vec![0x02; 33],
             share_hash: vec![0xab; 32],
-            difficulty_ratio: 0.001,
+            difficulty_ratio: 5e-8,
             block_found: false,
         }
     }
@@ -648,11 +650,13 @@ mod tests {
         let manager = QuoteManager::new(config, crate::config::default_tranches());
 
         // Submit 5 different shares from same miner
+        // ratio 5e-8 is in Iron [1e-10, 1e-7):
+        // normalized = (5e-8 - 1e-10) / (1e-7 - 1e-10) ≈ 0.5, amount = 0.5 * 100 = 50
         for i in 0..5 {
             let report = ShareReportData {
                 pubkey: vec![0x02; 33],
                 share_hash: vec![i; 32],
-                difficulty_ratio: 0.001,
+                difficulty_ratio: 5e-8,
                 block_found: false,
             };
             let result = manager.process_share(&report).await;
@@ -663,54 +667,53 @@ mod tests {
         let epoch = manager.epoch_accumulator.read().await;
         assert_eq!(epoch.buffer_count(), 1);
 
-        // Stats reflect all shares
+        // Stats reflect all shares (~50 ehash each)
         let stats = manager.get_stats().await;
         assert_eq!(stats.total_quotes, 5);
-        // 0.001 * 100 = 0.1, rounds to 1 per share (minimum floor)
-        assert_eq!(stats.total_amount, 5);
+        assert_eq!(stats.total_amount, 250);
     }
 
     #[tokio::test]
     async fn test_subfloor_accumulation() {
         let config = test_config();
-        // Multi-tranche config with Iron floor at 0.001
+        // Iron band: [1e-10, 1e-7), base_reward=100
         let tranches = vec![
             crate::config::TrancheConfig {
-                floor: 0.001,
-                ceiling: 1.0,
+                floor: 1e-10,
+                ceiling: 1e-7,
                 base_reward: 100,
                 weight: 1,
             },
         ];
         let manager = QuoteManager::with_epoch_config(config, tranches, 30, 3600);
 
-        // Share below floor (0.0002 < 0.001) → accumulated
+        // Share below floor (3e-11 < 1e-10) → accumulated
         let report = ShareReportData {
             pubkey: vec![0x02; 33],
             share_hash: vec![0x01; 32],
-            difficulty_ratio: 0.0002,
+            difficulty_ratio: 3e-11,
             block_found: false,
         };
         let result = manager.process_share(&report).await;
         assert!(matches!(result, Ok(ShareAccepted::Accumulated)));
 
-        // More sub-floor shares — still accumulating
-        for i in 2..5 {
+        // More sub-floor shares — still accumulating (3e-11 * 3 = 9e-11 < 1e-10)
+        for i in 2..4 {
             let report = ShareReportData {
                 pubkey: vec![0x02; 33],
                 share_hash: vec![i; 32],
-                difficulty_ratio: 0.0002,
+                difficulty_ratio: 3e-11,
                 block_found: false,
             };
             let result = manager.process_share(&report).await;
             assert!(matches!(result, Ok(ShareAccepted::Accumulated)));
         }
 
-        // 5th share crosses threshold (0.0002 * 5 = 0.001 >= iron_floor)
+        // 4th share crosses threshold (3e-11 * 4 = 1.2e-10 > iron_floor)
         let report = ShareReportData {
             pubkey: vec![0x02; 33],
-            share_hash: vec![0x05; 32],
-            difficulty_ratio: 0.0002,
+            share_hash: vec![0x04; 32],
+            difficulty_ratio: 3e-11,
             block_found: false,
         };
         let result = manager.process_share(&report).await;
@@ -724,46 +727,46 @@ mod tests {
     #[tokio::test]
     async fn test_luck_passthrough() {
         let config = test_config();
-        // Multi-tranche: Iron (floor 0.001) and Silver (floor 0.01)
+        // Multi-tranche: Iron [1e-10, 1e-7) and Bronze [1e-7, 1e-4)
         let tranches = vec![
             crate::config::TrancheConfig {
-                floor: 0.001,
-                ceiling: 0.01,
+                floor: 1e-10,
+                ceiling: 1e-7,
                 base_reward: 100,
                 weight: 1,
             },
             crate::config::TrancheConfig {
-                floor: 0.01,
-                ceiling: 1.0,
-                base_reward: 10,
+                floor: 1e-7,
+                ceiling: 1e-4,
+                base_reward: 50,
                 weight: 10,
             },
         ];
         let manager = QuoteManager::with_epoch_config(config, tranches, 30, 3600);
 
-        // Sub-floor share (below 0.001)
+        // Sub-floor share (below 1e-10)
         let report_sub = ShareReportData {
             pubkey: vec![0x02; 33],
             share_hash: vec![0x01; 32],
-            difficulty_ratio: 0.0002,
+            difficulty_ratio: 1e-12,
             block_found: false,
         };
         let result = manager.process_share(&report_sub).await;
         assert!(matches!(result, Ok(ShareAccepted::Accumulated)));
 
-        // Lucky share from same miner — lands in Silver tier (0.05 >= 0.01)
+        // Lucky share from same miner — lands in Bronze tier (5e-5 >= 1e-7)
         let report_lucky = ShareReportData {
             pubkey: vec![0x02; 33],
             share_hash: vec![0x02; 32],
-            difficulty_ratio: 0.05,
+            difficulty_ratio: 5e-5,
             block_found: false,
         };
         let result = manager.process_share(&report_lucky).await;
         match result {
             Ok(ShareAccepted::Queued { tranche_index, .. }) => {
-                assert_eq!(tranche_index, 1, "Lucky share should land in Silver (tranche 1)");
+                assert_eq!(tranche_index, 1, "Lucky share should land in Bronze (tranche 1)");
             }
-            other => panic!("Expected Queued in Silver tier, got: {:?}", other),
+            other => panic!("Expected Queued in Bronze tier, got: {:?}", other),
         }
 
         // Sub-floor accumulator still has the earlier sub-floor share

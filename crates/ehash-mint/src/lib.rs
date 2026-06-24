@@ -492,6 +492,7 @@ impl EhashMintDaemon {
                         chain_tip_tx: Some(chain_tip_tx_iroh.clone()),
                         ldk_node: ldk_node.clone(),
                         handshake_timeout_secs: self.settings.sv2.handshake_timeout_secs,
+                        min_difficulty_ratio: self.settings.sv2.min_difficulty_ratio,
                     });
 
                     Some(tokio::spawn(iroh_rpc::run_iroh_accept_loop(endpoint, handler, sv2_handler)))

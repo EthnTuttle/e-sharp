@@ -49,8 +49,8 @@ name = "Ehash Mint"
 description = "Mining share ecash - proof of work, proof of payment"
 
 # Base reward in ehash tokens for a share at network difficulty
-# Formula: amount = (share_difficulty / network_difficulty) * base_reward
-# Example: With base_reward = 1000 and a share at 0.1% of network difficulty,
+# Formula: amount = normalized_position_in_band * base_reward (per tranche)
+# Example: With base_reward = 100 and a share halfway through its band,
 #          the miner receives 1 ehash token.
 base_reward = 1000
 
@@ -146,55 +146,60 @@ path = "./ehash-mint.db"
 # Difficulty bands for share classification and token issuance.
 # Each tranche defines a range of difficulty_ratio (share_diff / network_diff).
 #
-# As network difficulty adjusts, bands auto-scale — each tranche represents a
-# consistent "share rarity tier" regardless of epoch.
+# Bands auto-scale with network difficulty retargets — ratio-based coordinates
+# mean each tranche represents a consistent "share rarity tier" regardless of
+# epoch. Top tier anchored at ratio >= 1.0 (block-found).
+#
+# Formula: normalized = (ratio - floor) / (ceiling - floor)
+#          amount = normalized * base_reward
 #
 # Fields:
-#   floor       - Minimum difficulty ratio (inclusive) for this band [0.0, 1.0]
-#   ceiling     - Maximum difficulty ratio (exclusive) for this band
-#   base_reward - Ehash minted per unit of delta above the floor
+#   floor       - Minimum difficulty ratio (inclusive), log-scale
+#   ceiling     - Maximum difficulty ratio (exclusive), log-scale
+#   base_reward - Maximum ehash tokens per share in this band
 #                 (supply compression: lower values at higher tiers)
 #   weight      - Redemption weight for weighted pool allocation at melt time
 #                 (higher weight = more sats per ehash token)
 #
-# The default is a single catch-all tranche. For mainnet, use 5 tranches:
-#
 # Hardware mapping (at network difficulty ~125T):
-#   Iron:       Bitaxe, Nerdminer (<2 TH/s)         ratio < 1e-10
-#   Bronze:     S9, S19, S21 singles (2-500 TH/s)   ratio 1e-10 to 4e-9
-#   Silver:     S21 farms (500 TH/s - 16 PH/s)      ratio 4e-9 to 1.3e-7
-#   Gold:       Medium farms (16-500 PH/s)           ratio 1.3e-7 to 4e-6
-#   Firstfruit: Large operations (500+ PH/s)         ratio 4e-6 to 1.0
+#   Iron:       Bitaxe, Nerdminer (<2 TH/s)         ratio 1e-10 to 1e-7
+#   Bronze:     S9, S19, S21 singles (2-500 TH/s)   ratio 1e-7 to 1e-4
+#   Silver:     Farms (500 TH/s - 50 PH/s)          ratio 1e-4 to 1e-1
+#   Gold:       Large operations (50+ PH/s)          ratio 1e-1 to 1.0
+#   Firstfruit: Block found (ratio >= 1.0)           ratio 1.0 to 10.0
+#
+# Shares below Iron floor are accumulated in SubFloorAccumulator until they
+# cross the threshold, then flushed as a single Iron issuance.
 
-# [[tranches]]
-# floor = 0.0
-# ceiling = 1e-10
-# base_reward = 1000
-# weight = 1
-#
-# [[tranches]]
-# floor = 1e-10
-# ceiling = 4e-9
-# base_reward = 200
-# weight = 2
-#
-# [[tranches]]
-# floor = 4e-9
-# ceiling = 1.3e-7
-# base_reward = 40
-# weight = 4
-#
-# [[tranches]]
-# floor = 1.3e-7
-# ceiling = 4e-6
-# base_reward = 8
-# weight = 8
-#
-# [[tranches]]
-# floor = 4e-6
-# ceiling = 1.0
-# base_reward = 2
-# weight = 16
+[[tranches]]
+floor = 1e-10
+ceiling = 1e-7
+base_reward = 100
+weight = 1
+
+[[tranches]]
+floor = 1e-7
+ceiling = 1e-4
+base_reward = 50
+weight = 10
+
+[[tranches]]
+floor = 1e-4
+ceiling = 1e-1
+base_reward = 25
+weight = 100
+
+[[tranches]]
+floor = 1e-1
+ceiling = 1.0
+base_reward = 10
+weight = 1000
+
+[[tranches]]
+floor = 1.0
+ceiling = 10.0
+base_reward = 5
+weight = 10000
 
 # ============================================================================
 # Logging Configuration

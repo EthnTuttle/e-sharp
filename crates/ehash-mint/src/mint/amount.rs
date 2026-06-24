@@ -4,18 +4,18 @@
 //!
 //! Shares are bucketed into configurable difficulty bands ("tranches") by their
 //! `difficulty_ratio` (share_difficulty / network_difficulty, pre-computed by JDC).
-//! Each tranche defines a `base_reward` that controls token supply density:
-//! higher tranches use a lower base_reward, minting fewer but "denser" tokens.
+//! Each tranche defines a `base_reward` — the maximum tokens a single share can
+//! earn in that band. Higher tranches use lower base_reward, minting fewer but
+//! "denser" tokens.
 //!
-//! Issuance uses delta-from-floor: only the work *above* the tranche's entry
-//! threshold earns tokens. This means a share landing exactly at a tranche
-//! boundary earns the minimum (1 ehash), while one near the ceiling earns
-//! proportionally more.
+//! Issuance uses normalized-delta: the share's position within its band is mapped
+//! to [0.0, 1.0), then multiplied by base_reward. A share at the floor earns
+//! minimum 1 ehash; a share near the ceiling earns ~base_reward.
 //!
 //! ```text
-//! tranche = lookup_band(difficulty_ratio)   // floor <= ratio < ceiling
-//! delta   = difficulty_ratio - tranche.floor
-//! amount  = delta * tranche.base_reward * multiplier
+//! tranche    = lookup_band(difficulty_ratio)   // floor <= ratio < ceiling
+//! normalized = (ratio - floor) / (ceiling - floor)
+//! amount     = normalized * base_reward * multiplier
 //! ```
 //!
 //! # Why tranches?
@@ -42,12 +42,13 @@ pub struct TrancheIssuance {
 ///
 /// # Formula
 /// ```text
-/// tranche = lookup(difficulty_ratio)
-/// delta = difficulty_ratio - tranche.floor
-/// amount = delta * tranche.base_reward * multiplier
+/// tranche    = lookup(difficulty_ratio)
+/// normalized = (ratio - floor) / (ceiling - floor)
+/// amount     = normalized * base_reward * multiplier
 /// ```
 ///
-/// Returns None if the difficulty ratio falls below all configured tranche floors.
+/// Returns None if the difficulty ratio falls below all configured tranche floors
+/// (these shares are routed to the SubFloorAccumulator instead).
 pub fn calculate_ehash_amount(
     difficulty_ratio: f64,
     block_found: bool,
@@ -55,19 +56,15 @@ pub fn calculate_ehash_amount(
     config: &MintConfig,
 ) -> Option<TrancheIssuance> {
     if difficulty_ratio <= 0.0 {
-        // Floor: assign to lowest tranche with minimum 1 ehash
-        return Some(TrancheIssuance {
-            tranche_index: 0,
-            amount: 1,
-            block_found,
-        });
+        return None;
     }
 
     let tranche_index = TrancheConfig::lookup(tranches, difficulty_ratio)?;
     let tranche = &tranches[tranche_index];
 
-    let delta = difficulty_ratio - tranche.floor;
-    let base_amount = delta * (tranche.base_reward as f64);
+    let band_width = tranche.ceiling - tranche.floor;
+    let normalized = (difficulty_ratio - tranche.floor) / band_width;
+    let base_amount = normalized * (tranche.base_reward as f64);
 
     let amount = if block_found {
         base_amount * (config.block_bonus_multiplier as f64)
@@ -90,7 +87,7 @@ pub struct AmountCalculation {
     pub difficulty_ratio: f64,
     pub block_found: bool,
     pub tranche_index: usize,
-    pub delta: f64,
+    pub normalized: f64,
     pub base_amount: f64,
     pub final_amount: u64,
 }
@@ -103,20 +100,14 @@ impl AmountCalculation {
         config: &MintConfig,
     ) -> Option<Self> {
         if difficulty_ratio <= 0.0 {
-            return Some(Self {
-                difficulty_ratio,
-                block_found,
-                tranche_index: 0,
-                delta: 0.0,
-                base_amount: 0.0,
-                final_amount: 1,
-            });
+            return None;
         }
 
         let tranche_index = TrancheConfig::lookup(tranches, difficulty_ratio)?;
         let tranche = &tranches[tranche_index];
-        let delta = difficulty_ratio - tranche.floor;
-        let base_amount = delta * (tranche.base_reward as f64);
+        let band_width = tranche.ceiling - tranche.floor;
+        let normalized = (difficulty_ratio - tranche.floor) / band_width;
+        let base_amount = normalized * (tranche.base_reward as f64);
 
         let amount = if block_found {
             base_amount * (config.block_bonus_multiplier as f64)
@@ -130,7 +121,7 @@ impl AmountCalculation {
             difficulty_ratio,
             block_found,
             tranche_index,
-            delta,
+            normalized,
             base_amount,
             final_amount,
         })
@@ -141,8 +132,8 @@ impl std::fmt::Display for AmountCalculation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "AmountCalculation(ratio={:.2e}, tranche={}, delta={:.2e}, base={:.2}, block={}, final={})",
-            self.difficulty_ratio, self.tranche_index, self.delta, self.base_amount, self.block_found, self.final_amount,
+            "AmountCalculation(ratio={:.2e}, tranche={}, normalized={:.4}, base={:.2}, block={}, final={})",
+            self.difficulty_ratio, self.tranche_index, self.normalized, self.base_amount, self.block_found, self.final_amount,
         )
     }
 }
@@ -166,32 +157,32 @@ mod tests {
 
     fn single_tranche() -> Vec<TrancheConfig> {
         vec![TrancheConfig {
-            floor: 0.0,
+            floor: 1e-10,
             ceiling: 1.0,
-            base_reward: 1_000,
+            base_reward: 100,
             weight: 1,
         }]
     }
 
     fn multi_tranche() -> Vec<TrancheConfig> {
         vec![
-            TrancheConfig { floor: 0.0, ceiling: 0.001, base_reward: 1_000, weight: 1 },
-            TrancheConfig { floor: 0.001, ceiling: 0.01, base_reward: 500, weight: 10 },
-            TrancheConfig { floor: 0.01, ceiling: 0.1, base_reward: 100, weight: 100 },
-            TrancheConfig { floor: 0.1, ceiling: 1.0, base_reward: 10, weight: 1000 },
+            TrancheConfig { floor: 1e-10, ceiling: 1e-7, base_reward: 100, weight: 1 },
+            TrancheConfig { floor: 1e-7, ceiling: 1e-4, base_reward: 50, weight: 10 },
+            TrancheConfig { floor: 1e-4, ceiling: 1e-1, base_reward: 25, weight: 100 },
+            TrancheConfig { floor: 1e-1, ceiling: 1.0, base_reward: 10, weight: 1000 },
+            TrancheConfig { floor: 1.0, ceiling: 10.0, base_reward: 5, weight: 10000 },
         ]
     }
 
     #[test]
-    fn test_single_tranche_basic() {
+    fn test_single_tranche_halfway() {
         let config = test_config();
         let tranches = single_tranche();
 
-        // 0.1% of network difficulty: delta = 0.001 - 0.0 = 0.001
-        // amount = 0.001 * 1_000 = 1
-        let result = calculate_ehash_amount(0.001, false, &tranches, &config).unwrap();
+        // ratio 0.5 in band [1e-10, 1.0): normalized ≈ 0.5, amount = 0.5 * 100 = 50
+        let result = calculate_ehash_amount(0.5, false, &tranches, &config).unwrap();
         assert_eq!(result.tranche_index, 0);
-        assert_eq!(result.amount, 1);
+        assert_eq!(result.amount, 50);
     }
 
     #[test]
@@ -199,77 +190,85 @@ mod tests {
         let config = test_config();
         let tranches = single_tranche();
 
-        let result = calculate_ehash_amount(0.001, true, &tranches, &config).unwrap();
-        assert_eq!(result.amount, 100); // 1 * 100
+        // ratio 0.5: normalized ≈ 0.5, base = 50, block bonus = 50 * 100 = 5000
+        let result = calculate_ehash_amount(0.5, true, &tranches, &config).unwrap();
+        assert_eq!(result.amount, 5000);
         assert!(result.block_found);
     }
 
     #[test]
-    fn test_multi_tranche_lowest_band() {
+    fn test_multi_tranche_iron() {
         let config = test_config();
         let tranches = multi_tranche();
 
-        // ratio 0.0005 -> tranche 0 (floor 0.0, ceiling 0.001)
-        // delta = 0.0005, amount = 0.0005 * 1_000 = 1 (rounds up from 0.5)
-        let result = calculate_ehash_amount(0.0005, false, &tranches, &config).unwrap();
+        // ratio 5e-8 in Iron [1e-10, 1e-7):
+        // normalized = (5e-8 - 1e-10) / (1e-7 - 1e-10) ≈ 0.499
+        // amount = 0.499 * 100 ≈ 50
+        let result = calculate_ehash_amount(5e-8, false, &tranches, &config).unwrap();
         assert_eq!(result.tranche_index, 0);
-        assert_eq!(result.amount, 1);
+        assert!((result.amount as i64 - 50).abs() <= 1);
     }
 
     #[test]
-    fn test_multi_tranche_second_band() {
+    fn test_multi_tranche_bronze() {
         let config = test_config();
         let tranches = multi_tranche();
 
-        // ratio 0.005 -> tranche 1 (floor 0.001, ceiling 0.01)
-        // delta = 0.005 - 0.001 = 0.004, amount = 0.004 * 500 = 2
-        let result = calculate_ehash_amount(0.005, false, &tranches, &config).unwrap();
+        // ratio 5e-5 in Bronze [1e-7, 1e-4):
+        // normalized = (5e-5 - 1e-7) / (1e-4 - 1e-7) ≈ 0.499
+        // amount = 0.499 * 50 ≈ 25
+        let result = calculate_ehash_amount(5e-5, false, &tranches, &config).unwrap();
         assert_eq!(result.tranche_index, 1);
+        assert!((result.amount as i64 - 25).abs() <= 1);
+    }
+
+    #[test]
+    fn test_multi_tranche_firstfruit() {
+        let config = test_config();
+        let tranches = multi_tranche();
+
+        // ratio 5.0 in Firstfruit [1.0, 10.0):
+        // normalized = (5.0 - 1.0) / (10.0 - 1.0) ≈ 0.444
+        // amount = 0.444 * 5 ≈ 2
+        let result = calculate_ehash_amount(5.0, false, &tranches, &config).unwrap();
+        assert_eq!(result.tranche_index, 4);
         assert_eq!(result.amount, 2);
     }
 
     #[test]
-    fn test_multi_tranche_top_band() {
+    fn test_at_boundary_earns_minimum() {
         let config = test_config();
         let tranches = multi_tranche();
 
-        // ratio 0.5 -> tranche 3 (floor 0.1, ceiling 1.0)
-        // delta = 0.5 - 0.1 = 0.4, amount = 0.4 * 10 = 4
-        let result = calculate_ehash_amount(0.5, false, &tranches, &config).unwrap();
-        assert_eq!(result.tranche_index, 3);
-        assert_eq!(result.amount, 4);
-    }
-
-    #[test]
-    fn test_multi_tranche_at_boundary() {
-        let config = test_config();
-        let tranches = multi_tranche();
-
-        // ratio exactly at 0.001 -> tranche 1 (floor <= ratio < ceiling)
-        // delta = 0.001 - 0.001 = 0.0, amount = floor of 1
-        let result = calculate_ehash_amount(0.001, false, &tranches, &config).unwrap();
+        // ratio exactly at Bronze floor (1e-7): normalized = 0.0, amount = .max(1) = 1
+        let result = calculate_ehash_amount(1e-7, false, &tranches, &config).unwrap();
         assert_eq!(result.tranche_index, 1);
-        assert_eq!(result.amount, 1); // minimum floor
-    }
-
-    #[test]
-    fn test_zero_ratio_floor() {
-        let config = test_config();
-        let tranches = multi_tranche();
-
-        let result = calculate_ehash_amount(0.0, false, &tranches, &config).unwrap();
-        assert_eq!(result.tranche_index, 0);
         assert_eq!(result.amount, 1);
     }
 
     #[test]
-    fn test_negative_ratio_floor() {
+    fn test_below_all_floors_returns_none() {
         let config = test_config();
         let tranches = multi_tranche();
 
-        let result = calculate_ehash_amount(-0.001, false, &tranches, &config).unwrap();
-        assert_eq!(result.tranche_index, 0);
-        assert_eq!(result.amount, 1);
+        // ratio 1e-12, below Iron floor (1e-10) → None (sub-floor)
+        assert!(calculate_ehash_amount(1e-12, false, &tranches, &config).is_none());
+    }
+
+    #[test]
+    fn test_zero_ratio_returns_none() {
+        let config = test_config();
+        let tranches = multi_tranche();
+
+        assert!(calculate_ehash_amount(0.0, false, &tranches, &config).is_none());
+    }
+
+    #[test]
+    fn test_negative_ratio_returns_none() {
+        let config = test_config();
+        let tranches = multi_tranche();
+
+        assert!(calculate_ehash_amount(-0.001, false, &tranches, &config).is_none());
     }
 
     #[test]
@@ -277,25 +276,37 @@ mod tests {
         let config = test_config();
         let tranches = multi_tranche();
 
-        // Same "distance into band" (halfway) at different tiers produces fewer tokens at top
-        // Tranche 0: delta = 0.0005, amount = 0.0005 * 1_000 = 1 (rounded)
-        let t0 = calculate_ehash_amount(0.0005, false, &tranches, &config).unwrap();
-        // Tranche 3: delta = 0.45, amount = 0.45 * 10 = 5 (rounded)
-        let t3 = calculate_ehash_amount(0.55, false, &tranches, &config).unwrap();
+        // Halfway through each band: normalized ≈ 0.5
+        // Iron: 0.5 * 100 = 50
+        let t0 = calculate_ehash_amount(5e-8, false, &tranches, &config).unwrap();
+        // Firstfruit: 0.5 * 5 ≈ 2-3
+        let t4 = calculate_ehash_amount(5.5, false, &tranches, &config).unwrap();
 
-        // At reduced issuance, both tiers produce small amounts — supply compression
-        // is still visible: t3 represents vastly more work but issues comparable tokens
-        assert!(t3.amount <= t0.amount * 100);
+        // Higher tiers issue far fewer tokens per share
+        assert!(t4.amount < t0.amount);
     }
 
     #[test]
     fn test_amount_calculation_display() {
         let config = test_config();
         let tranches = single_tranche();
-        let calc = AmountCalculation::calculate(0.001, false, &tranches, &config).unwrap();
+        let calc = AmountCalculation::calculate(0.5, false, &tranches, &config).unwrap();
 
         assert_eq!(calc.tranche_index, 0);
-        assert!((calc.delta - 0.001).abs() < 1e-10);
-        assert_eq!(calc.final_amount, 1);
+        assert!((calc.normalized - 0.5).abs() < 0.01);
+        assert_eq!(calc.final_amount, 50);
+    }
+
+    #[test]
+    fn test_near_ceiling_earns_near_max() {
+        let config = test_config();
+        let tranches = multi_tranche();
+
+        // ratio 9.9e-8 in Iron [1e-10, 1e-7):
+        // normalized = (9.9e-8 - 1e-10) / (1e-7 - 1e-10) ≈ 0.99
+        // amount = 0.99 * 100 ≈ 99
+        let result = calculate_ehash_amount(9.9e-8, false, &tranches, &config).unwrap();
+        assert_eq!(result.tranche_index, 0);
+        assert!(result.amount >= 98 && result.amount <= 100);
     }
 }

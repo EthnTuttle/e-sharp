@@ -205,6 +205,12 @@ pub struct Sv2Config {
     /// Noise handshake timeout in seconds (slowloris protection). Default: 30.
     #[serde(default = "default_handshake_timeout_secs")]
     pub handshake_timeout_secs: u64,
+
+    /// Minimum difficulty_ratio for DoS protection.
+    /// Shares below this are silently dropped at the listener before reaching the mint.
+    /// Default: 1e-11 (BitAxe Gamma floor — excludes weaker devices).
+    #[serde(default = "default_min_difficulty_ratio")]
+    pub min_difficulty_ratio: f64,
 }
 
 impl Sv2Config {
@@ -268,6 +274,10 @@ fn default_max_connections() -> u32 {
 
 fn default_handshake_timeout_secs() -> u64 {
     30
+}
+
+fn default_min_difficulty_ratio() -> f64 {
+    1e-11
 }
 
 /// Mint configuration
@@ -435,29 +445,29 @@ fn default_log_format() -> String {
 ///
 /// ```toml
 /// [[tranches]]
-/// floor = 0.0001
-/// ceiling = 0.001
-/// base_reward = 1000        # many tokens, low individual value
+/// floor = 1e-10
+/// ceiling = 1e-7
+/// base_reward = 100         # max 100 tokens/share, high velocity
 /// weight = 1
 ///
 /// [[tranches]]
-/// floor = 0.1
-/// ceiling = 1.0
-/// base_reward = 10          # few tokens, high individual value
-/// weight = 1000
+/// floor = 1.0
+/// ceiling = 10.0
+/// base_reward = 5           # max 5 tokens/share, scarce
+/// weight = 10000
 /// ```
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TrancheConfig {
     /// Minimum difficulty ratio (inclusive) for this band.
-    /// Expressed as a fraction of network difficulty (0.0 to 1.0).
+    /// Expressed as share_difficulty / network_difficulty.
     pub floor: f64,
 
     /// Maximum difficulty ratio (exclusive) for this band.
     pub ceiling: f64,
 
-    /// Ehash minted per unit of delta above the floor.
-    /// Lower values at higher tiers compress token supply — each token
-    /// represents more proof-of-work.
+    /// Maximum ehash tokens per share in this band.
+    /// The normalized position within the band [0.0, 1.0) is multiplied by
+    /// this value. Lower values at higher tiers compress token supply.
     pub base_reward: u64,
 
     /// Redemption weight for weighted pool allocation at melt time.
@@ -467,11 +477,11 @@ pub struct TrancheConfig {
 
 pub fn default_tranches() -> Vec<TrancheConfig> {
     vec![
-        TrancheConfig { floor: 0.0, ceiling: 2.0, base_reward: 100, weight: 1 },
-        TrancheConfig { floor: 2.0, ceiling: 8.0, base_reward: 25, weight: 4 },
-        TrancheConfig { floor: 8.0, ceiling: 20.0, base_reward: 5, weight: 16 },
-        TrancheConfig { floor: 20.0, ceiling: 50.0, base_reward: 1, weight: 64 },
-        TrancheConfig { floor: 50.0, ceiling: 1000.0, base_reward: 1, weight: 256 },
+        TrancheConfig { floor: 1e-10, ceiling: 1e-7, base_reward: 100, weight: 1 },
+        TrancheConfig { floor: 1e-7, ceiling: 1e-4, base_reward: 50, weight: 10 },
+        TrancheConfig { floor: 1e-4, ceiling: 1e-1, base_reward: 25, weight: 100 },
+        TrancheConfig { floor: 1e-1, ceiling: 1.0, base_reward: 10, weight: 1000 },
+        TrancheConfig { floor: 1.0, ceiling: 10.0, base_reward: 5, weight: 10000 },
     ]
 }
 

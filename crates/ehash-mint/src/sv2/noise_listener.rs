@@ -224,6 +224,7 @@ impl NoiseSv2Listener {
                             // Spawn connection handler task
                             let listener = Arc::clone(&self);
                             let hs_timeout = self.config.handshake_timeout_secs;
+                            let min_diff_ratio = self.config.min_difficulty_ratio;
                             tokio::spawn(async move {
                                 let (reader, writer) = stream.into_split();
                                 let result = handle_noise_connection(
@@ -237,6 +238,7 @@ impl NoiseSv2Listener {
                                     ldk,
                                     &mut shutdown,
                                     hs_timeout,
+                                    min_diff_ratio,
                                 ).await;
 
                                 listener.active_connections.fetch_sub(1, Ordering::Relaxed);
@@ -284,6 +286,7 @@ pub(crate) async fn handle_noise_connection<R, W>(
     ldk_node: Option<Arc<CdkLdkNode>>,
     shutdown_rx: &mut broadcast::Receiver<()>,
     handshake_timeout_secs: u64,
+    min_difficulty_ratio: f64,
 ) -> Result<()>
 where
     R: tokio::io::AsyncRead + Unpin + Send,
@@ -549,6 +552,7 @@ where
                     &share_tx,
                     block_found_tx.as_ref(),
                     chain_tip_tx.as_ref(),
+                    min_difficulty_ratio,
                 ).await {
                     warn!(connection_id, error = %e, "Failed to process frame");
                     // Continue processing other frames
@@ -578,6 +582,7 @@ async fn process_frame(
     share_tx: &Sender<ShareReportEvent>,
     block_found_tx: Option<&Sender<BlockFoundEvent>>,
     chain_tip_tx: Option<&Sender<ChainTipUpdateEvent>>,
+    min_difficulty_ratio: f64,
 ) -> Result<()> {
     // Convert to Sv2Frame
     let mut sv2_frame: StandardSv2Frame<EhashMessage<'static>> = frame
@@ -718,6 +723,17 @@ async fn process_frame(
         }
     };
 
+    // Reject shares below minimum difficulty ratio (DoS protection)
+    if report_data.difficulty_ratio < min_difficulty_ratio {
+        debug!(
+            connection_id,
+            difficulty_ratio = report_data.difficulty_ratio,
+            min = min_difficulty_ratio,
+            "Share below min_difficulty_ratio, dropped"
+        );
+        return Ok(());
+    }
+
     // Send to processing channel
     let event = ShareReportEvent {
         connection_id,
@@ -751,6 +767,7 @@ mod tests {
             authority_secret_key: "0".repeat(64),
             max_connections: DEFAULT_MAX_CONNECTIONS,
             handshake_timeout_secs: DEFAULT_HANDSHAKE_TIMEOUT_SECS,
+            min_difficulty_ratio: 1e-11,
         };
 
         let pubkey = [0u8; 32];
@@ -769,6 +786,7 @@ mod tests {
             authority_secret_key: "0".repeat(64),
             max_connections: DEFAULT_MAX_CONNECTIONS,
             handshake_timeout_secs: DEFAULT_HANDSHAKE_TIMEOUT_SECS,
+            min_difficulty_ratio: 1e-11,
         };
 
         let listener = NoiseSv2Listener::new(config, [0u8; 32], [0u8; 32]);

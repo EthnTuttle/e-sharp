@@ -55,6 +55,7 @@ pub struct Sv2IrohHandler {
     pub chain_tip_tx: Option<Sender<ChainTipUpdateEvent>>,
     pub ldk_node: Option<Arc<cdk_ldk_node::CdkLdkNode>>,
     pub handshake_timeout_secs: u64,
+    pub min_difficulty_ratio: f64,
 }
 
 /// RPC handler implementing `EhashMintService` for the mint daemon.
@@ -469,6 +470,7 @@ async fn handle_sv2_iroh_connection(
         sv2.ldk_node,
         &mut shutdown_rx,
         sv2.handshake_timeout_secs,
+        sv2.min_difficulty_ratio,
     )
     .await
     .map_err(|e| anyhow::anyhow!("{e}"))?;

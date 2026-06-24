@@ -2,7 +2,7 @@
 
 > Repo-local knowledge base for the **e# (ehash) project**. Four areas: (A) **DevOps/deployment tooling** — building/packaging, systemd services, IaC, secrets, backups, observability, CI/CD; (B) **protocol & integration** — Lightning payment-receiving (BOLT12 + LNURL/Lightning Address), Lightning Service Providers (LSPS/JIT channels/liquidity); (C) **GUI tooling** — egui daemon manager (SSH/Iroh remote, multi-slot orchestration, process supervision); (D) **fork management** — submodule maintenance, LLM-assisted rebase, cargo [patch] patterns.
 
-Last updated: 2026-06-22
+Last updated: 2026-06-23
 
 ## Scope
 

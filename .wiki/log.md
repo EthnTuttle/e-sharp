@@ -75,3 +75,10 @@
 ## [2026-06-22] query | "how do the tranche settings affect database scaling?" → answered from 3 articles (standard)
 ## [2026-06-22] research | "LSP selection criteria" → 5 sources ingested, 1 article compiled (standard, 5 agents)
 ## [2026-06-22] plan | "DB scaling via share batching & tranche tuning" → output/plan-db-scaling-share-batching-2026-06-22.md (7 articles consulted, 4 decisions, 5 phases)
+## [2026-06-23] plan | "operators manual and user guide" → output/plan-operators-manual-user-guide-2026-06-23.md (12 articles consulted, 4 decisions, 5 phases)
+
+## [2026-06-24] query | "tranche difficulty ratio issuance design" → answered from 3 articles (standard)
+
+## [2026-06-24] ll | "tranche calibration diagnosis" → raw/notes/2026-06-24-ll-tranche-calibration-diagnosis.md (3 lessons, 1 article updated)
+
+## [2026-06-24] ll | "tranche calibration design refinement" → raw/notes/2026-06-24-ll-tranche-calibration-design-refinement.md (3 lessons, 1 article updated)

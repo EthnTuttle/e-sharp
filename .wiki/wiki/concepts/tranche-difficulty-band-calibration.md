@@ -141,8 +141,45 @@ Advantages of absolute difficulty thresholds:
 Disadvantages:
 - As network hashrate grows, the absolute difficulty of "hard" shares stays fixed while relative contribution shrinks
 - May need periodic recalibration (yearly scale, not bi-weekly)
+- **Does not self-adjust with difficulty retargets** — all miners shift when network difficulty changes, requiring manual boundary updates
 
-### Implementation change required
+### Revised recommendation: ratio-based with log-scale boundaries anchored at 1.0
+
+*Updated 2026-06-24 based on production experience (see raw/notes/2026-06-24-ll-tranche-calibration-diagnosis.md).*
+
+The ratio-based system (`difficulty_ratio = share_diff / network_diff`) is the correct coordinate system because it **automatically adjusts with difficulty retargets**. The problem was not the ratio approach but the boundary calibration — original boundaries [0, 2.0) are unreachable for any real miner.
+
+Correct design:
+- **Top tier (Firstfruit)**: ratio >= 1.0 (block-found, the anchor point)
+- **Sub-tiers**: log-scale bands below 1.0 spanning the actual ratio space (~1e-11 to 1.0)
+- **Floor**: a non-zero minimum ratio to prevent CPU miner DoS (connection flooding with trivial shares)
+
+Proposed boundaries:
+
+| Tier | Floor | Ceiling | Hardware class |
+|------|-------|---------|---------------|
+| Iron | min_ratio | 1e-9 | Bitaxe, Nerdminers (<2 TH/s) |
+| Bronze | 1e-9 | 1e-6 | Individual ASICs (2–500 TH/s) |
+| Silver | 1e-6 | 1e-3 | Farms (500 TH/s – 50 PH/s) |
+| Gold | 1e-3 | 1.0 | Large operations approaching block-level |
+| Firstfruit | 1.0 | ∞ | Block found — full network difficulty or above |
+
+Each band spans ~3 orders of magnitude, so a typical 5% difficulty adjustment won't shift miners across tiers. The `base_reward` per tranche must be calibrated so that `typical_delta_within_band * base_reward` produces meaningful integer token amounts.
+
+### Implementation (keeps f64 ratio)
+
+```rust
+pub struct TrancheConfig {
+    pub floor: f64,    // e.g., 1e-9
+    pub ceiling: f64,  // e.g., 1e-6
+    pub base_reward: u64,
+    pub weight: u64,
+}
+```
+
+Classification remains: `difficulty_ratio >= floor && difficulty_ratio < ceiling`.
+
+### Legacy: absolute band alternative
 
 Replace the [0.0, 1.0] ratio space with absolute difficulty thresholds:
 
@@ -154,7 +191,38 @@ pub struct TrancheConfig {
 }
 ```
 
-Classification becomes: `share.difficulty >= floor && share.difficulty < ceiling` rather than comparing a ratio.
+Classification becomes: `share.difficulty >= floor && share.difficulty < ceiling` rather than comparing a ratio. Requires periodic recalibration as network difficulty grows.
+
+### Normalized-delta formula (revised 2026-06-24)
+
+*See raw/notes/2026-06-24-ll-tranche-calibration-design-refinement.md.*
+
+The raw delta formula `amount = (ratio - floor) * base_reward` requires enormous base_reward values (1e10+) when bands span tiny ratio ranges (1e-10 to 1e-7). This bloats the DB with nominally huge token amounts. The fix is to normalize the delta within each band:
+
+```
+normalized = (ratio - floor) / (ceiling - floor)   // [0.0, 1.0)
+amount = (normalized * base_reward).round().max(1)
+```
+
+Now `base_reward` directly means "maximum tokens per share in this band":
+
+| Tier | Floor | Ceiling | base_reward | Meaning |
+|------|-------|---------|-------------|---------|
+| Iron | min_ratio | 1e-7 | 100 | Shares earn 1-100 ehash |
+| Bronze | 1e-7 | 1e-4 | 50 | Shares earn 1-50 ehash |
+| Silver | 1e-4 | 1e-1 | 25 | Shares earn 1-25 ehash |
+| Gold | 1e-1 | 10.0 | 10 | Shares earn 1-10 ehash |
+
+Supply compression: higher tiers earn fewer tokens per share, but each token is weighted higher at melt. All values are human-readable and DB-friendly.
+
+### Two-layer DoS floor (revised 2026-06-24)
+
+The Iron tranche floor must not be zero — a zero floor allows CPU miners or scripts to flood connections with trivial shares. But the floor must not be so high that it excludes legitimate small miners (BitAxe, Nerdminers). Solution: two independently configurable layers.
+
+1. **SV2 layer** (`min_channel_difficulty`): Hard reject at connection time. Set very low (just blocks scripts). A Nerdminer at 2 GH/s should still be able to connect.
+2. **Mint layer** (`iron_floor_ratio`): Shares below this don't earn tokens immediately. They accumulate in the `SubFloorAccumulator` until crossing the threshold, then flush as a proper issuance. This batches tiny shares into meaningful economic units without rejecting the miner.
+
+The BitAxe Gamma's floor: at ~1.2 TH/s, vardiff assigns diff ~2,048, producing ratio ~1.6e-11 at 125T network diff. Setting `iron_floor_ratio = 1e-10` means each share is sub-floor, but at ~330 shares/hr with avg ratio ~1.5e-10 per share, the accumulator flushes roughly every 1-2 shares — still frequent enough to feel responsive.
 
 ## 4. Balanced Issuance Calibration
 
@@ -168,13 +236,13 @@ value_per_token_k * tokens_issued_per_hour_k = constant across all k
 
 ### Token issuance rate per tranche
 
-With the delta-from-floor formula `amount = (difficulty - floor) * base_reward`:
+With the normalized-delta formula `amount = ((ratio - floor) / (ceiling - floor)) * base_reward`:
 
 ```
 tokens_per_hour_k = sum_over_miners_in_k(shares_per_hour_i * amount_per_share_i)
 ```
 
-Where `shares_per_hour_i = H_i * 3600 / (D_i * 2^32)` and `amount_per_share_i = (D_i - floor_k) * base_reward_k`.
+Where `shares_per_hour_i = H_i * 3600 / (D_i * 2^32)` and `amount_per_share_i = normalized_delta_i * base_reward_k`.
 
 ### Simplified balance condition
 

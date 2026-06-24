@@ -110,10 +110,12 @@ impl ShareEpochAccumulator {
 }
 
 /// Accumulates sub-floor shares per-miner until they cross the Iron threshold.
-/// When threshold is crossed, produces a synthesized Iron-tier entry.
+/// When threshold is crossed, produces a synthesized Iron-tier entry using the
+/// normalized-delta formula against the Iron band.
 pub struct SubFloorAccumulator {
     buffers: HashMap<String, SubFloorBuffer>,
     iron_floor: f64,
+    iron_ceiling: f64,
     iron_base_reward: u64,
 }
 
@@ -133,10 +135,11 @@ pub struct SubFloorFlush {
 }
 
 impl SubFloorAccumulator {
-    pub fn new(iron_floor: f64, iron_base_reward: u64) -> Self {
+    pub fn new(iron_floor: f64, iron_ceiling: f64, iron_base_reward: u64) -> Self {
         Self {
             buffers: HashMap::new(),
             iron_floor,
+            iron_ceiling,
             iron_base_reward,
         }
     }
@@ -166,11 +169,13 @@ impl SubFloorAccumulator {
 
         if buffer.accumulated_ratio >= self.iron_floor {
             let buffer = self.buffers.remove(&pubkey_hex).unwrap();
-            let amount = (buffer.accumulated_ratio * self.iron_base_reward as f64).round() as u64;
+            let band_width = self.iron_ceiling - self.iron_floor;
+            let normalized = (buffer.accumulated_ratio - self.iron_floor) / band_width;
+            let amount = (normalized * self.iron_base_reward as f64).round().max(1.0) as u64;
             Some(SubFloorFlush {
                 pubkey_hex,
                 pubkey: buffer.pubkey,
-                total_amount: amount.max(1),
+                total_amount: amount,
                 share_hashes: buffer.share_hashes,
             })
         } else {
@@ -300,41 +305,61 @@ mod tests {
 
     #[test]
     fn test_subfloor_accumulation_threshold() {
-        let mut acc = SubFloorAccumulator::new(0.001, 100);
+        // Iron band: [1e-10, 1e-7), base_reward=100
+        let mut acc = SubFloorAccumulator::new(1e-10, 1e-7, 100);
 
-        // 4 shares each at ratio 0.0002 — should not trigger until sum >= 0.001
-        for i in 0..4 {
+        // 3 shares each at ratio 3e-11 — sum = 9e-11, below threshold 1e-10
+        for i in 0..3 {
             let result = acc.push(
                 "miner_a".to_string(),
                 vec![0x02; 33],
-                0.0002,
+                3e-11,
                 format!("hash_{}", i),
             );
-            assert!(result.is_none(), "Should not flush at ratio {}", 0.0002 * (i + 1) as f64);
+            assert!(result.is_none(), "Should not flush after {} shares", i + 1);
         }
 
-        // 5th share crosses the threshold (0.0002 * 5 = 0.001)
+        // 4th share crosses the threshold (3e-11 * 4 = 1.2e-10 > 1e-10)
         let result = acc.push(
             "miner_a".to_string(),
             vec![0x02; 33],
-            0.0002,
-            "hash_4".to_string(),
+            3e-11,
+            "hash_3".to_string(),
         );
-        let flush = result.expect("Should flush at accumulated ratio 0.001");
+        let flush = result.expect("Should flush at accumulated ratio > 1e-10");
         assert_eq!(flush.pubkey_hex, "miner_a");
-        // 0.001 * 100 = 0.1, rounds to 0, .max(1) = 1
+        // normalized = (1.2e-10 - 1e-10) / (1e-7 - 1e-10) ≈ 2e-4, amount = 0.02, .max(1) = 1
         assert_eq!(flush.total_amount, 1);
-        assert_eq!(flush.share_hashes.len(), 5);
+        assert_eq!(flush.share_hashes.len(), 4);
+    }
+
+    #[test]
+    fn test_subfloor_overshoot_earns_more() {
+        // Iron band: [1e-10, 1e-7), base_reward=100
+        let mut acc = SubFloorAccumulator::new(1e-10, 1e-7, 100);
+
+        // Single large share that far exceeds iron_floor
+        // ratio 5e-8 >> iron_floor 1e-10
+        let result = acc.push(
+            "miner_a".to_string(),
+            vec![0x02; 33],
+            5e-8,
+            "hash_big".to_string(),
+        );
+        let flush = result.expect("Should flush immediately (5e-8 >= 1e-10)");
+        // normalized = (5e-8 - 1e-10) / (1e-7 - 1e-10) ≈ 0.499
+        // amount = 0.499 * 100 ≈ 50
+        assert!(flush.total_amount >= 49 && flush.total_amount <= 51);
     }
 
     #[test]
     fn test_subfloor_cleanup_stale() {
-        let mut acc = SubFloorAccumulator::new(0.001, 100);
+        let mut acc = SubFloorAccumulator::new(1e-10, 1e-7, 100);
 
         acc.push(
             "miner_a".to_string(),
             vec![0x02; 33],
-            0.0001,
+            1e-12,
             "hash_1".to_string(),
         );
         assert_eq!(acc.buffer_count(), 1);
@@ -345,42 +370,21 @@ mod tests {
     }
 
     #[test]
-    fn test_subfloor_zero_floor_never_accumulates() {
-        // With iron_floor=0.0, any positive ratio immediately crosses threshold
-        // This matches the default single-tranche config behavior
-        let mut acc = SubFloorAccumulator::new(0.0, 100);
-
-        // Any share immediately flushes (0.0001 >= 0.0)
-        let result = acc.push(
-            "miner_a".to_string(),
-            vec![0x02; 33],
-            0.0001,
-            "hash_1".to_string(),
-        );
-        assert!(result.is_some());
-    }
-
-    #[test]
     fn test_luck_passthrough_above_floor() {
-        // A sub-floor miner that lucks into a high-difficulty share should NOT
-        // go through the sub-floor accumulator — they get routed to the epoch
-        // accumulator directly at their actual tranche tier.
-        // This test verifies the SubFloorAccumulator only holds genuinely sub-floor shares.
-        let mut acc = SubFloorAccumulator::new(0.001, 100);
+        let mut acc = SubFloorAccumulator::new(1e-10, 1e-7, 100);
 
         // First share is sub-floor
         let result = acc.push(
             "miner_a".to_string(),
             vec![0x02; 33],
-            0.0001,
+            1e-12,
             "hash_sub".to_string(),
         );
         assert!(result.is_none());
         assert_eq!(acc.buffer_count(), 1);
 
-        // The lucky share (ratio 0.05, well above Iron floor) would NOT be pushed
-        // here — the classify step in QuoteManager routes it to epoch accumulator instead.
-        // Sub-floor accumulator continues independently.
+        // Lucky shares above Iron floor are NOT pushed here —
+        // QuoteManager routes them to epoch accumulator directly.
         assert_eq!(acc.buffer_count(), 1);
     }
 }
