@@ -82,3 +82,5 @@
 ## [2026-06-24] ll | "tranche calibration diagnosis" → raw/notes/2026-06-24-ll-tranche-calibration-diagnosis.md (3 lessons, 1 article updated)
 
 ## [2026-06-24] ll | "tranche calibration design refinement" → raw/notes/2026-06-24-ll-tranche-calibration-design-refinement.md (3 lessons, 1 article updated)
+
+## [2026-06-25] ll | "tranche economics under vardiff" → raw/notes/2026-06-25-ll-tranche-economics-vardiff-linearity.md (5 lessons, 1 article updated: tranche-difficulty-band-calibration.md §8)

@@ -428,6 +428,54 @@ These rates can be tuned via `base_reward` to achieve any desired issuance balan
 - **Equal sat-value** across tranches (requires base_reward * sat_rate balanced)
 - **Supply compression** (deliberate scarcity in upper tranches for store-of-value properties)
 
+## 8. Earning Curve Economics (added 2026-06-25)
+
+### The weight lever
+
+Under vardiff, `base_reward` controls token volume but `weight` alone determines the economic earning curve. The derivation:
+
+1. Vardiff holds submission rate constant across all miners (~6-10 spm)
+2. 10x hashrate shifts a miner up exactly one log-decade band
+3. Same normalized position within band -> same token count per share
+4. Therefore, for neutral PoW accounting: `weight_N = 10 * weight_{N-1}`
+
+### The linear (neutral) model
+
+Uniform `base_reward = 50` across all bands. Weight grows geometrically at 10x per decade:
+
+| Tier | Band | Reward | Weight | Earning per decade |
+|------|------|--------|--------|-------------------|
+| Pebble | [1e-12, 1e-11) | 50 | 1 | baseline |
+| Dust | [1e-11, 1e-10) | 50 | 10 | 10x |
+| Iron | [1e-10, 1e-9) | 50 | 100 | 100x |
+| Bronze | [1e-9, 1e-8) | 50 | 1,000 | 1,000x |
+| Silver | [1e-8, 1e-7) | 50 | 10,000 | 10,000x |
+| Gold | [1e-7, 1e-4) | 50 | 100,000 | 100,000x |
+| Firstfruit | [1e-4, 1.0) | 50 | 100,000,000 | block territory |
+
+This achieves ~0.8-1.0 efficiency (earning_ratio / hashrate_ratio) across Bitaxe through S21 Pro. Multi-decade upper bands (Gold, Firstfruit) intentionally compress at the top since they serve as catch-alls for rare lucky shares and block finds.
+
+### Alternative earning curves
+
+The weight growth rate per band IS the economic policy:
+
+| Growth rate | Character | Effect of 10x hashrate |
+|-------------|-----------|----------------------|
+| 10x/band | Neutral (linear) | 10x economic value |
+| 3x/band | Community (diminishing) | 3x economic value |
+| 30x/band | Whale-favoring (compounding) | 30x economic value |
+
+All variants use identical band structure and base_reward. Only the weight column changes. This means the community can debate and adjust economic policy without touching the issuance machinery.
+
+### Empirical validation (2026-06-25)
+
+Tested against 8,237 real Bitaxe Gamma shares (24.6 hours, median ratio 4e-11):
+- Linear model: Bitaxe earns 126,054 tokens across 5 bands (vs 8,237 under old config)
+- Shares distribute: 79.5% Dust, 17.2% Iron, 1.7% Bronze, 0.2% Silver, 1.4% Pebble
+- UX improvement: visible variety replaces uniform "1 ehash per share"
+
+*See: raw/notes/2026-06-25-ll-tranche-economics-vardiff-linearity.md*
+
 ## See Also
 
 - [mining-pool-payout-scheme-mathematics](mining-pool-payout-scheme-mathematics.md) -- formal scoring math (TIDES, PPLNS, geometric)
