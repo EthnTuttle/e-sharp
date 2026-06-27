@@ -1,8 +1,8 @@
 # e# Repo Knowledge Base
 
-> Repo-local knowledge base for the **e# (ehash) project**. Four areas: (A) **DevOps/deployment tooling** — building/packaging, systemd services, IaC, secrets, backups, observability, CI/CD; (B) **protocol & integration** — Lightning payment-receiving (BOLT12 + LNURL/Lightning Address), Lightning Service Providers (LSPS/JIT channels/liquidity); (C) **GUI tooling** — egui daemon manager (SSH/Iroh remote, multi-slot orchestration, process supervision); (D) **fork management** — submodule maintenance, LLM-assisted rebase, cargo [patch] patterns.
+> Repo-local knowledge base for the **e# (ehash) project**. Five areas: (A) **DevOps/deployment tooling** — building/packaging, systemd services, IaC, secrets, backups, observability, CI/CD; (B) **protocol & integration** — Lightning payment-receiving (BOLT12 + LNURL/Lightning Address), Lightning Service Providers (LSPS/JIT channels/liquidity), Ark/Bark melt-to-VTXO payout rail; (C) **GUI tooling** — egui daemon manager (SSH/Iroh remote, multi-slot orchestration, process supervision); (D) **fork management** — submodule maintenance, LLM-assisted rebase, cargo [patch] patterns; (E) **Ark/Bark** — protocol fundamentals, CDK integration, trust model, Lightning interop.
 
-Last updated: 2026-06-23
+Last updated: 2026-06-27
 
 ## Scope
 
@@ -10,10 +10,10 @@ This wiki is **repo-specific** to the e# project at `/home/ethan/code/e-sharp`. 
 
 ## Statistics
 
-- Sources: 125 raw documents (115 articles, 10 repos)
-- Articles: 56 compiled wiki articles (50 concepts, 5 topics, 2 references)
+- Sources: 131 raw documents (121 articles, 10 repos)
+- Articles: 59 compiled wiki articles (53 concepts, 5 topics, 2 references)
 - Outputs: 23 generated artifacts (2 assessments, 3 playbooks, 14 plans, 1 ADR, 4 specs)
-- Last compiled: 2026-06-21
+- Last compiled: 2026-06-27
 
 ## Quick Navigation
 

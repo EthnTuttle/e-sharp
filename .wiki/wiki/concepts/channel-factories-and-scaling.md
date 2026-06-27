@@ -134,3 +134,5 @@ Spillman channels specifically relevant if e# pushes one-way liquidity to miners
 - [[ldk-splicing-status]] — Splicing as intermediate scaling step
 - [[lsp-economics-and-fee-models]] — Why cost reduction matters (LSP sustainability)
 - [[lsp-landscape-and-market]] — How factories fit in the broader evolution
+- [[ark-protocol-and-vtxos]] — Ark as an alternative L2 (VTXOs, shared UTXOs, no channels)
+- [[bark-melt-integration]] — Concrete ehash integration with Bark (the leading Ark implementation)

@@ -6,6 +6,17 @@ Last updated: 2026-06-21
 
 ## Contents
 
+### Ark/Bark — melt to VTXO (2026-06-27)
+
+| File | Summary | Tags | Updated |
+|------|---------|------|---------|
+| [bark-second-tech-overview](2026-06-27-bark-second-tech-overview.md) | Bark by Second.tech: Rust Ark implementation, mainnet Jun 9 2026, barkd REST API (60+ endpoints), captaind ASP server, CLI, UniFFI bindings, pricing model | bark, ark, second-tech, layer-2 | 2026-06-27 |
+| [ark-protocol-technical-deep-dive](2026-06-27-ark-protocol-technical-deep-dive.md) | Ark protocol: VTXOs, round protocol (6 phases), MuSig2 signing, connectors, forfeits, unilateral exit, clArk variant, Bark vs Arkade | ark, vtxo, protocol, musig2, forfeits | 2026-06-27 |
+| [cdk-bark-cashu-ark-integration](2026-06-27-cdk-bark-cashu-ark-integration.md) | Cashu↔Ark integration: cdk-bark-payment-processor, NUT method extensibility, Minerva Mint, atomicity challenges, ecosystem PRs | cashu, cdk, bark, melt, integration | 2026-06-27 |
+| [ark-lightning-interop-mechanisms](2026-06-27-ark-lightning-interop-mechanisms.md) | Ark↔Lightning: native gateway (CLN on ASP), Boltz swaps, VHTLC tapscript, offline receive, BIP-321 unified URI | ark, lightning, interop, htlc, swap | 2026-06-27 |
+| [ark-trust-model-mining-payouts](2026-06-27-ark-trust-model-mining-payouts.md) | Ark vs Lightning for mining payouts: trust model, fee comparison, failure modes, timing recommendation, existing cdk-bark reference implementations | ark, trust-model, mining, tradeoffs | 2026-06-27 |
+| [bark-rust-crates-integration](2026-06-27-bark-rust-crates-integration.md) | Rust crates: bark-wallet (Second, v0.2.5) vs ark-rs (Arkade, v0.9.3), barkd REST API, integration code samples, operational notes | bark, rust, crates, sdk, barkd | 2026-06-27 |
+
 ### Lightning Service Providers (2026-06-21)
 
 | File | Summary | Tags | Updated |
@@ -210,8 +221,13 @@ Last updated: 2026-06-21
 
 - **lsp**: lsps-specification-family, lightning-liquidity-crate, phoenix-splicing-lsp-architecture, lsp-criticisms-trust-privacy, lsp-landscape-evolution, liquidity-ads-bolt-878, lsp-economics-fee-models, zero-conf-channels-jit-mechanics
 
+## Categories
+
+- **ark-bark**: bark-second-tech-overview, ark-protocol-technical-deep-dive, cdk-bark-cashu-ark-integration, ark-lightning-interop-mechanisms, ark-trust-model-mining-payouts, bark-rust-crates-integration
+
 ## Recent Changes
 
+- 2026-06-27: 6 articles for Ark/Bark melt-to-VTXO research (8 deep agents, 5 sources ingested from ~40 found)
 - 2026-06-21: 10 articles for Lightning Service Providers research (8 deep + 3 gap-closing agents, 10 sources ingested from ~45 found)
 - 2026-06-17: 5 articles for machine migration via Iroh research (5 parallel agents)
 - 2026-06-17: 8 articles for fork management & submodule maintenance research (5 parallel agents)

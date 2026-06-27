@@ -6,6 +6,14 @@ Last updated: 2026-06-21
 
 ## Contents
 
+### Ark/Bark integration — melt to VTXO (2026-06-27)
+
+| File | Summary | Tags | Updated |
+|------|---------|------|---------|
+| [ark-protocol-and-vtxos](ark-protocol-and-vtxos.md) | Ark L2 protocol: VTXOs as pre-signed off-chain transactions, round-based settlement, MuSig2, unilateral exit, clArk covenantless variant. Two implementations: Bark (Second, Rust, mainnet Jun 2026) and Arkade (Ark Labs, Go, alpha). | ark, vtxo, layer-2, musig2, bark | 2026-06-27 |
+| [bark-melt-integration](bark-melt-integration.md) | How ehash users melt ecash into Bark VTXOs. CDK's MintPayment trait + cdk-bark-payment-processor (gRPC). barkd REST API. 0% fee same-ASP arkoor transfers. Mint holds VTXOs, miners hold ecash (no expiry). | bark, cashu, cdk, melt, ehash | 2026-06-27 |
+| [ark-lightning-interop](ark-lightning-interop.md) | Ark↔Lightning via HTLC atomic swaps. Three models: native gateway (CLN on ASP), Boltz submarine swaps, channel factory. Supports pay+receive LN from Ark. BIP-321 unified URI. | ark, lightning, interop, htlc | 2026-06-27 |
+
 ### Lightning Service Providers (2026-06-22)
 
 | File | Summary | Tags | Updated |
@@ -126,6 +134,7 @@ Last updated: 2026-06-21
 
 ## Categories
 
+- **ark-bark**: ark-protocol-and-vtxos, bark-melt-integration, ark-lightning-interop
 - **lsp**: lsps-protocol-stack, zero-conf-jit-channel-mechanics, lsp-economics-and-fee-models, lsp-landscape-and-market, lsp-trust-privacy-tradeoffs, ldk-node-lsps-integration, ldk-splicing-status, channel-factories-and-scaling
 - **machine-migration**: machine-migration-via-iroh
 - **fork-management**: fork-submodule-maintenance-patterns, fork-sync-automation, llm-assisted-fork-rebase, cargo-patch-failure-modes
@@ -143,6 +152,7 @@ Last updated: 2026-06-21
 
 ## Recent Changes
 
+- 2026-06-27: 3 new concept articles — Ark protocol/VTXOs, Bark melt integration for ehash, Ark↔Lightning interop (8 deep agents, 5 sources ingested from ~40 found)
 - 2026-06-21: 8 new concept articles — LSPS protocol stack, zero-conf/JIT mechanics, LSP economics, LSP landscape/market, LSP trust/privacy trade-offs, LDK Node LSPS integration, LDK splicing status, channel factories/Spillman/SuperScalar (8 deep + 3 gap-closing agents, 10 sources ingested)
 - 2026-06-17: 1 new concept article — machine migration via Iroh playbook (5 research agents, 5 sources ingested)
 - 2026-06-17: 4 new concept articles — fork submodule maintenance patterns, fork sync automation, LLM-assisted fork rebase, cargo [patch] failure modes (5 research agents, 8 sources ingested)
