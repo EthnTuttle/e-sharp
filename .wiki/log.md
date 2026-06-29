@@ -86,3 +86,5 @@
 ## [2026-06-25] ll | "tranche economics under vardiff" → raw/notes/2026-06-25-ll-tranche-economics-vardiff-linearity.md (5 lessons, 1 article updated: tranche-difficulty-band-calibration.md §8)
 
 ## [2026-06-27] research | "users of ehash can melt from ehash into Bark" --deep --local → 8 agents, 6 sources ingested (Second.tech docs, Ark protocol spec, CDK-Bark integration, Ark-Lightning interop, trust model analysis, Rust crates guide), 3 concept articles compiled (ark-protocol-and-vtxos, bark-melt-integration, ark-lightning-interop). Key findings: working cdk-bark-payment-processor exists (thesimplekid), Bark mainnet since June 9 2026, barkd REST API for thin-client integration, 0% fee same-ASP arkoor transfers, recommended "mint holds VTXOs, miners hold ecash" architecture.
+
+## [2026-06-27] plan | "LNURL-pay backed by barkd Lightning receives" → output/plan-lnurl-barkd-backend-2026-06-27.md (12 articles consulted, 5 decisions, 6 phases)

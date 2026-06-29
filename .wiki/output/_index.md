@@ -2,12 +2,13 @@
 
 > Generated artifacts (playbooks, reports, summaries).
 
-Last updated: 2026-06-23 (plan: operators manual & user guide)
+Last updated: 2026-06-27 (plan: LNURL barkd backend)
 
 ## Contents
 
 | File | Summary | Tags | Updated |
 |------|---------|------|---------|
+| [plan-lnurl-barkd-backend-2026-06-27.md](plan-lnurl-barkd-backend-2026-06-27.md) | Plan: swap LNURL invoice generation to barkd Lightning receives — pool payouts arrive as VTXOs, keyset trigger via WS events, LDK stays for melt payouts. 6 phases, 5 decisions, 12 articles consulted. | plan, lnurl, barkd, ark, vtxo, lightning-receive, keyset-lifecycle | 2026-06-27 |
 | [plan-operators-manual-user-guide-2026-06-23.md](plan-operators-manual-user-guide-2026-06-23.md) | Plan: two documentation artifacts — operators manual (deployment/config/security/monitoring) and user guide (miner setup/CLI/GUI/token lifecycle). 5 phases, 4 decisions, 12 wiki articles consulted. | plan, documentation, operators-manual, user-guide | 2026-06-23 |
 | [plan-db-scaling-share-batching-2026-06-22.md](plan-db-scaling-share-batching-2026-06-22.md) | Plan: DB scaling via 30s epoch batching, Iron floor raise to 1,024 with sub-floor aggregation, base_reward reduction. 5 phases, 4 decisions, ~30x write reduction. | plan, scaling, batching, tranche, sqlite, performance | 2026-06-22 |
 | [plan-lsp-integration-2026-06-22.md](plan-lsp-integration-2026-06-22.md) | Plan: integrate LSPS1/2 liquidity source into ehash-mint via cdk-ldk-node — builder passthrough, config, CLI, HTTP API, JIT fallback, auto-purchase. 6 phases, 4 architecture decisions. | plan, lsp, lsps, ldk-node, cdk-ldk-node, liquidity | 2026-06-22 |
