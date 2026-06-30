@@ -90,18 +90,21 @@ pub struct TranslatorInfo {
     pub node_id: String,
     /// SV1 listen host (typically the LAN IP of the Translator)
     pub sv1_host: String,
-    /// SV1 listen port (default 34255)
+    /// SV1 listen port. 0 indicates the port was not queried; call
+    /// `get_translator_sv1_address` for the authoritative value.
     pub sv1_port: u16,
 }
 
 /// Discover an ehash Translator on the local network via Iroh mDNS.
 ///
 /// Creates an ephemeral Iroh endpoint with mDNS discovery enabled, listens
-/// for peers advertising themselves on the local network, and returns the
-/// first Translator found within the timeout period.
+/// for peers advertising themselves on the local network, and probes each
+/// discovered peer by requesting its status. Only a peer that responds with
+/// a valid `TranslatorStatus` is accepted.
 ///
 /// Returns `None` if no Translator is found before the timeout expires.
 pub async fn discover_translator(timeout_ms: u32) -> Option<TranslatorInfo> {
+    use ehash_iroh::services::translator::TranslatorStatus;
     use iroh::endpoint::presets::N0;
     use iroh::Endpoint;
     use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
@@ -145,29 +148,93 @@ pub async fn discover_translator(timeout_ms: u32) -> Option<TranslatorInfo> {
         while let Some(event) = events.next().await {
             match event {
                 DiscoveryEvent::Discovered { endpoint_info, .. } => {
-                    let node_id = endpoint_info.endpoint_id.to_string();
+                    let endpoint_id = endpoint_info.endpoint_id;
+                    let node_id = endpoint_id.to_string();
                     tracing::info!(
                         node_id = %node_id,
-                        "Discovered potential Translator via mDNS"
+                        "Discovered peer via mDNS, probing to verify Translator"
                     );
 
                     // Extract the first direct IP address as the SV1 host hint.
-                    // The actual SV1 address should be queried via RPC, but we
-                    // use the discovered IP as the host for TranslatorInfo.
-                    let sv1_host = endpoint_info
-                        .data
-                        .ip_addrs()
-                        .next()
-                        .map(|addr| addr.ip().to_string())
-                        .unwrap_or_else(|| "127.0.0.1".to_string());
+                    let sv1_host = match endpoint_info.data.ip_addrs().next() {
+                        Some(addr) => addr.ip().to_string(),
+                        None => {
+                            tracing::debug!(
+                                node_id = %node_id,
+                                "Skipping peer with no direct IP address"
+                            );
+                            continue;
+                        }
+                    };
 
-                    return Some(TranslatorInfo {
-                        node_id,
-                        sv1_host,
-                        // Default SV1 port; caller should use get_translator_sv1_address
-                        // for the authoritative value.
-                        sv1_port: 34255,
-                    });
+                    // Probe the peer: connect and send "get_status" to verify
+                    // it is a Translator (not another Iroh app like JDC or Mint).
+                    let probe = async {
+                        let client = IrohClient::new().await.map_err(|e| {
+                            tracing::debug!("Probe: failed to create IrohClient: {e}");
+                            e
+                        })?;
+                        let conn = client.connect(endpoint_id).await.map_err(|e| {
+                            tracing::debug!(node_id = %node_id, "Probe: failed to connect: {e}");
+                            e
+                        })?;
+                        let (mut send, mut recv) = conn.open_bi().await.map_err(|e| {
+                            tracing::debug!(node_id = %node_id, "Probe: failed to open stream: {e}");
+                            e
+                        })?;
+                        send.write_all(b"get_status").await.map_err(|e| {
+                            tracing::debug!(node_id = %node_id, "Probe: failed to send: {e}");
+                            e
+                        })?;
+                        send.finish().map_err(|e| {
+                            tracing::debug!(node_id = %node_id, "Probe: failed to finish: {e}");
+                            e
+                        })?;
+                        let bytes = recv.read_to_end(64 * 1024).await.map_err(|e| {
+                            tracing::debug!(node_id = %node_id, "Probe: failed to read: {e}");
+                            e
+                        })?;
+                        serde_json::from_slice::<TranslatorStatus>(&bytes).map_err(|e| {
+                            tracing::debug!(
+                                node_id = %node_id,
+                                "Probe: response is not a valid TranslatorStatus: {e}"
+                            );
+                            e
+                        })?;
+                        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+                    };
+
+                    // Give the probe 3 seconds — a non-responsive peer shouldn't
+                    // eat the entire discovery timeout.
+                    match timeout(Duration::from_secs(3), probe).await {
+                        Ok(Ok(())) => {
+                            tracing::info!(
+                                node_id = %node_id,
+                                "Peer verified as Translator via get_status probe"
+                            );
+                            return Some(TranslatorInfo {
+                                node_id,
+                                sv1_host,
+                                // 0 indicates the port was not queried; call
+                                // `get_translator_sv1_address` for the authoritative value.
+                                sv1_port: 0,
+                            });
+                        }
+                        Ok(Err(_)) => {
+                            tracing::debug!(
+                                node_id = %node_id,
+                                "Peer is not a Translator, continuing discovery"
+                            );
+                            continue;
+                        }
+                        Err(_) => {
+                            tracing::debug!(
+                                node_id = %node_id,
+                                "Probe timed out (3s), skipping peer"
+                            );
+                            continue;
+                        }
+                    }
                 }
                 DiscoveryEvent::Expired { .. } => continue,
                 _ => continue,
