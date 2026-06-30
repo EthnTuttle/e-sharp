@@ -255,52 +255,73 @@ pub async fn discover_translator(timeout_ms: u32) -> Option<TranslatorInfo> {
 
 /// Query the SV1 listen address from a Translator by its Iroh NodeId.
 ///
-/// Connects to the Translator over Iroh RPC, requests its configuration,
-/// and extracts the SV1 (Stratum V1) host and port that Bitaxe miners
-/// should connect to.
+/// Connects to the Translator over Iroh RPC, requests its configuration via
+/// `get_config`, and extracts the SV1 (Stratum V1) host and port that Bitaxe
+/// miners should connect to.
+///
+/// NOTE: This is a byte-string RPC stub matching the pattern in `daemon.rs`.
+/// It will be replaced by the typed irpc `EhashTranslatorService::GetConfig`
+/// call once the Translator implements it.
 pub async fn get_translator_sv1_address(node_id: String) -> Result<(String, u16), Error> {
-    let client = IrohClient::new()
+    use tokio::time::{timeout, Duration};
+
+    let exchange = async {
+        let client = IrohClient::new()
+            .await
+            .map_err(|e| Error::Discovery(format!("Failed to create IrohClient: {e}")))?;
+
+        let endpoint_id: EndpointId = node_id
+            .parse()
+            .map_err(|e| {
+                Error::Discovery(format!("Invalid Translator node_id '{node_id}': {e}"))
+            })?;
+
+        tracing::info!(target = %endpoint_id, "Connecting to Translator to query SV1 address");
+
+        let conn = client
+            .connect(endpoint_id)
+            .await
+            .map_err(|e| Error::Discovery(format!("Failed to connect to Translator: {e}")))?;
+
+        let (mut send, mut recv) = conn
+            .open_bi()
+            .await
+            .map_err(|e| {
+                Error::Discovery(format!("Failed to open bi stream to Translator: {e}"))
+            })?;
+
+        // Request the Translator's config using the same RPC pattern as daemon.rs.
+        // Aligns with EhashTranslatorService::GetConfig.
+        send.write_all(b"get_config")
+            .await
+            .map_err(|e| Error::Discovery(format!("Failed to send config request: {e}")))?;
+
+        send.finish()
+            .map_err(|e| Error::Discovery(format!("Failed to finish send: {e}")))?;
+
+        let response_bytes = recv
+            .read_to_end(64 * 1024)
+            .await
+            .map_err(|e| Error::Discovery(format!("Failed to read config response: {e}")))?;
+
+        // The Translator responds with a JSON object containing host and port.
+        #[derive(Deserialize)]
+        struct Sv1AddressResponse {
+            host: String,
+            port: u16,
+        }
+
+        let response: Sv1AddressResponse = serde_json::from_slice(&response_bytes)
+            .map_err(|e| {
+                Error::Discovery(format!("Failed to parse config response: {e}"))
+            })?;
+
+        Ok((response.host, response.port))
+    };
+
+    timeout(Duration::from_secs(10), exchange)
         .await
-        .map_err(|e| Error::Discovery(format!("Failed to create IrohClient: {e}")))?;
-
-    let endpoint_id: EndpointId = node_id
-        .parse()
-        .map_err(|e| Error::Discovery(format!("Invalid Translator node_id '{node_id}': {e}")))?;
-
-    tracing::info!(target = %endpoint_id, "Connecting to Translator to query SV1 address");
-
-    let conn = client
-        .connect(endpoint_id)
-        .await
-        .map_err(|e| Error::Discovery(format!("Failed to connect to Translator: {e}")))?;
-
-    let (mut send, mut recv) = conn
-        .open_bi()
-        .await
-        .map_err(|e| Error::Discovery(format!("Failed to open bi stream to Translator: {e}")))?;
-
-    // Request the Translator's SV1 config using the same RPC pattern as daemon.rs.
-    send.write_all(b"get_sv1_address")
-        .await
-        .map_err(|e| Error::Discovery(format!("Failed to send SV1 address request: {e}")))?;
-
-    send.finish()
-        .map_err(|e| Error::Discovery(format!("Failed to finish send: {e}")))?;
-
-    let response_bytes = recv
-        .read_to_end(64 * 1024)
-        .await
-        .map_err(|e| Error::Discovery(format!("Failed to read SV1 address response: {e}")))?;
-
-    // The Translator responds with a JSON object containing host and port.
-    #[derive(Deserialize)]
-    struct Sv1AddressResponse {
-        host: String,
-        port: u16,
-    }
-
-    let response: Sv1AddressResponse = serde_json::from_slice(&response_bytes)
-        .map_err(|e| Error::Discovery(format!("Failed to parse SV1 address response: {e}")))?;
-
-    Ok((response.host, response.port))
+        .map_err(|_| {
+            Error::Discovery("Translator config request timed out after 10s".to_string())
+        })?
 }
