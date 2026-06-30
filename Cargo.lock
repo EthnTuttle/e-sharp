@@ -2616,6 +2616,8 @@ dependencies = [
  "ehash-iroh",
  "hex",
  "iroh",
+ "iroh-mdns-address-lookup",
+ "n0-future",
  "rand 0.8.5",
  "serde",
  "serde_json",

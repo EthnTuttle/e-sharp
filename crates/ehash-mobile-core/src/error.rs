@@ -17,6 +17,9 @@ pub enum Error {
     #[error("Daemon error: {0}")]
     Daemon(String),
 
+    #[error("Discovery error: {0}")]
+    Discovery(String),
+
     #[error("Serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
 }
