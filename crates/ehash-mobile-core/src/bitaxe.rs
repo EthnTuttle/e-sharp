@@ -3,6 +3,11 @@
 //! This module provides the data types needed to represent Bitaxe miners on
 //! the local network, and functions to discover an ehash Translator via
 //! Iroh's mDNS-based local address lookup.
+//!
+//! UniFFI `#[uniffi::export]` annotations will be added in Phase 2 when the
+//! Android build pipeline (cargo-ndk + AAR packaging) is established. The types
+//! are already structured to be UniFFI-compatible (simple structs with primitive
+//! fields, no lifetimes, no generics).
 
 use serde::{Deserialize, Serialize};
 
