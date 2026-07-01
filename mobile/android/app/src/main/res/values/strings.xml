@@ -17,4 +17,37 @@
     <string name="manual_ip_hint">IP address (e.g. 192.168.1.42)</string>
     <string name="connect">Connect</string>
     <string name="cancel">Cancel</string>
+    <string name="back">Back</string>
+
+    <!-- Translator Setup -->
+    <string name="setup_translator">Setup Translator</string>
+    <string name="setup_translator_hint">Point your Bitaxes to your ehash Translator for solo mining.</string>
+    <string name="translator_setup_title">Translator Setup</string>
+    <string name="translator_searching">Searching for ehash Translator on your network…</string>
+    <string name="translator_searching_hint">This may take up to 10 seconds.</string>
+    <string name="translator_not_found">Translator not found</string>
+    <string name="translator_not_found_hint">Make sure your ehash Translator is running on the same network, or scan its QR code to connect manually.</string>
+    <string name="translator_found">Translator found!</string>
+    <string name="translator_found_detail">Connected to %1$s:%2$d</string>
+    <string name="translator_error">Connection Error</string>
+    <string name="scan_qr_code">Scan QR Code</string>
+    <string name="retry_search">Search Again</string>
+
+    <!-- QR Scanner -->
+    <string name="scanner_title">Scan Translator QR</string>
+    <string name="scanner_hint">Point at the QR code shown on your ehash Translator setup page.</string>
+    <string name="camera_permission_denied">Camera permission is required to scan QR codes.</string>
+    <string name="grant_permission">Grant Permission</string>
+
+    <!-- Configure -->
+    <string name="configure_title">Configure Miners</string>
+    <string name="configure_translator_info">Translator</string>
+    <string name="configure_translator_address">%1$s:%2$d</string>
+    <string name="configure_all">Configure All</string>
+    <string name="configure">Configure</string>
+    <string name="status_configuring">Configuring…</string>
+    <string name="status_restarting">Restarting…</string>
+    <string name="status_ready">Ready</string>
+    <string name="retry">Retry</string>
+    <string name="done">Done</string>
 </resources>
