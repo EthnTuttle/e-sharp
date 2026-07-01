@@ -11,7 +11,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Discovers Bitaxe miners on the local network via mDNS/NSD.
@@ -36,10 +39,9 @@ class BitaxeDiscoveryService(
     private val _devices = MutableStateFlow<List<BitaxeDevice>>(emptyList())
     val devices: StateFlow<List<BitaxeDevice>> = _devices.asStateFlow()
 
-    private val discoveredIps = mutableSetOf<String>()
+    private val discoveredIps: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
-    @Volatile
-    private var isDiscovering = false
+    private val isDiscovering = AtomicBoolean(false)
 
     private val discoveryListener = object : NsdManager.DiscoveryListener {
         override fun onDiscoveryStarted(serviceType: String) {
@@ -61,26 +63,24 @@ class BitaxeDiscoveryService(
 
         override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
             Log.e(TAG, "NSD start discovery failed: error $errorCode")
-            isDiscovering = false
+            isDiscovering.set(false)
         }
 
         override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
             Log.e(TAG, "NSD stop discovery failed: error $errorCode")
-            isDiscovering = false
+            isDiscovering.set(false)
         }
     }
 
     fun startDiscovery() {
-        if (isDiscovering) return
+        if (!isDiscovering.compareAndSet(false, true)) return
         discoveredIps.clear()
         _devices.value = emptyList()
-        isDiscovering = true
         nsdManager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discoveryListener)
     }
 
     fun stopDiscovery() {
-        if (!isDiscovering) return
-        isDiscovering = false
+        if (!isDiscovering.compareAndSet(true, false)) return
         try {
             nsdManager.stopServiceDiscovery(discoveryListener)
         } catch (e: IllegalArgumentException) {
@@ -123,15 +123,16 @@ class BitaxeDiscoveryService(
         result.onSuccess { info ->
             if (info.isBitaxe) {
                 val device = info.toDevice(ip, port)
-                val current = _devices.value.toMutableList()
-                // Replace existing entry for same IP or add new
-                val existingIdx = current.indexOfFirst { it.ip == ip }
-                if (existingIdx >= 0) {
-                    current[existingIdx] = device
-                } else {
-                    current.add(device)
+                _devices.update { current ->
+                    val mutable = current.toMutableList()
+                    val existingIdx = mutable.indexOfFirst { it.ip == ip }
+                    if (existingIdx >= 0) {
+                        mutable[existingIdx] = device
+                    } else {
+                        mutable.add(device)
+                    }
+                    mutable.toList()
                 }
-                _devices.value = current.toList()
                 Log.d(TAG, "Bitaxe confirmed: ${device.hostname} (${device.model}) at $ip")
             }
         }

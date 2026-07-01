@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.pioneerhash.ehash.discovery.BitaxeDiscoveryService
 import com.pioneerhash.ehash.model.BitaxeDevice
 import com.pioneerhash.ehash.network.BitaxeApiClient
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,6 +29,8 @@ class DeviceListViewModel(application: Application) : AndroidViewModel(applicati
         apiClient = apiClient,
     )
 
+    private var autoStopJob: Job? = null
+
     private val _uiState = MutableStateFlow(DeviceListUiState())
     val uiState: StateFlow<DeviceListUiState> = _uiState.asStateFlow()
 
@@ -48,9 +51,8 @@ class DeviceListViewModel(application: Application) : AndroidViewModel(applicati
     fun startScan() {
         _uiState.update { it.copy(isScanning = true, error = null) }
         discoveryService.startDiscovery()
-
-        // Auto-stop after 15 seconds to avoid battery drain
-        viewModelScope.launch {
+        autoStopJob?.cancel()
+        autoStopJob = viewModelScope.launch {
             kotlinx.coroutines.delay(15_000)
             if (_uiState.value.isScanning) {
                 stopScan()
@@ -62,6 +64,7 @@ class DeviceListViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun stopScan() {
+        autoStopJob?.cancel()
         discoveryService.stopDiscovery()
         _uiState.update { it.copy(isScanning = false) }
     }
