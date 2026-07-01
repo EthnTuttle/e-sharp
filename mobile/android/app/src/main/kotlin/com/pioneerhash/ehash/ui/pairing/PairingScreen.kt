@@ -50,16 +50,16 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
 
     /**
      * Handle a scanned QR code payload for daemon pairing.
-     * Expected format: ehash://pair?node_id=<id>&pair_token=<token>
+     * Expected ADR-3 format: ehash://connect?ticket=<node_ticket>&pair=<token>
      */
     fun onQrScanned(rawValue: String) {
         val parsed = parsePairingUri(rawValue)
         if (parsed == null) {
-            _state.value = PairingState.Error("Invalid QR code. Expected an ehash://pair URI.")
+            _state.value = PairingState.Error("Invalid QR code. Expected an ehash://connect URI.")
             return
         }
 
-        val (nodeId, pairToken) = parsed
+        val (nodeId, _, pairToken) = parsed
         _state.value = PairingState.Connecting
 
         viewModelScope.launch {
@@ -106,24 +106,29 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /**
-     * Parse an ehash://pair URI.
-     * Expected format: ehash://pair?node_id=<id>&pair_token=<token>
-     * Returns Pair(nodeId, pairToken) or null if parsing fails.
+     * Parse an ehash://connect URI per ADR-3.
+     * Expected format: ehash://connect?ticket=<node_ticket>&pair=<token>
+     *
+     * Returns Triple(nodeId, ticket, pairToken) or null if parsing fails.
      */
-    private fun parsePairingUri(raw: String): Pair<String, String>? {
+    private fun parsePairingUri(raw: String): Triple<String, String, String>? {
         return try {
             val uri = Uri.parse(raw)
-            if (uri.scheme != "ehash" || uri.host != "pair") {
+            if (uri.scheme != "ehash" || uri.host != "connect") {
                 Log.d(TAG, "URI scheme/host mismatch: ${uri.scheme}://${uri.host}")
                 return null
             }
-            val nodeId = uri.getQueryParameter("node_id")
-            val pairToken = uri.getQueryParameter("pair_token")
-            if (nodeId.isNullOrBlank() || pairToken.isNullOrBlank()) {
-                Log.d(TAG, "Missing node_id or pair_token parameter")
+            val ticket = uri.getQueryParameter("ticket")
+            val pairToken = uri.getQueryParameter("pair")
+            if (ticket.isNullOrBlank() || pairToken.isNullOrBlank()) {
+                Log.d(TAG, "Missing ticket or pair parameter")
                 return null
             }
-            Pair(nodeId, pairToken)
+            // TODO: Decode the Iroh NodeTicket to extract the real NodeId.
+            // For now, use the first 16 chars of the ticket as a placeholder nodeId
+            // (matching TranslatorSetupViewModel's approach).
+            val nodeId = ticket.take(16)
+            Triple(nodeId, ticket, pairToken)
         } catch (e: Exception) {
             Log.d(TAG, "Failed to parse pairing URI: ${e.message}")
             null

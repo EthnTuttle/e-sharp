@@ -1,6 +1,8 @@
 package com.pioneerhash.ehash.daemon
 
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlin.random.Random
 
 /**
@@ -108,6 +110,54 @@ class DaemonConnection(private val nodeId: String) {
                 ),
             )
         )
+    }
+
+    /**
+     * Stream log lines from the daemon, optionally filtered by [filter] level.
+     *
+     * TODO: Replace with real StreamLogs RPC via UniFFI.
+     * Currently returns a simulated Flow emitting sample log lines.
+     */
+    fun streamLogs(filter: LogLevel? = null): Flow<LogLine> = flow {
+        val sampleMessages = listOf(
+            LogLine(System.currentTimeMillis() - 5000, LogLevel.Info, "Stratum connection established to pool.ehash.dev:3333"),
+            LogLine(System.currentTimeMillis() - 4500, LogLevel.Debug, "Received mining.notify job_id=a3f2"),
+            LogLine(System.currentTimeMillis() - 4000, LogLevel.Info, "New block template height=854321 diff=3.2T"),
+            LogLine(System.currentTimeMillis() - 3500, LogLevel.Debug, "Distributing work to 2 downstream channels"),
+            LogLine(System.currentTimeMillis() - 3000, LogLevel.Info, "Share accepted share_id=1248 diff=512"),
+            LogLine(System.currentTimeMillis() - 2500, LogLevel.Warn, "Channel 2 latency elevated: 340ms"),
+            LogLine(System.currentTimeMillis() - 2000, LogLevel.Info, "Token minting: 150 e# from tranche #0"),
+            LogLine(System.currentTimeMillis() - 1500, LogLevel.Debug, "Heartbeat sent to peer node"),
+            LogLine(System.currentTimeMillis() - 1000, LogLevel.Error, "Channel 2 reconnect failed (attempt 1/5)"),
+            LogLine(System.currentTimeMillis() - 500, LogLevel.Info, "Channel 2 reconnected successfully"),
+        )
+
+        for (line in sampleMessages) {
+            if (filter == null || line.level.ordinal >= filter.ordinal) {
+                emit(line)
+                delay(200)
+            }
+        }
+
+        // Simulate ongoing log stream
+        var counter = 0
+        while (true) {
+            delay(2000)
+            counter++
+            val level = when {
+                counter % 10 == 0 -> LogLevel.Warn
+                counter % 7 == 0 -> LogLevel.Debug
+                else -> LogLevel.Info
+            }
+            val msg = LogLine(
+                timestamp = System.currentTimeMillis(),
+                level = level,
+                message = "Share accepted share_id=${1248 + counter} diff=${Random.nextInt(256, 1024)}",
+            )
+            if (filter == null || msg.level.ordinal >= filter.ordinal) {
+                emit(msg)
+            }
+        }
     }
 
     /**

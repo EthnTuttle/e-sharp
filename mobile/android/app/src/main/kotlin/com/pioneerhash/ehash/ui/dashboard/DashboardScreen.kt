@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -27,6 +28,7 @@ import com.pioneerhash.ehash.daemon.KeysetState
 fun DashboardScreen(
     viewModel: DashboardViewModel = viewModel(),
     onNavigateBack: () -> Unit,
+    onNavigateToLogs: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
@@ -35,6 +37,12 @@ fun DashboardScreen(
             CenterAlignedTopAppBar(
                 title = { Text(stringResource(R.string.dashboard_title)) },
                 actions = {
+                    IconButton(onClick = onNavigateToLogs) {
+                        Icon(
+                            Icons.Default.List,
+                            contentDescription = stringResource(R.string.logs_button),
+                        )
+                    }
                     if (state.connectionState is ConnectionState.Error ||
                         state.connectionState is ConnectionState.Disconnected
                     ) {

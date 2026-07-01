@@ -43,3 +43,11 @@ data class TokenEvent(
     val keysetId: String,
     val trancheIndex: Int,
 )
+
+data class LogLine(
+    val timestamp: Long,
+    val level: LogLevel,
+    val message: String,
+)
+
+enum class LogLevel { Trace, Debug, Info, Warn, Error }

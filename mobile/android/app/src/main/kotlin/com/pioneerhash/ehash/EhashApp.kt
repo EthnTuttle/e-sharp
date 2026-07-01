@@ -19,6 +19,7 @@ import com.pioneerhash.ehash.ui.configure.ConfigureViewModel
 import com.pioneerhash.ehash.ui.dashboard.DashboardScreen
 import com.pioneerhash.ehash.ui.devices.DeviceListScreen
 import com.pioneerhash.ehash.ui.devices.DeviceListViewModel
+import com.pioneerhash.ehash.ui.logviewer.LogViewerScreen
 import com.pioneerhash.ehash.ui.pairing.PairingScreen
 import com.pioneerhash.ehash.ui.pairing.PairingViewModel
 import com.pioneerhash.ehash.ui.scanner.QrScannerScreen
@@ -143,6 +144,17 @@ fun EhashApp() {
 
         composable("dashboard") {
             DashboardScreen(
+                onNavigateBack = {
+                    navController.popBackStack()
+                },
+                onNavigateToLogs = {
+                    navController.navigate("logs")
+                },
+            )
+        }
+
+        composable("logs") {
+            LogViewerScreen(
                 onNavigateBack = {
                     navController.popBackStack()
                 },

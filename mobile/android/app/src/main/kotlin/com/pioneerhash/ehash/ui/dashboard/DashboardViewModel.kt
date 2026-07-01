@@ -7,6 +7,7 @@ import com.pioneerhash.ehash.daemon.DaemonConnection
 import com.pioneerhash.ehash.daemon.DaemonStore
 import com.pioneerhash.ehash.daemon.MiningStatus
 import com.pioneerhash.ehash.daemon.TokenBalance
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,6 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlin.math.min
 import kotlin.random.Random
 
@@ -194,12 +196,14 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
 
     /**
      * Disconnect and clean up when ViewModel is cleared.
+     * Note: viewModelScope is already cancelled when onCleared() runs,
+     * so we use runBlocking on Dispatchers.IO for the lightweight disconnect call.
      */
     override fun onCleared() {
         super.onCleared()
         refreshJob?.cancel()
         connectJob?.cancel()
-        viewModelScope.launch {
+        runBlocking(Dispatchers.IO) {
             connection?.disconnect()
         }
     }
