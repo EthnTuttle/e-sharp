@@ -163,4 +163,33 @@
     <string name="notification_token_received_body">Received %1$d e# tokens (tranche #%2$d)</string>
     <string name="notification_keyset_state_title">Keyset State Change</string>
     <string name="notification_keyset_state_body">Keyset %1$s moved to %2$s state</string>
+
+    <!-- Settings -->
+    <string name="settings_daemon_section">Paired Daemon</string>
+    <string name="settings_no_daemon">No daemon paired</string>
+    <string name="settings_unpair">Unpair</string>
+    <string name="settings_unpair_title">Unpair Daemon</string>
+    <string name="settings_unpair_confirm">Are you sure you want to unpair from this daemon? You will need to scan the QR code again to reconnect.</string>
+    <string name="settings_auto_melt_section">Auto-Melt</string>
+    <string name="settings_worker_section">Worker Name</string>
+    <string name="settings_worker_template_label">Worker name template</string>
+    <string name="settings_worker_template_hint">Use {hostname} for the Bitaxe hostname suffix</string>
+    <string name="settings_theme_section">Theme</string>
+    <string name="settings_theme_system">System</string>
+    <string name="settings_theme_dark">Dark</string>
+    <string name="settings_theme_light">Light</string>
+    <string name="settings_about_section">About</string>
+    <string name="settings_devices_count">Bitaxe devices</string>
+    <string name="settings_app_version">App version</string>
+    <string name="settings_reset_app">Reset App</string>
+    <string name="settings_reset_title">Reset App</string>
+    <string name="settings_reset_confirm">This will erase all app data including daemon pairing, wallet settings, and preferences. This cannot be undone.</string>
+
+    <!-- Error States -->
+    <string name="error_device_unreachable_title">%1$s unreachable</string>
+    <string name="error_device_unreachable_hint">Check that the device is powered on and connected to WiFi.</string>
+    <string name="error_wifi_disconnected">WiFi disconnected. Mining devices may not be reachable.</string>
+    <string name="error_daemon_disconnected_title">Daemon Disconnected</string>
+    <string name="error_daemon_disconnected_hint">Attempting to reconnect...</string>
+    <string name="error_offline_balance">Balance may be outdated</string>
 </resources>
