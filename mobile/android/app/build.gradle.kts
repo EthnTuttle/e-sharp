@@ -60,4 +60,7 @@ dependencies {
 
     // Networking
     implementation(libs.okhttp)
+
+    // Encrypted storage
+    implementation(libs.androidx.security.crypto)
 }
