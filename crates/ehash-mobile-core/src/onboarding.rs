@@ -1,4 +1,18 @@
+use ehash_core::EhashPubkey;
+
 use crate::error::Error;
+
+/// Generate a new secp256k1 keypair and return the public key as a bech32m "hpub1" string.
+#[uniffi::export]
+pub fn generate_hpub() -> String {
+    let secret = k256::SecretKey::random(&mut rand::thread_rng());
+    let pubkey_point = secret.public_key();
+    let sec1_bytes = pubkey_point.to_sec1_bytes();
+    let mut bytes = [0u8; 33];
+    bytes.copy_from_slice(&sec1_bytes);
+    let ehash_pubkey = EhashPubkey::new(bytes).expect("compressed pubkey is always valid");
+    ehash_pubkey.to_bech32()
+}
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ConnectPayload {

@@ -10,9 +10,11 @@ crate-type = ["lib", "cdylib"]
 name = "ehash_mobile_core"
 
 [dependencies]
+ehash-core = { workspace = true }
 ehash-iroh = { workspace = true }
 iroh = { version = "1.0.0-rc.1", default-features = false }
 iroh-mdns-address-lookup = "0.4"
+k256 = { version = "0.13", features = ["ecdsa"] }
 n0-future = "0.3"
 uniffi = { version = "0.28", features = ["tokio"] }
 tokio = { workspace = true }
