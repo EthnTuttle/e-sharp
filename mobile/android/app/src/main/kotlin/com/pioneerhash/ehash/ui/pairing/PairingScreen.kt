@@ -1,7 +1,6 @@
 package com.pioneerhash.ehash.ui.pairing
 
 import android.app.Application
-import android.net.Uri
 import android.util.Log
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -22,6 +21,7 @@ import com.pioneerhash.ehash.R
 import com.pioneerhash.ehash.daemon.DaemonConnection
 import com.pioneerhash.ehash.daemon.DaemonInfo
 import com.pioneerhash.ehash.daemon.DaemonStore
+import com.pioneerhash.ehash.daemon.EhashRustBridge
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -73,8 +73,7 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
                 return@launch
             }
 
-            // TODO: Generate real hpub from device keystore
-            val hpub = "stub_hpub_${System.currentTimeMillis()}"
+            val hpub = EhashRustBridge.generateHpub()
             val pairResult = connection.pair(pairToken, hpub)
 
             if (pairResult.isSuccess) {
@@ -106,33 +105,27 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /**
-     * Parse an ehash://connect URI per ADR-3.
-     * Expected format: ehash://connect?ticket=<node_ticket>&pair=<token>
+     * Parse an ehash://connect QR code string via UniFFI Rust bindings.
+     *
+     * Delegates to EhashRustBridge.parseConnectQr() which handles the full
+     * ehash://connect URI format per ADR-3, then decodes the embedded node ticket.
      *
      * Returns Triple(nodeId, ticket, pairToken) or null if parsing fails.
      */
     private fun parsePairingUri(raw: String): Triple<String, String, String>? {
-        return try {
-            val uri = Uri.parse(raw)
-            if (uri.scheme != "ehash" || uri.host != "connect") {
-                Log.d(TAG, "URI scheme/host mismatch: ${uri.scheme}://${uri.host}")
-                return null
-            }
-            val ticket = uri.getQueryParameter("ticket")
-            val pairToken = uri.getQueryParameter("pair")
-            if (ticket.isNullOrBlank() || pairToken.isNullOrBlank()) {
-                Log.d(TAG, "Missing ticket or pair parameter")
-                return null
-            }
-            // TODO: Decode the Iroh NodeTicket to extract the real NodeId.
-            // For now, use the first 16 chars of the ticket as a placeholder nodeId
-            // (matching TranslatorSetupViewModel's approach).
-            val nodeId = ticket.take(16)
-            Triple(nodeId, ticket, pairToken)
-        } catch (e: Exception) {
-            Log.d(TAG, "Failed to parse pairing URI: ${e.message}")
-            null
+        val parsed = EhashRustBridge.parseConnectQr(raw)
+        if (parsed.isFailure) {
+            Log.d(TAG, "QR parse failed: ${parsed.exceptionOrNull()?.message}")
+            return null
         }
+        val payload = parsed.getOrThrow()
+        val decoded = EhashRustBridge.decodeNodeTicket(payload.nodeTicket)
+        if (decoded.isFailure) {
+            Log.d(TAG, "Ticket decode failed: ${decoded.exceptionOrNull()?.message}")
+            return null
+        }
+        val nodeId = decoded.getOrThrow().nodeId
+        return Triple(nodeId, payload.nodeTicket, payload.pairToken)
     }
 }
 

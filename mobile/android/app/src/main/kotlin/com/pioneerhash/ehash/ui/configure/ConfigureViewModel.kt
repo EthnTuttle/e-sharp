@@ -3,6 +3,7 @@ package com.pioneerhash.ehash.ui.configure
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.pioneerhash.ehash.daemon.EhashRustBridge
 import com.pioneerhash.ehash.model.BitaxeDevice
 import com.pioneerhash.ehash.network.BitaxeApiClient
 import kotlinx.coroutines.delay
@@ -40,12 +41,10 @@ class ConfigureViewModel : ViewModel() {
         private const val TAG = "ConfigureVM"
         private const val POLL_INTERVAL_MS = 2_000L
         private const val MAX_POLL_ATTEMPTS = 15
-        // TODO: This placeholder will be replaced by the actual hpub derived from
-        // ehash-mobile-core onboarding (wallet key generation via UniFFI).
-        private const val HPUB_PLACEHOLDER = "hpub1placeholder"
     }
 
     private val apiClient = BitaxeApiClient()
+    private val hpub: String by lazy { EhashRustBridge.generateHpub() }
 
     private val _uiState = MutableStateFlow(ConfigureUiState())
     val uiState: StateFlow<ConfigureUiState> = _uiState.asStateFlow()
@@ -97,7 +96,7 @@ class ConfigureViewModel : ViewModel() {
         val settings = mapOf<String, Any>(
             "stratumURL" to translatorIp,
             "stratumPort" to translatorPort,
-            "stratumUser" to "$HPUB_PLACEHOLDER.${device.hostname}",
+            "stratumUser" to "$hpub.${device.hostname}",
             "stratumPassword" to "x",
         )
 

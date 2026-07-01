@@ -1,11 +1,10 @@
 package com.pioneerhash.ehash.ui.translator
 
-import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.pioneerhash.ehash.daemon.EhashRustBridge
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,20 +35,23 @@ class TranslatorSetupViewModel : ViewModel() {
     private var discoveryJob: Job? = null
 
     /**
-     * Start searching for the ehash Translator on the local network.
-     *
-     * TODO: Replace this simulated delay with actual Iroh mDNS discovery via
-     * ehash-mobile-core UniFFI bindings. The real implementation will use
-     * iroh_net::discovery::mdns to find the Translator's NodeId and derive
-     * the connection endpoint.
+     * Start searching for the ehash Translator on the local network via mDNS.
+     * Uses the UniFFI-bound Rust discovery function with a configurable timeout.
      */
     fun startDiscovery() {
         discoveryJob?.cancel()
         _state.value = TranslatorState.Searching
         discoveryJob = viewModelScope.launch {
-            delay(DISCOVERY_TIMEOUT_MS)
-            // Simulated: Translator not found after timeout
-            _state.value = TranslatorState.NotFound
+            val info = EhashRustBridge.discoverTranslator(DISCOVERY_TIMEOUT_MS)
+            if (info != null) {
+                _state.value = TranslatorState.Found(
+                    translatorIp = info.sv1Host,
+                    translatorPort = info.sv1Port.toInt(),
+                    nodeId = info.nodeId,
+                )
+            } else {
+                _state.value = TranslatorState.NotFound
+            }
         }
     }
 
@@ -86,45 +88,27 @@ class TranslatorSetupViewModel : ViewModel() {
     }
 
     /**
-     * Parse an ehash://connect URI.
+     * Parse an ehash://connect QR code string via UniFFI Rust bindings.
      *
-     * Expected format: ehash://connect?ticket=<node_ticket>&pair=<token>
+     * Delegates to EhashRustBridge.parseConnectQr() which handles the full
+     * ehash://connect URI format, then decodes the embedded node ticket to
+     * extract the real NodeId.
      *
-     * The node_ticket encodes the Translator's connection info. For now we extract
-     * a placeholder IP/port from it. In production the Iroh ticket contains the
-     * NodeId + addressing info that the Rust layer will resolve.
-     *
-     * Returns Triple(ip, port, nodeId) or null if parsing fails.
+     * Returns Triple(nodeId, port, nodeId) or null if parsing fails.
      */
     private fun parseEhashUri(raw: String): Triple<String, Int, String>? {
-        return try {
-            val uri = Uri.parse(raw)
-            if (uri.scheme != "ehash" || uri.host != "connect") {
-                Log.d(TAG, "URI scheme/host mismatch")
-                return null
-            }
-            val ticket = uri.getQueryParameter("ticket")
-            if (ticket.isNullOrBlank()) {
-                Log.d(TAG, "Missing ticket parameter")
-                return null
-            }
-            // pair token is captured but NOT logged for security
-            val pair = uri.getQueryParameter("pair")
-            if (pair.isNullOrBlank()) {
-                Log.d(TAG, "Missing pair parameter")
-                return null
-            }
-
-            // TODO: In production, decode the Iroh node ticket to extract the actual
-            // NodeId and relay/direct addresses. For now, we treat the ticket as a
-            // simple base64-encoded placeholder and use a default local address.
-            // The Rust UniFFI binding `ehash_core::decode_ticket(ticket)` will return
-            // the resolved IP, port, and NodeId.
-            val nodeId = ticket.take(16) // placeholder: first 16 chars as nodeId
-            Triple("192.168.1.1", DEFAULT_TRANSLATOR_PORT, nodeId)
-        } catch (e: Exception) {
-            Log.d(TAG, "Failed to parse QR URI: ${e.message}")
-            null
+        val parsed = EhashRustBridge.parseConnectQr(raw)
+        if (parsed.isFailure) {
+            Log.d(TAG, "QR parse failed: ${parsed.exceptionOrNull()?.message}")
+            return null
         }
+        val payload = parsed.getOrThrow()
+        val decoded = EhashRustBridge.decodeNodeTicket(payload.nodeTicket)
+        if (decoded.isFailure) {
+            Log.d(TAG, "Ticket decode failed: ${decoded.exceptionOrNull()?.message}")
+            return null
+        }
+        val nodeId = decoded.getOrThrow().nodeId
+        return Triple(nodeId, DEFAULT_TRANSLATOR_PORT, nodeId)
     }
 }
