@@ -44,6 +44,12 @@ data class TokenEvent(
     val trancheIndex: Int,
 )
 
+data class MeltResult(
+    val state: String, // "paid", "pending", "failed"
+    val satAmount: Long,
+    val paymentPreimage: String?,
+)
+
 data class LogLine(
     val timestamp: Long,
     val level: LogLevel,
