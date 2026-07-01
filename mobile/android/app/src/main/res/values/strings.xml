@@ -50,4 +50,47 @@
     <string name="status_ready">Ready</string>
     <string name="retry">Retry</string>
     <string name="done">Done</string>
+
+    <!-- Daemon Pairing -->
+    <string name="pairing_title">Pair with Daemon</string>
+    <string name="pairing_prompt">Pair with your ehash daemon</string>
+    <string name="pairing_hint">Scan the QR code shown on your ehash daemon to link this device.</string>
+    <string name="scan_daemon_qr">Scan Daemon QR</string>
+    <string name="pairing_connecting">Connecting to daemon…</string>
+    <string name="pairing_success">Paired successfully!</string>
+    <string name="pairing_success_detail">Connected to %1$s</string>
+    <string name="pairing_error">Pairing Failed</string>
+
+    <!-- Dashboard -->
+    <string name="dashboard_title">Mining Dashboard</string>
+    <string name="reconnect">Reconnect</string>
+    <string name="status_connected">Connected</string>
+    <string name="status_connecting">Connecting…</string>
+    <string name="status_disconnected">Disconnected</string>
+    <string name="status_error">Error</string>
+    <string name="mining_stats_title">Mining Stats</string>
+    <string name="waiting_for_data">Waiting for data…</string>
+    <string name="total_hashrate">Total Hashrate</string>
+    <string name="hashrate_value_gh">%.1f GH/s</string>
+    <string name="shares_label">Shares</string>
+    <string name="shares_value">%1$d / %2$d</string>
+    <string name="uptime_label">Uptime</string>
+    <string name="mode_label">Mode</string>
+    <string name="workers_title">Workers</string>
+    <string name="shares_accepted_short">%1$d accepted</string>
+    <string name="token_balance_title">Token Balance</string>
+    <string name="estimated_sats_label">Estimated sats</string>
+    <string name="sats_value">%1$d sats</string>
+    <string name="total_ehash_label">Total e#</string>
+    <string name="ehash_value">%1$d e#</string>
+    <string name="tranches_label">Tranches</string>
+    <string name="tranche_entry">#%1$d (%2$s)</string>
+
+    <!-- Log Viewer -->
+    <string name="logs_title">Daemon Logs</string>
+    <string name="logs_button">Logs</string>
+    <string name="log_filter_all">All</string>
+    <string name="log_filter_info">Info</string>
+    <string name="log_filter_warn">Warn</string>
+    <string name="log_filter_error">Error</string>
 </resources>
