@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">e#</string>
+    <string name="device_list_title">Bitaxe Miners</string>
+    <string name="refresh">Refresh</string>
+    <string name="add_device">Add device</string>
+    <string name="scanning_message">Scanning for Bitaxe miners on your network…</string>
+    <string name="no_devices_message">No devices found.</string>
+    <string name="no_devices_hint">Make sure you\'re on the same WiFi network as your Bitaxe.</string>
+    <string name="empty_state_message">Tap refresh to scan for miners.</string>
+    <string name="hashrate_label">Hashrate</string>
+    <string name="temp_label">Temp</string>
+    <string name="temp_value">%.1f°C</string>
+    <string name="best_diff_label">Best</string>
+    <string name="pool_label">Pool: %1$s</string>
+    <string name="manual_ip_title">Add Device Manually</string>
+    <string name="manual_ip_hint">IP address (e.g. 192.168.1.42)</string>
+    <string name="connect">Connect</string>
+    <string name="cancel">Cancel</string>
+</resources>
