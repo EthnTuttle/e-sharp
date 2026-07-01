@@ -1,7 +1,5 @@
 package com.pioneerhash.ehash
 
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
@@ -13,7 +11,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -35,6 +32,7 @@ import com.pioneerhash.ehash.ui.logviewer.LogViewerScreen
 import com.pioneerhash.ehash.ui.pairing.PairingScreen
 import com.pioneerhash.ehash.ui.pairing.PairingViewModel
 import com.pioneerhash.ehash.ui.scanner.QrScannerScreen
+import com.pioneerhash.ehash.ui.settings.SettingsScreen
 import com.pioneerhash.ehash.ui.translator.TranslatorSetupScreen
 import com.pioneerhash.ehash.ui.translator.TranslatorSetupViewModel
 import com.pioneerhash.ehash.ui.wallet.BackupScreen
@@ -259,35 +257,22 @@ fun EhashApp() {
                 )
             }
 
-            // Settings placeholder
+            // Settings
             composable("settings") {
-                SettingsPlaceholder()
+                SettingsScreen(
+                    onUnpaired = {
+                        navController.navigate("devices") {
+                            popUpTo(0) { inclusive = true }
+                        }
+                    },
+                    onReset = {
+                        navController.navigate("devices") {
+                            popUpTo(0) { inclusive = true }
+                        }
+                    },
+                )
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SettingsPlaceholder() {
-    Scaffold(
-        topBar = {
-            CenterAlignedTopAppBar(
-                title = { Text(stringResource(R.string.nav_settings)) },
-            )
-        }
-    ) { padding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = stringResource(R.string.settings_placeholder),
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}

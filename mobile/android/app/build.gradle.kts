@@ -16,9 +16,26 @@ android {
         versionName = "0.1.0"
     }
 
+    signingConfigs {
+        create("release") {
+            val keystorePath = System.getenv("EHASH_KEYSTORE_PATH") ?: ""
+            if (keystorePath.isNotBlank()) {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("EHASH_KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("EHASH_KEY_ALIAS") ?: "ehash"
+                keyPassword = System.getenv("EHASH_KEY_PASSWORD") ?: ""
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            val keystorePath = System.getenv("EHASH_KEYSTORE_PATH") ?: ""
+            if (keystorePath.isNotBlank()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

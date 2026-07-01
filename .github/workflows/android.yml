@@ -1,0 +1,38 @@
+name: Android Build
+on:
+  push:
+    paths: ['mobile/android/**', 'crates/ehash-mobile-core/**']
+  pull_request:
+    paths: ['mobile/android/**', 'crates/ehash-mobile-core/**']
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_NDK_HOME: /usr/local/lib/android/sdk/ndk/26.1.10909125
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Install Android NDK
+        run: sdkmanager --install "ndk;26.1.10909125"
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk
+      - name: Build Rust libraries
+        run: bash scripts/build-android.sh
+      - name: Build APK
+        working-directory: mobile/android
+        run: ./gradlew assembleDebug
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ehash-debug-apk
+          path: mobile/android/app/build/outputs/apk/debug/*.apk
