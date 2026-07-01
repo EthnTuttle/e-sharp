@@ -175,6 +175,36 @@ fun OfflineBalanceNote(
 }
 
 /**
+ * Card shown when the Translator connection is lost (distinct from daemon disconnect).
+ * Offers a button to re-run the setup wizard.
+ */
+@Composable
+fun TranslatorDisconnectedCard(
+    onRetrySetup: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(stringResource(R.string.translator_disconnected_title), style = MaterialTheme.typography.titleSmall)
+                Text(stringResource(R.string.translator_disconnected_message), style = MaterialTheme.typography.bodySmall)
+            }
+            TextButton(onClick = onRetrySetup) {
+                Text(stringResource(R.string.reconnect))
+            }
+        }
+    }
+}
+
+/**
  * Observes WiFi connectivity via ConnectivityManager and returns current state.
  */
 @Composable

@@ -41,6 +41,7 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
     private val daemonStore = DaemonStore(application)
     private val walletStore = WalletStore(application)
     private val notificationManager = EhashNotificationManager(application)
+    private val offlineCache = com.pioneerhash.ehash.daemon.OfflineCache(application)
 
     private val _uiState = MutableStateFlow(WalletUiState())
     val uiState: StateFlow<WalletUiState> = _uiState.asStateFlow()
@@ -107,6 +108,8 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
                     error = null,
                 )
             }
+            // Cache balance for offline use
+            offlineCache.cacheTokenBalance(balance)
             // Notify on keyset state transitions
             for (tranche in balance.tranches) {
                 val previousState = notifiedKeysetStates[tranche.trancheIndex]
@@ -120,9 +123,12 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
             }
             checkAutoMelt(conn, balance)
         } else {
+            // Fall back to cached balance when daemon is unreachable
+            val cached = offlineCache.getCachedTokenBalance()
             _uiState.update {
                 it.copy(
                     isLoading = false,
+                    balance = cached ?: it.balance,
                     error = result.exceptionOrNull()?.message ?: "Failed to fetch balance",
                 )
             }

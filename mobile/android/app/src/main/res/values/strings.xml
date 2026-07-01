@@ -192,4 +192,8 @@
     <string name="error_daemon_disconnected_title">Daemon Disconnected</string>
     <string name="error_daemon_disconnected_hint">Attempting to reconnect...</string>
     <string name="error_offline_balance">Balance may be outdated</string>
+
+    <!-- Translator Disconnected -->
+    <string name="translator_disconnected_title">Translator Disconnected</string>
+    <string name="translator_disconnected_message">Lost connection to the ehash Translator. Mining may have stopped.</string>
 </resources>
