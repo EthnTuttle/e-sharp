@@ -57,7 +57,10 @@ class BitaxeApiClient {
                     .build()
 
                 client.newCall(request).execute().use { response ->
-                    response.isSuccessful
+                    if (!response.isSuccessful) {
+                        error("HTTP ${response.code} from $ip:$port")
+                    }
+                    true
                 }
             }
         }
@@ -74,7 +77,10 @@ class BitaxeApiClient {
                     .build()
 
                 client.newCall(request).execute().use { response ->
-                    response.isSuccessful
+                    if (!response.isSuccessful) {
+                        error("HTTP ${response.code} from $ip:$port")
+                    }
+                    true
                 }
             }
         }

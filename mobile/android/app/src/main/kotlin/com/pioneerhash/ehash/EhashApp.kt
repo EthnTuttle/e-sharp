@@ -73,11 +73,13 @@ fun EhashApp() {
         }
 
         composable("scanner") {
-            val translatorViewModel: TranslatorSetupViewModel = viewModel(
-                viewModelStoreOwner = remember(navController) {
-                    navController.getBackStackEntry("translator-setup")
-                }
-            )
+            val translatorViewModel: TranslatorSetupViewModel = try {
+                val backStackEntry = navController.getBackStackEntry("translator-setup")
+                viewModel(viewModelStoreOwner = backStackEntry)
+            } catch (e: IllegalArgumentException) {
+                // Fallback: create a local ViewModel (scan result will be lost but app won't crash)
+                viewModel()
+            }
             QrScannerScreen(
                 onQrScanned = { rawValue ->
                     translatorViewModel.onQrScanned(rawValue)

@@ -123,7 +123,8 @@ private fun CameraPermissionDenied(onRetry: () -> Unit) {
 private fun CameraPreviewWithAnalysis(onQrScanned: (String) -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var scanned by remember { mutableStateOf(false) }
+    val hasScanned = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
 
     AndroidView(
         factory = { ctx ->
@@ -143,11 +144,10 @@ private fun CameraPreviewWithAnalysis(onQrScanned: (String) -> Unit) {
                     .build()
                     .also {
                         it.setAnalyzer(Executors.newSingleThreadExecutor()) { imageProxy ->
-                            if (!scanned) {
+                            if (!hasScanned.get()) {
                                 val result = decodeQrFromImage(imageProxy)
-                                if (result != null) {
-                                    scanned = true
-                                    onQrScanned(result)
+                                if (result != null && hasScanned.compareAndSet(false, true)) {
+                                    mainHandler.post { onQrScanned(result) }
                                 }
                             }
                             imageProxy.close()
