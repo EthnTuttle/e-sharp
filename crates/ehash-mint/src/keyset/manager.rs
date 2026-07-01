@@ -89,24 +89,37 @@ impl KeysetLifecycleManager {
         &self.store
     }
 
-    /// Initialize with an existing active keyset.
-    /// Called at startup if there's already a CDK keyset.
-    pub async fn initialize_active_keyset(&self, keyset_id: KeysetId) -> Result<(), ManagerError> {
-        // Check if we already have this keyset
-        if let Some(existing) = self.store.get(&keyset_id).await {
-            info!(
-                keyset_id = %keyset_id,
-                state = %existing.state.name(),
-                "Found existing keyset lifecycle"
-            );
-            return Ok(());
+    /// Initialize active keysets — one per configured tranche.
+    /// Called at startup. Skips any tranche that already has an active keyset.
+    /// The provided `first_keyset_id` is used for tranche 0; additional tranches
+    /// are created via `rotate_cdk_keyset()`.
+    pub async fn initialize_active_keysets(&self, first_keyset_id: KeysetId) -> Result<(), ManagerError> {
+        let num_tranches = self.tranches.len().max(1);
+
+        for tranche_idx in 0..num_tranches {
+            // Skip if this tranche already has an active keyset
+            if let Some(existing) = self.store.get_active_for_tranche(tranche_idx).await {
+                info!(
+                    keyset_id = %existing.keyset_id,
+                    tranche_index = tranche_idx,
+                    state = %existing.state.name(),
+                    "Found existing keyset lifecycle for tranche"
+                );
+                continue;
+            }
+
+            let keyset_id = if tranche_idx == 0 {
+                first_keyset_id.clone()
+            } else {
+                self.rotate_cdk_keyset().await?
+            };
+
+            let lifecycle = KeysetLifecycle::new_active(keyset_id.clone(), tranche_idx);
+            self.store.upsert(lifecycle).await?;
+
+            info!(keyset_id = %keyset_id, tranche_index = tranche_idx, "Initialized active keyset lifecycle for tranche");
         }
 
-        // Create new active lifecycle
-        let lifecycle = KeysetLifecycle::new_active(keyset_id.clone(), 0);
-        self.store.upsert(lifecycle).await?;
-
-        info!(keyset_id = %keyset_id, "Initialized active keyset lifecycle");
         Ok(())
     }
 
@@ -155,9 +168,9 @@ impl KeysetLifecycleManager {
         Ok(total)
     }
 
-    /// Handle a block found event - rotate keyset and enter calculating state.
+    /// Handle a block found event - rotate all active tranche keysets and enter calculating state.
     ///
-    /// Returns the ID of the new active keyset.
+    /// Returns the ID of the first new active keyset (tranche 0).
     pub async fn handle_block_found(
         &self,
         block_hash: [u8; 32],
@@ -171,64 +184,72 @@ impl KeysetLifecycleManager {
             "Handling block found event"
         );
 
-        // Get current active keyset
-        let mut active = self
-            .store
-            .get_active()
-            .await
-            .ok_or(ManagerError::NoActiveKeyset)?;
-
-        let old_keyset_id = active.keyset_id.clone();
-
-        // Transition to calculating
-        active.transition_to_calculating_block(block_hash, prev_hash, found_at_height)?;
-        self.store.update(active).await?;
-
-        info!(
-            keyset_id = %old_keyset_id,
-            "Transitioned keyset to Calculating (block found)"
-        );
-
-        // Rotate CDK keyset to create new active
-        let new_keyset_id = self.rotate_cdk_keyset().await?;
-
-        // Guard: if CDK returns the same keyset ID (can happen when two blocks are found in
-        // rapid succession and CDK hasn't advanced its derivation index yet), skip the upsert.
-        // Without this guard, upsert would overwrite the just-set Calculating state back to Active.
-        if new_keyset_id == old_keyset_id {
-            warn!(
-                keyset_id = %old_keyset_id,
-                "CDK returned same keyset ID for rotation — skipping new Active lifecycle \
-                 to preserve Calculating state"
-            );
-            return Ok(new_keyset_id);
+        let actives = self.store.get_all_active().await;
+        if actives.is_empty() {
+            return Err(ManagerError::NoActiveKeyset);
         }
 
-        // Create lifecycle for new keyset
-        let new_lifecycle = KeysetLifecycle::new_active(new_keyset_id.clone(), 0);
-        self.store.upsert(new_lifecycle).await?;
+        let mut first_new_id = None;
 
-        info!(
-            old_keyset_id = %old_keyset_id,
-            new_keyset_id = %new_keyset_id,
-            "Keyset rotation complete"
-        );
+        for mut active in actives {
+            let old_keyset_id = active.keyset_id.clone();
+            let tranche_idx = active.tranche_index;
 
-        Ok(new_keyset_id)
+            active.transition_to_calculating_block(block_hash, prev_hash, found_at_height)?;
+            self.store.update(active).await?;
+
+            info!(
+                keyset_id = %old_keyset_id,
+                tranche_index = tranche_idx,
+                "Transitioned keyset to Calculating (block found)"
+            );
+
+            let new_keyset_id = self.rotate_cdk_keyset().await?;
+
+            // Guard: if CDK returns the same keyset ID, skip to preserve Calculating state.
+            if new_keyset_id == old_keyset_id {
+                warn!(
+                    keyset_id = %old_keyset_id,
+                    "CDK returned same keyset ID for rotation — skipping new Active lifecycle \
+                     to preserve Calculating state"
+                );
+                if first_new_id.is_none() {
+                    first_new_id = Some(new_keyset_id);
+                }
+                continue;
+            }
+
+            let new_lifecycle = KeysetLifecycle::new_active(new_keyset_id.clone(), tranche_idx);
+            self.store.upsert(new_lifecycle).await?;
+
+            debug!(
+                old_keyset_id = %old_keyset_id,
+                new_keyset_id = %new_keyset_id,
+                tranche_index = tranche_idx,
+                "Tranche rotated on block found"
+            );
+
+            if first_new_id.is_none() {
+                first_new_id = Some(new_keyset_id);
+            }
+        }
+
+        let result_id = first_new_id.ok_or(ManagerError::NoActiveKeyset)?;
+        info!(new_keyset_id = %result_id, "Block found rotation complete");
+        Ok(result_id)
     }
 
-    /// Handle an LN payment event - rotate keyset and enter calculating state.
+    /// Handle an LN payment event - rotate all active tranche keysets and enter calculating state.
     ///
     /// Any incoming BOLT12 payment triggers keyset rotation, regardless of amount.
-    /// The payment amount determines the ehash:sat ratio for the keyset entering Melting.
+    /// The payment amount determines the ehash:sat ratio for the keysets entering Melting.
     ///
-    /// Returns the ID of the new active keyset.
+    /// Returns the ID of the first new active keyset (tranche 0).
     pub async fn handle_ln_payment(
         &self,
         payment_hash: [u8; 32],
         amount_sats: u64,
     ) -> Result<Option<KeysetId>, ManagerError> {
-        // Any payment triggers rotation (no threshold)
         if amount_sats == 0 {
             debug!("Zero-amount payment, not rotating");
             return Ok(None);
@@ -240,42 +261,47 @@ impl KeysetLifecycleManager {
             "Handling LN payment event - triggering keyset rotation"
         );
 
-        // Get current active keyset
-        let mut active = self
-            .store
-            .get_active()
-            .await
-            .ok_or(ManagerError::NoActiveKeyset)?;
+        let actives = self.store.get_all_active().await;
+        if actives.is_empty() {
+            return Err(ManagerError::NoActiveKeyset);
+        }
 
-        let old_keyset_id = active.keyset_id.clone();
+        let mut first_new_id = None;
 
-        // Transition to calculating
-        active.transition_to_calculating_ln(payment_hash, amount_sats)?;
-        self.store.update(active.clone()).await?;
+        for mut active in actives {
+            let old_keyset_id = active.keyset_id.clone();
+            let tranche_idx = active.tranche_index;
 
-        info!(
-            keyset_id = %old_keyset_id,
-            "Transitioned keyset to Calculating (LN payment)"
-        );
+            active.transition_to_calculating_ln(payment_hash, amount_sats)?;
+            self.store.update(active).await?;
 
-        // For LN payments, we can immediately calculate the ratio and transition to melting
-        // since we already know the amount
-        self.transition_to_melting(&old_keyset_id, amount_sats).await?;
+            info!(
+                keyset_id = %old_keyset_id,
+                tranche_index = tranche_idx,
+                "Transitioned keyset to Calculating (LN payment)"
+            );
 
-        // Rotate CDK keyset to create new active
-        let new_keyset_id = self.rotate_cdk_keyset().await?;
+            // For LN payments, immediately transition to melting since we know the amount
+            self.transition_to_melting(&old_keyset_id, amount_sats).await?;
 
-        // Create lifecycle for new keyset
-        let new_lifecycle = KeysetLifecycle::new_active(new_keyset_id.clone(), 0);
-        self.store.upsert(new_lifecycle).await?;
+            let new_keyset_id = self.rotate_cdk_keyset().await?;
+            let new_lifecycle = KeysetLifecycle::new_active(new_keyset_id.clone(), tranche_idx);
+            self.store.upsert(new_lifecycle).await?;
 
-        info!(
-            old_keyset_id = %old_keyset_id,
-            new_keyset_id = %new_keyset_id,
-            "Keyset rotation complete (LN payment)"
-        );
+            debug!(
+                old_keyset_id = %old_keyset_id,
+                new_keyset_id = %new_keyset_id,
+                tranche_index = tranche_idx,
+                "Tranche rotated on LN payment"
+            );
 
-        Ok(Some(new_keyset_id))
+            if first_new_id.is_none() {
+                first_new_id = Some(new_keyset_id);
+            }
+        }
+
+        info!("LN payment rotation complete");
+        Ok(first_new_id)
     }
 
     /// Handle a network difficulty retarget — rotate and bucket forward.
@@ -885,16 +911,36 @@ mod tests {
         }
     }
 
+    fn single_tranche() -> Vec<TrancheConfig> {
+        vec![TrancheConfig { floor: 0.0, ceiling: 10.0, base_reward: 100, weight: 1 }]
+    }
+
     async fn test_manager() -> KeysetLifecycleManager {
         let store = Arc::new(KeysetStore::new_in_memory());
-        KeysetLifecycleManager::new(test_config(), store, crate::config::default_tranches())
+        KeysetLifecycleManager::new(test_config(), store, single_tranche())
+    }
+
+    async fn test_manager_multi_tranche() -> KeysetLifecycleManager {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let store = Arc::new(KeysetStore::new_in_memory());
+        let manager = KeysetLifecycleManager::new(test_config(), store, crate::config::default_tranches());
+        let counter = Arc::new(AtomicU64::new(100));
+        let rotate_cb: RotateCallback = Box::new(move || {
+            let counter = Arc::clone(&counter);
+            Box::pin(async move {
+                let n = counter.fetch_add(1, Ordering::SeqCst);
+                Ok(format!("keyset_rotated_{n}"))
+            })
+        });
+        manager.set_rotate_callback(rotate_cb).await;
+        manager
     }
 
     #[tokio::test]
-    async fn test_initialize_active_keyset() {
+    async fn test_initialize_active_keysets_single_tranche() {
         let manager = test_manager().await;
         manager
-            .initialize_active_keyset("keyset1".to_string())
+            .initialize_active_keysets("keyset1".to_string())
             .await
             .unwrap();
 
@@ -904,10 +950,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_initialize_active_keysets_multi_tranche() {
+        let manager = test_manager_multi_tranche().await;
+        manager
+            .initialize_active_keysets("keyset1".to_string())
+            .await
+            .unwrap();
+
+        let all_active = manager.store.get_all_active().await;
+        assert_eq!(all_active.len(), 5, "Should have one active keyset per tranche");
+        assert_eq!(all_active[0].keyset_id, "keyset1");
+        assert_eq!(all_active[0].tranche_index, 0);
+        for (i, lc) in all_active.iter().enumerate() {
+            assert_eq!(lc.tranche_index, i);
+        }
+    }
+
+    #[tokio::test]
     async fn test_record_issued() {
         let manager = test_manager().await;
         manager
-            .initialize_active_keyset("keyset1".to_string())
+            .initialize_active_keysets("keyset1".to_string())
             .await
             .unwrap();
 
@@ -929,7 +992,7 @@ mod tests {
     async fn test_ln_payment_zero_amount_ignored() {
         let manager = test_manager().await;
         manager
-            .initialize_active_keyset("keyset1".to_string())
+            .initialize_active_keysets("keyset1".to_string())
             .await
             .unwrap();
 
@@ -947,7 +1010,7 @@ mod tests {
     async fn test_get_melt_info_not_melting() {
         let manager = test_manager().await;
         manager
-            .initialize_active_keyset("keyset1".to_string())
+            .initialize_active_keysets("keyset1".to_string())
             .await
             .unwrap();
 
@@ -962,7 +1025,7 @@ mod tests {
     async fn test_transition_to_melting() {
         let manager = test_manager().await;
         manager
-            .initialize_active_keyset("keyset1".to_string())
+            .initialize_active_keysets("keyset1".to_string())
             .await
             .unwrap();
 
@@ -1003,7 +1066,7 @@ mod tests {
 
         // Create keyset1 and transition to calculating
         manager
-            .initialize_active_keyset("keyset1".to_string())
+            .initialize_active_keysets("keyset1".to_string())
             .await
             .unwrap();
         manager.record_issued(500_000).await.unwrap();
@@ -1054,7 +1117,7 @@ mod tests {
 
     // Helper: put a keyset into Calculating state with a BlockFound trigger
     async fn setup_calculating(manager: &KeysetLifecycleManager, id: &str, block_hash: [u8; 32], height: u64, ehash: u64) {
-        manager.initialize_active_keyset(id.to_string()).await.unwrap();
+        manager.initialize_active_keysets(id.to_string()).await.unwrap();
         manager.record_issued(ehash).await.unwrap();
         let mut lc = manager.store.get(&id.to_string()).await.unwrap();
         lc.transition_to_calculating_block(block_hash, [0x00; 32], height).unwrap();
@@ -1125,7 +1188,7 @@ mod tests {
     #[tokio::test]
     async fn test_mark_orphaned_wrong_state_fails() {
         let manager = test_manager().await;
-        manager.initialize_active_keyset("keyset1".to_string()).await.unwrap();
+        manager.initialize_active_keysets("keyset1".to_string()).await.unwrap();
 
         // Active keyset (not Calculating) cannot be orphaned
         let result = manager.mark_orphaned(&"keyset1".to_string(), [0x42; 32]).await;
@@ -1145,11 +1208,11 @@ mod tests {
             mock_coinbase_sats: Some(1_000_000), // 1M sats mock coinbase
         };
         let store = Arc::new(KeysetStore::new_in_memory());
-        let manager = KeysetLifecycleManager::new(config, store, crate::config::default_tranches());
+        let manager = KeysetLifecycleManager::new(config, store, single_tranche());
 
         // Initialize and record some issued tokens
         manager
-            .initialize_active_keyset("keyset1".to_string())
+            .initialize_active_keysets("keyset1".to_string())
             .await
             .unwrap();
         manager.record_issued(500_000).await.unwrap();
