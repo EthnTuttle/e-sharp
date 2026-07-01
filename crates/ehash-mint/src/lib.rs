@@ -219,19 +219,7 @@ impl EhashMintDaemon {
         // Connect the CDK mint to the QuoteManager for share processing
         self.quote_manager.set_cdk_mint(Arc::clone(&cdk_mint)).await;
 
-        // Initialize keyset lifecycle — one active keyset per tranche.
-        // The first CDK keyset is used for tranche 0; additional tranches rotate new ones.
-        let active_keysets = cdk_mint.mint().get_active_keysets();
-        if let Some(keyset_id) = active_keysets.values().next() {
-            let keyset_id_str = keyset_id.to_string();
-            if let Err(e) = self.keyset_manager.initialize_active_keysets(keyset_id_str.clone()).await {
-                warn!(keyset_id = %keyset_id_str, error = %e, "Failed to initialize keyset lifecycles");
-            } else {
-                info!(keyset_id = %keyset_id_str, "Keyset lifecycles initialized (one per tranche)");
-            }
-        }
-
-        // Set up the keyset rotate callback
+        // Set up the keyset rotate callback before initialization so all tranches can rotate.
         let cdk_mint_for_rotate = Arc::clone(&cdk_mint);
         let rotate_callback: keyset::RotateCallback = Box::new(move || {
             let cdk_mint = Arc::clone(&cdk_mint_for_rotate);
@@ -244,6 +232,18 @@ impl EhashMintDaemon {
         });
         self.keyset_manager.set_rotate_callback(rotate_callback).await;
         info!("Keyset rotate callback configured");
+
+        // Initialize keyset lifecycle — one active keyset per tranche.
+        // The first CDK keyset is used for tranche 0; additional tranches rotate new ones.
+        let active_keysets = cdk_mint.mint().get_active_keysets();
+        if let Some(keyset_id) = active_keysets.values().next() {
+            let keyset_id_str = keyset_id.to_string();
+            if let Err(e) = self.keyset_manager.initialize_active_keysets(keyset_id_str.clone()).await {
+                warn!(keyset_id = %keyset_id_str, error = %e, "Failed to initialize keyset lifecycles");
+            } else {
+                info!(keyset_id = %keyset_id_str, "Keyset lifecycles initialized (one per tranche)");
+            }
+        }
 
         // Initialize LDK Lightning node if configured
         let bolt12_state = Bolt12State::new();
