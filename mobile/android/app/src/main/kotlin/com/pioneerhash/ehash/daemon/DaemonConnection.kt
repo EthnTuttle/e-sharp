@@ -161,6 +161,60 @@ class DaemonConnection(private val nodeId: String) {
     }
 
     /**
+     * Melt tokens to a Lightning invoice or offer.
+     *
+     * TODO: Replace with UniFFI call to Rust DaemonConnection::melt()
+     */
+    suspend fun melt(amount: Long, keysetId: String?, bolt11: String): Result<MeltResult> {
+        // Simulate melt RPC — takes time as it involves Lightning payment
+        delay(Random.nextLong(1500, 4000))
+        if (!connected) {
+            return Result.failure(IllegalStateException("Not connected to daemon"))
+        }
+        // Simulate 85% success rate
+        return if (Random.nextFloat() < 0.85f) {
+            Result.success(
+                MeltResult(
+                    state = "paid",
+                    satAmount = (amount * 0.2).toLong(), // ~0.2 sat per e#
+                    paymentPreimage = buildString {
+                        repeat(64) { append("0123456789abcdef"[Random.nextInt(16)]) }
+                    },
+                )
+            )
+        } else {
+            Result.success(
+                MeltResult(
+                    state = "failed",
+                    satAmount = 0,
+                    paymentPreimage = null,
+                )
+            )
+        }
+    }
+
+    /**
+     * Stream token events from the daemon (simulating mining income).
+     *
+     * TODO: Replace with real TokenEvent stream via UniFFI.
+     * Currently emits a simulated token event every ~30 seconds.
+     */
+    fun tokenEvents(): Flow<TokenEvent> = flow {
+        while (true) {
+            delay(Random.nextLong(25_000, 35_000))
+            if (connected) {
+                emit(
+                    TokenEvent(
+                        ehashAmount = Random.nextLong(50, 500),
+                        keysetId = "keyset_${Random.nextInt(1000, 9999)}",
+                        trancheIndex = Random.nextInt(0, 4),
+                    )
+                )
+            }
+        }
+    }
+
+    /**
      * Disconnect from the daemon cleanly.
      *
      * TODO: Replace with UniFFI call to Rust DaemonConnection::disconnect()

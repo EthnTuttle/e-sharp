@@ -93,4 +93,74 @@
     <string name="log_filter_info">Info</string>
     <string name="log_filter_warn">Warn</string>
     <string name="log_filter_error">Error</string>
+
+    <!-- Bottom Navigation -->
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_wallet">Wallet</string>
+    <string name="nav_settings">Settings</string>
+    <string name="settings_placeholder">Settings coming soon</string>
+
+    <!-- Wallet -->
+    <string name="wallet_title">Wallet</string>
+    <string name="wallet_total_balance">Total Balance</string>
+    <string name="wallet_fiat_value">~ $%.2f USD</string>
+    <string name="wallet_token_count">%1$d e#</string>
+    <string name="wallet_melt_button">Melt to Lightning</string>
+    <string name="wallet_backup_button">Backup Mnemonic</string>
+    <string name="wallet_lifecycle_title">Keyset Lifecycle</string>
+
+    <!-- Keyset States -->
+    <string name="keyset_active">Active</string>
+    <string name="keyset_calculating">Calculating</string>
+    <string name="keyset_melting">Melting</string>
+    <string name="keyset_expired">Expired</string>
+
+    <!-- Melt Flow -->
+    <string name="melt_title">Melt Tokens</string>
+    <string name="melt_select_tokens_title">Select Tokens to Melt</string>
+    <string name="melt_no_meltable">No tokens available for melting. Tokens must be in the Melting state before they can be redeemed.</string>
+    <string name="melt_available">Available: %1$d e# tokens</string>
+    <string name="melt_amount_label">Amount (e#)</string>
+    <string name="melt_estimated_sats">Estimated: %1$d sats</string>
+    <string name="melt_next">Next</string>
+    <string name="melt_destination_title">Lightning Destination</string>
+    <string name="melt_destination_hint">Paste a BOLT11 invoice or BOLT12 offer to receive the melted sats.</string>
+    <string name="melt_destination_label">Invoice or Offer</string>
+    <string name="melt_destination_placeholder">lnbc1... or lno1...</string>
+    <string name="melt_confirm_title">Confirm Melt</string>
+    <string name="melt_confirm_amount">Tokens to melt</string>
+    <string name="melt_confirm_receive">You receive</string>
+    <string name="melt_confirm_destination">Destination</string>
+    <string name="melt_confirm_execute">Melt Now</string>
+    <string name="melt_processing">Processing melt...</string>
+    <string name="melt_processing_hint">Paying Lightning invoice. This may take a moment.</string>
+    <string name="melt_success_title">Melt Successful</string>
+    <string name="melt_preimage_label">Payment Preimage</string>
+    <string name="melt_failed_title">Melt Failed</string>
+    <string name="melt_try_again">Try Again</string>
+
+    <!-- Auto-Melt Settings -->
+    <string name="auto_melt_title">Auto-Melt</string>
+    <string name="auto_melt_toggle">Auto-melt when tokens mature</string>
+    <string name="auto_melt_offer_label">BOLT12 Offer</string>
+    <string name="auto_melt_offer_placeholder">lno1...</string>
+    <string name="auto_melt_offer_hint">Pre-configured destination for automatic melts</string>
+
+    <!-- Mnemonic Backup -->
+    <string name="backup_title">Backup Mnemonic</string>
+    <string name="backup_description">Your NUT-13 mnemonic is the master key to your wallet. Write these words down and store them safely. Never share them with anyone.</string>
+    <string name="backup_warning_title">Security Warning</string>
+    <string name="backup_warning_body">Do not screenshot this screen. Your mnemonic gives full access to your wallet. Write it down on paper instead.</string>
+    <string name="backup_warning_confirm">I Understand</string>
+    <string name="backup_copy_button">Copy to Clipboard</string>
+    <string name="backup_copied">Mnemonic copied to clipboard</string>
+    <string name="backup_copied_with_clear">Copied. Will be cleared in 60 seconds.</string>
+    <string name="backup_secure_warning">Screenshots are disabled on this screen for your security. Clear your clipboard after use.</string>
+    <string name="backup_hidden">Acknowledge the security warning to view your mnemonic.</string>
+
+    <!-- Notifications -->
+    <string name="notification_token_received_title">Tokens Received</string>
+    <string name="notification_token_received_body">Received %1$d e# tokens (tranche #%2$d)</string>
+    <string name="notification_keyset_state_title">Keyset State Change</string>
+    <string name="notification_keyset_state_body">Keyset %1$s moved to %2$s state</string>
 </resources>
