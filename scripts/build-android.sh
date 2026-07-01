@@ -19,12 +19,12 @@ for i in "${!TARGETS[@]}"; do
     cp "target/$target/release/libehash_mobile_core.so" "$JNILIBS/$abi/"
 done
 
-# UniFFI binding generation (requires uniffi feature to be added in a future phase)
-echo "NOTE: UniFFI binding generation skipped — feature not yet enabled."
-echo "      Once uniffi is added to ehash-mobile-core, uncomment the command below."
-# cargo run -p ehash-mobile-core --features uniffi-bindgen -- generate \
-#     --library target/aarch64-linux-android/release/libehash_mobile_core.so \
-#     --language kotlin \
-#     --out-dir mobile/android/core-lib/src/main/kotlin/
+# Generate UniFFI Kotlin bindings from the compiled .so
+echo "Generating UniFFI Kotlin bindings..."
+cargo install uniffi-bindgen-cli --version 0.28.3 2>/dev/null || true
+uniffi-bindgen generate \
+    --library "target/aarch64-linux-android/release/libehash_mobile_core.so" \
+    --language kotlin \
+    --out-dir "mobile/android/core-lib/src/main/kotlin/"
 
 echo "Done. Run ./gradlew assembleDebug from mobile/android/"

@@ -3,11 +3,6 @@
 //! This module provides the data types needed to represent Bitaxe miners on
 //! the local network, and functions to discover an ehash Translator via
 //! Iroh's mDNS-based local address lookup.
-//!
-//! UniFFI `#[uniffi::export]` annotations will be added in Phase 2 when the
-//! Android build pipeline (cargo-ndk + AAR packaging) is established. The types
-//! are already structured to be UniFFI-compatible (simple structs with primitive
-//! fields, no lifetimes, no generics).
 
 use serde::{Deserialize, Serialize};
 
@@ -16,88 +11,85 @@ use ehash_iroh::IrohClient;
 use iroh::EndpointId;
 
 /// A Bitaxe device discovered on the local network.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct BitaxeDevice {
-    /// mDNS hostname (e.g. "bitaxe-aabb.local")
     pub hostname: String,
-    /// IPv4 or IPv6 address
     pub ip: String,
-    /// AxeOS HTTP API port (typically 80)
     pub port: u16,
-    /// Device model (e.g. "Supra", "Ultra", "Gamma")
     pub model: String,
-    /// Current hashrate in GH/s
     pub hashrate: f64,
-    /// AxeOS firmware version string
     pub firmware_version: String,
 }
 
 /// Full system info from the AxeOS /api/system/info endpoint.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct BitaxeSystemInfo {
-    /// Device model name
     pub model: String,
-    /// AxeOS firmware version
     pub firmware_version: String,
-    /// Board revision
     pub board_version: String,
-    /// Current hashrate in GH/s
     pub hashrate: f64,
-    /// Best difficulty share found
     pub best_diff: f64,
-    /// Total shares accepted by upstream
     pub shares_accepted: u64,
-    /// Total shares rejected by upstream
     pub shares_rejected: u64,
-    /// ASIC temperature in Celsius
     pub temp: f64,
-    /// Fan speed as percentage (0-100)
     pub fan_percent: u16,
-    /// Input voltage in mV
     pub voltage: u32,
-    /// Current draw in mA
     pub current: u32,
-    /// ASIC frequency in MHz
     pub frequency: u32,
-    /// Current stratum URL
     pub stratum_url: String,
-    /// Current stratum port
     pub stratum_port: u16,
-    /// Current stratum user
     pub stratum_user: String,
-    /// WiFi SSID the device is connected to
     pub ssid: String,
-    /// WiFi RSSI signal strength
     pub wifi_rssi: i16,
-    /// Device uptime in seconds
     pub uptime_secs: u64,
-    /// MAC address
     pub mac_address: String,
 }
 
 /// Request payload to configure a Bitaxe's stratum connection.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct ConfigureRequest {
-    /// Stratum server URL (host or IP)
     pub stratum_url: String,
-    /// Stratum server port
     pub stratum_port: u16,
-    /// Stratum username (typically wallet address or pool username)
     pub stratum_user: String,
-    /// Stratum password (typically "x" or empty)
     pub stratum_password: String,
 }
 
 /// Information about a discovered ehash Translator on the LAN.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct TranslatorInfo {
-    /// Iroh EndpointId (NodeId) of the Translator as a hex/base32 string
     pub node_id: String,
-    /// SV1 listen host (typically the LAN IP of the Translator)
     pub sv1_host: String,
-    /// SV1 listen port. 0 indicates the port was not queried; call
-    /// `get_translator_sv1_address` for the authoritative value.
     pub sv1_port: u16,
+}
+
+/// Result of decoding an Iroh NodeTicket from a QR code.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DecodedTicket {
+    pub node_id: String,
+    pub addresses: Vec<String>,
+}
+
+/// Decode an Iroh ticket string into its components.
+///
+/// In iroh 1.0, a "ticket" is an EndpointId (base32-encoded Ed25519 public key).
+/// This function validates the ticket and returns the parsed EndpointId string.
+/// The Android app uses this to get the NodeId for Iroh connection.
+#[uniffi::export]
+pub fn decode_node_ticket(ticket: &str) -> Result<DecodedTicket, Error> {
+    let endpoint_id: EndpointId = ticket
+        .parse()
+        .map_err(|e| Error::InvalidQr(format!("Invalid endpoint ID in ticket: {e}")))?;
+    Ok(DecodedTicket {
+        node_id: endpoint_id.to_string(),
+        addresses: Vec::new(),
+    })
+}
+
+/// Result of querying a Translator's SV1 listen address.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct Sv1Address {
+    pub host: String,
+    pub port: u16,
 }
 
 /// Discover an ehash Translator on the local network via Iroh mDNS.
@@ -108,6 +100,7 @@ pub struct TranslatorInfo {
 /// a valid `TranslatorStatus` is accepted.
 ///
 /// Returns `None` if no Translator is found before the timeout expires.
+#[uniffi::export]
 pub async fn discover_translator(timeout_ms: u32) -> Option<TranslatorInfo> {
     use ehash_iroh::services::translator::TranslatorStatus;
     use iroh::endpoint::presets::N0;
@@ -267,7 +260,8 @@ pub async fn discover_translator(timeout_ms: u32) -> Option<TranslatorInfo> {
 /// NOTE: This is a byte-string RPC stub matching the pattern in `daemon.rs`.
 /// It will be replaced by the typed irpc `EhashTranslatorService::GetConfig`
 /// call once the Translator implements it.
-pub async fn get_translator_sv1_address(node_id: String) -> Result<(String, u16), Error> {
+#[uniffi::export]
+pub async fn get_translator_sv1_address(node_id: String) -> Result<Sv1Address, Error> {
     use tokio::time::{timeout, Duration};
 
     let exchange = async {
@@ -321,7 +315,7 @@ pub async fn get_translator_sv1_address(node_id: String) -> Result<(String, u16)
                 Error::Discovery(format!("Failed to parse config response: {e}"))
             })?;
 
-        Ok((response.host, response.port))
+        Ok(Sv1Address { host: response.host, port: response.port })
     };
 
     timeout(Duration::from_secs(10), exchange)

@@ -1,9 +1,15 @@
 use crate::error::Error;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, uniffi::Record)]
 pub struct ConnectPayload {
     pub node_ticket: String,
     pub pair_token: String,
+}
+
+/// Parse an ehash QR code into its connect payload.
+#[uniffi::export]
+pub fn parse_connect_qr(qr_string: &str) -> Result<ConnectPayload, Error> {
+    ConnectPayload::from_qr(qr_string)
 }
 
 impl ConnectPayload {

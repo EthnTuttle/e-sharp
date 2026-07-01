@@ -1,7 +1,4 @@
-// NOTE: UniFFI proc-macro annotations (`#[uniffi::export]`) will be added in
-// Phase 2 when the Android build pipeline (cargo-ndk + AAR) is established.
-// Public types are already designed to be UniFFI-compatible (simple structs,
-// primitive fields, no lifetimes or generics).
+uniffi::setup_scaffolding!();
 
 pub mod bitaxe;
 pub mod daemon;
@@ -11,7 +8,7 @@ pub mod onboarding;
 pub mod types;
 pub mod wallet;
 
-pub use bitaxe::{BitaxeDevice, BitaxeSystemInfo, ConfigureRequest, TranslatorInfo};
+pub use bitaxe::{BitaxeDevice, BitaxeSystemInfo, ConfigureRequest, DecodedTicket, Sv1Address, TranslatorInfo};
 pub use daemon::DaemonConnection;
 pub use error::Error;
 pub use lifecycle::LifecycleTracker;
