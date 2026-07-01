@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * State machine for the melt flow.
@@ -40,6 +41,7 @@ data class MeltUiState(
 
 class MeltViewModel(application: Application) : AndroidViewModel(application) {
 
+    private val meltInProgress = AtomicBoolean(false)
     private val daemonStore = DaemonStore(application)
 
     private val _uiState = MutableStateFlow(MeltUiState())
@@ -114,10 +116,12 @@ class MeltViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun executeMelt() {
+        if (!meltInProgress.compareAndSet(false, true)) return
         _uiState.update { it.copy(meltState = MeltState.Processing) }
         viewModelScope.launch {
             val conn = connection
             if (conn == null) {
+                meltInProgress.set(false)
                 _uiState.update { it.copy(meltState = MeltState.Failed("No connection")) }
                 return@launch
             }
@@ -130,6 +134,7 @@ class MeltViewModel(application: Application) : AndroidViewModel(application) {
             )
 
             if (result.isFailure) {
+                meltInProgress.set(false)
                 _uiState.update {
                     it.copy(
                         meltState = MeltState.Failed(
@@ -142,24 +147,33 @@ class MeltViewModel(application: Application) : AndroidViewModel(application) {
 
             val meltResult = result.getOrThrow()
             when (meltResult.state) {
-                "paid" -> _uiState.update {
-                    it.copy(
-                        meltState = MeltState.Success(
-                            satAmount = meltResult.satAmount,
-                            preimage = meltResult.paymentPreimage ?: "",
+                "paid" -> {
+                    meltInProgress.set(false)
+                    _uiState.update {
+                        it.copy(
+                            meltState = MeltState.Success(
+                                satAmount = meltResult.satAmount,
+                                preimage = meltResult.paymentPreimage ?: "",
+                            )
                         )
-                    )
+                    }
                 }
-                "pending" -> _uiState.update {
-                    it.copy(
-                        meltState = MeltState.Success(
-                            satAmount = meltResult.satAmount,
-                            preimage = meltResult.paymentPreimage ?: "(pending)",
+                "pending" -> {
+                    meltInProgress.set(false)
+                    _uiState.update {
+                        it.copy(
+                            meltState = MeltState.Success(
+                                satAmount = meltResult.satAmount,
+                                preimage = meltResult.paymentPreimage ?: "(pending)",
+                            )
                         )
-                    )
+                    }
                 }
-                else -> _uiState.update {
-                    it.copy(meltState = MeltState.Failed("Payment failed"))
+                else -> {
+                    meltInProgress.set(false)
+                    _uiState.update {
+                        it.copy(meltState = MeltState.Failed("Payment failed"))
+                    }
                 }
             }
         }

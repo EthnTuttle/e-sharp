@@ -23,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.pioneerhash.ehash.R
+import kotlinx.coroutines.delay
 
 /**
  * Placeholder NUT-13 mnemonic words (12-word BIP39).
@@ -116,16 +117,26 @@ fun BackupScreen(
 
                 val clipboardManager = LocalClipboardManager.current
                 val context = LocalContext.current
+                var copiedTimestamp by remember { mutableStateOf(0L) }
+
+                // Clear clipboard 60 seconds after copy
+                if (copiedTimestamp > 0L) {
+                    LaunchedEffect(copiedTimestamp) {
+                        delay(60_000L)
+                        clipboardManager.setText(AnnotatedString(""))
+                    }
+                }
 
                 OutlinedButton(
                     onClick = {
                         clipboardManager.setText(
                             AnnotatedString(PLACEHOLDER_MNEMONIC.joinToString(" "))
                         )
+                        copiedTimestamp = System.currentTimeMillis()
                         Toast.makeText(
                             context,
-                            context.getString(R.string.backup_copied),
-                            Toast.LENGTH_SHORT,
+                            context.getString(R.string.backup_copied_with_clear),
+                            Toast.LENGTH_LONG,
                         ).show()
                     },
                     modifier = Modifier.fillMaxWidth(),

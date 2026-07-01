@@ -154,6 +154,13 @@
     <string name="backup_warning_confirm">I Understand</string>
     <string name="backup_copy_button">Copy to Clipboard</string>
     <string name="backup_copied">Mnemonic copied to clipboard</string>
+    <string name="backup_copied_with_clear">Copied. Will be cleared in 60 seconds.</string>
     <string name="backup_secure_warning">Screenshots are disabled on this screen for your security. Clear your clipboard after use.</string>
     <string name="backup_hidden">Acknowledge the security warning to view your mnemonic.</string>
+
+    <!-- Notifications -->
+    <string name="notification_token_received_title">Tokens Received</string>
+    <string name="notification_token_received_body">Received %1$d e# tokens (tranche #%2$d)</string>
+    <string name="notification_keyset_state_title">Keyset State Change</string>
+    <string name="notification_keyset_state_body">Keyset %1$s moved to %2$s state</string>
 </resources>
