@@ -23,6 +23,7 @@ import com.pioneerhash.ehash.model.BitaxeDevice
 @Composable
 fun DeviceListScreen(
     viewModel: DeviceListViewModel = viewModel(),
+    onSetupTranslator: () -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var showManualDialog by remember { mutableStateOf(false) }
@@ -66,7 +67,10 @@ fun DeviceListScreen(
                     EmptyState(modifier = Modifier.fillMaxSize())
                 }
                 else -> {
-                    DeviceList(devices = uiState.devices)
+                    DeviceList(
+                        devices = uiState.devices,
+                        onSetupTranslator = onSetupTranslator,
+                    )
                 }
             }
         }
@@ -84,11 +88,25 @@ fun DeviceListScreen(
 }
 
 @Composable
-private fun DeviceList(devices: List<BitaxeDevice>) {
+private fun DeviceList(
+    devices: List<BitaxeDevice>,
+    onSetupTranslator: () -> Unit,
+) {
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // Show "Setup Translator" card when there are unconfigured devices
+        // (devices whose stratumUrl doesn't look like a local Translator)
+        val hasUnconfigured = devices.any { device ->
+            device.stratumUrl.isBlank() || !device.stratumUser.startsWith("hpub")
+        }
+        if (hasUnconfigured) {
+            item(key = "setup_translator") {
+                SetupTranslatorCard(onClick = onSetupTranslator)
+            }
+        }
+
         items(devices, key = { it.ip }) { device ->
             DeviceCard(device = device)
         }
@@ -216,6 +234,39 @@ private fun EmptyState(modifier: Modifier = Modifier) {
             text = stringResource(R.string.empty_state_message),
             style = MaterialTheme.typography.bodyLarge,
         )
+    }
+}
+
+@Composable
+private fun SetupTranslatorCard(onClick: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+        ),
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = stringResource(R.string.setup_translator),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = stringResource(R.string.setup_translator_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Button(
+                onClick = onClick,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                ),
+            ) {
+                Text(stringResource(R.string.setup_translator))
+            }
+        }
     }
 }
 
