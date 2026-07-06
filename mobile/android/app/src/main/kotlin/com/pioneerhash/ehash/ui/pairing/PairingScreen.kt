@@ -50,7 +50,7 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
 
     /**
      * Handle a scanned QR code payload for daemon pairing.
-     * Expected ADR-3 format: ehash://connect?ticket=<node_ticket>&pair=<token>
+     * Expected ADR-3 format: ehash://connect?ticket=<node_ticket>&pair=<token>[&mint=<mint_node_id>]
      */
     fun onQrScanned(rawValue: String) {
         val parsed = parsePairingUri(rawValue)
@@ -59,7 +59,7 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
             return
         }
 
-        val (nodeId, _, pairToken) = parsed
+        val (nodeId, _, pairToken, mintNodeId) = parsed
         _state.value = PairingState.Connecting
 
         viewModelScope.launch {
@@ -84,6 +84,7 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
                         daemonName = ack.daemonName,
                         pairedAt = System.currentTimeMillis(),
                         hpub = hpub,
+                        mintNodeId = mintNodeId,
                     )
                 )
                 _state.value = PairingState.Paired(ack.daemonName)
@@ -110,9 +111,9 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
      * Delegates to EhashRustBridge.parseConnectQr() which handles the full
      * ehash://connect URI format per ADR-3, then decodes the embedded node ticket.
      *
-     * Returns Triple(nodeId, ticket, pairToken) or null if parsing fails.
+     * Returns ParsedPairingInfo(nodeId, ticket, pairToken, mintNodeId) or null if parsing fails.
      */
-    private fun parsePairingUri(raw: String): Triple<String, String, String>? {
+    private fun parsePairingUri(raw: String): ParsedPairingInfo? {
         val parsed = EhashRustBridge.parseConnectQr(raw)
         if (parsed.isFailure) {
             Log.d(TAG, "QR parse failed: ${parsed.exceptionOrNull()?.message}")
@@ -125,9 +126,19 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
             return null
         }
         val nodeId = decoded.getOrThrow().nodeId
-        return Triple(nodeId, payload.nodeTicket, payload.pairToken)
+        return ParsedPairingInfo(nodeId, payload.nodeTicket, payload.pairToken, payload.mintNodeId)
     }
 }
+
+/**
+ * Holds the parsed components from a pairing QR code.
+ */
+private data class ParsedPairingInfo(
+    val nodeId: String,
+    val ticket: String,
+    val pairToken: String,
+    val mintNodeId: String?,
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

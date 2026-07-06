@@ -2,10 +2,16 @@ package com.pioneerhash.ehash.daemon
 
 import com.pioneerhash.ehash.core.ConnectPayload
 import com.pioneerhash.ehash.core.DecodedTicket
+import com.pioneerhash.ehash.core.MeltQuoteResponse
+import com.pioneerhash.ehash.core.ServiceHealth
 import com.pioneerhash.ehash.core.Sv1Address
+import com.pioneerhash.ehash.core.TokenBalance
 import com.pioneerhash.ehash.core.TranslatorInfo
 import com.pioneerhash.ehash.core.discoverTranslator
 import com.pioneerhash.ehash.core.getTranslatorSv1Address
+import com.pioneerhash.ehash.core.mintCreateMeltQuote
+import com.pioneerhash.ehash.core.mintGetBalance
+import com.pioneerhash.ehash.core.mintHealthCheck
 import com.pioneerhash.ehash.core.parseConnectQr
 import com.pioneerhash.ehash.core.decodeNodeTicket
 import com.pioneerhash.ehash.core.generateHpub
@@ -69,5 +75,47 @@ object EhashRustBridge {
      */
     fun generateHpub(): String {
         return com.pioneerhash.ehash.core.generateHpub()
+    }
+
+    // --- Mint connection methods (delegated to Rust via Iroh RPC to mint node) ---
+
+    /**
+     * Fetch the current token balance from the mint identified by [mintNodeId].
+     */
+    suspend fun mintGetBalance(mintNodeId: String): Result<TokenBalance> {
+        return try {
+            Result.success(com.pioneerhash.ehash.core.mintGetBalance(mintNodeId))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Check the health/availability of the mint identified by [mintNodeId].
+     */
+    suspend fun mintHealthCheck(mintNodeId: String): Result<ServiceHealth> {
+        return try {
+            Result.success(com.pioneerhash.ehash.core.mintHealthCheck(mintNodeId))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Create a melt quote on the mint — estimates fee and reserves funds for a Lightning payment.
+     */
+    suspend fun mintCreateMeltQuote(
+        mintNodeId: String,
+        keysetId: String,
+        amount: Long,
+        bolt11: String,
+    ): Result<MeltQuoteResponse> {
+        return try {
+            Result.success(
+                com.pioneerhash.ehash.core.mintCreateMeltQuote(mintNodeId, keysetId, amount.toULong(), bolt11)
+            )
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 }

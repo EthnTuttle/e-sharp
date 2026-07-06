@@ -19,6 +19,7 @@ class DaemonStore(private val context: Context) {
         private const val KEY_DAEMON_NAME = "daemon_name"
         private const val KEY_PAIRED_AT = "paired_at"
         private const val KEY_HPUB = "hpub"
+        private const val KEY_MINT_NODE_ID = "mint_node_id"
     }
 
     private val prefs: SharedPreferences by lazy {
@@ -44,6 +45,7 @@ class DaemonStore(private val context: Context) {
             .putString(KEY_DAEMON_NAME, info.daemonName)
             .putLong(KEY_PAIRED_AT, info.pairedAt)
             .putString(KEY_HPUB, info.hpub)
+            .putString(KEY_MINT_NODE_ID, info.mintNodeId)
             .apply()
     }
 
@@ -56,12 +58,14 @@ class DaemonStore(private val context: Context) {
         val daemonName = prefs.getString(KEY_DAEMON_NAME, null) ?: return@withContext null
         val pairedAt = prefs.getLong(KEY_PAIRED_AT, 0L)
         val hpub = prefs.getString(KEY_HPUB, null) ?: return@withContext null
+        val mintNodeId = prefs.getString(KEY_MINT_NODE_ID, null)
 
         DaemonInfo(
             nodeId = nodeId,
             daemonName = daemonName,
             pairedAt = pairedAt,
             hpub = hpub,
+            mintNodeId = mintNodeId,
         )
     }
 
@@ -82,4 +86,5 @@ data class DaemonInfo(
     val daemonName: String,
     val pairedAt: Long,
     val hpub: String,
+    val mintNodeId: String? = null,
 )

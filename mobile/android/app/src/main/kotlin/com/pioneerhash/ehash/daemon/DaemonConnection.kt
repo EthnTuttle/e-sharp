@@ -12,8 +12,9 @@ import kotlin.random.Random
  *   - DaemonConnection::connect()
  *   - DaemonConnection::pair(pair_token, hpub)
  *   - DaemonConnection::get_mining_status()
- *   - DaemonConnection::get_tokens()
  *   - DaemonConnection::disconnect()
+ *
+ * Token balance and melt operations have moved to the mint connection (see EhashRustBridge).
  *
  * For now, all methods return simulated data with realistic delays.
  */
@@ -80,39 +81,6 @@ class DaemonConnection(private val nodeId: String) {
     }
 
     /**
-     * Fetch current token (e-cash) balance from the daemon.
-     *
-     * TODO: Replace with UniFFI call to Rust DaemonConnection::get_tokens()
-     */
-    suspend fun getTokenBalance(): Result<TokenBalance> {
-        // Simulate RPC round-trip
-        delay(Random.nextLong(50, 150))
-        if (!connected) {
-            return Result.failure(IllegalStateException("Not connected to daemon"))
-        }
-        return Result.success(
-            TokenBalance(
-                totalEhash = 42_000,
-                estimatedSats = 8_400,
-                tranches = listOf(
-                    TrancheBalance(
-                        trancheIndex = 0,
-                        ehash = 30_000,
-                        keysetState = KeysetState.Active,
-                        estimatedSats = 6_000,
-                    ),
-                    TrancheBalance(
-                        trancheIndex = 1,
-                        ehash = 12_000,
-                        keysetState = KeysetState.Calculating,
-                        estimatedSats = 2_400,
-                    ),
-                ),
-            )
-        )
-    }
-
-    /**
      * Stream log lines from the daemon, optionally filtered by [filter] level.
      *
      * TODO: Replace with real StreamLogs RPC via UniFFI.
@@ -157,39 +125,6 @@ class DaemonConnection(private val nodeId: String) {
             if (filter == null || msg.level.ordinal >= filter.ordinal) {
                 emit(msg)
             }
-        }
-    }
-
-    /**
-     * Melt tokens to a Lightning invoice or offer.
-     *
-     * TODO: Replace with UniFFI call to Rust DaemonConnection::melt()
-     */
-    suspend fun melt(amount: Long, keysetId: String?, bolt11: String): Result<MeltResult> {
-        // Simulate melt RPC — takes time as it involves Lightning payment
-        delay(Random.nextLong(1500, 4000))
-        if (!connected) {
-            return Result.failure(IllegalStateException("Not connected to daemon"))
-        }
-        // Simulate 85% success rate
-        return if (Random.nextFloat() < 0.85f) {
-            Result.success(
-                MeltResult(
-                    state = "paid",
-                    satAmount = (amount * 0.2).toLong(), // ~0.2 sat per e#
-                    paymentPreimage = buildString {
-                        repeat(64) { append("0123456789abcdef"[Random.nextInt(16)]) }
-                    },
-                )
-            )
-        } else {
-            Result.success(
-                MeltResult(
-                    state = "failed",
-                    satAmount = 0,
-                    paymentPreimage = null,
-                )
-            )
         }
     }
 
