@@ -10,22 +10,22 @@ pub struct MiningStatus {
     pub mode: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct TokenBalance {
     pub total_ehash: u64,
     pub tranches: Vec<TrancheBalance>,
     pub estimated_sats: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct TrancheBalance {
-    pub tranche_index: usize,
+    pub tranche_index: u32,
     pub ehash: u64,
     pub keyset_state: KeysetStateInfo,
     pub estimated_sats: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, uniffi::Enum)]
 pub enum KeysetStateInfo {
     Active,
     Calculating { started_at_height: u64 },
@@ -60,7 +60,7 @@ pub struct MeltRequest {
     pub bolt11: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct MeltResult {
     pub sat_amount: u64,
     pub payment_preimage: Option<String>,
@@ -97,7 +97,7 @@ impl From<ehash_iroh::TokenBalance> for TokenBalance {
 impl From<ehash_iroh::TrancheBalance> for TrancheBalance {
     fn from(t: ehash_iroh::TrancheBalance) -> Self {
         Self {
-            tranche_index: t.tranche_index,
+            tranche_index: t.tranche_index as u32,
             ehash: t.ehash,
             keyset_state: KeysetStateInfo::from(t.keyset_state),
             estimated_sats: t.estimated_sats,

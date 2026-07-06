@@ -37,7 +37,7 @@ impl EhashWallet {
         let tranches: Vec<TrancheBalance> = tranche_map
             .into_iter()
             .map(|(tranche_index, ehash)| TrancheBalance {
-                tranche_index,
+                tranche_index: tranche_index as u32,
                 ehash,
                 keyset_state: KeysetStateInfo::Active, // Updated externally
                 estimated_sats: 0, // Computed when keyset ratio is known
