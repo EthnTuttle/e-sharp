@@ -27,4 +27,7 @@ hex = "0.4"
 rand = "0.8"
 
 [dev-dependencies]
+ehash-iroh = { workspace = true }
+iroh = { version = "1.0.0-rc.1" }
+serde_json = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
