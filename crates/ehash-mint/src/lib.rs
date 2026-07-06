@@ -878,6 +878,10 @@ impl EhashMintDaemon {
                         }
                     }
                 }
+                cdk_common::payment::Event::PaymentSuccessful { .. } |
+                cdk_common::payment::Event::PaymentFailed { .. } => {
+                    // Outgoing payment events are handled by CDK's melt flow directly.
+                }
             }
         }
 
