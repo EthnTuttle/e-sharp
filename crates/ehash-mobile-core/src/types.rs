@@ -146,3 +146,36 @@ impl From<ehash_iroh::MeltResult> for MeltResult {
         }
     }
 }
+
+// --- Mint response types for mobile API ---
+
+#[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
+pub struct MeltQuoteResponse {
+    pub quote_id: String,
+    pub amount: u64,
+    pub fee_reserve: u64,
+    pub expiry: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
+pub struct MeltPreviewResponse {
+    pub sat_amount: u64,
+    pub fee_sats: u64,
+}
+
+/// Keyset state detail with ID and string-encoded state.
+/// (Note: distinct from the `KeysetStateInfo` enum which represents state variants.)
+#[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
+pub struct KeysetDetail {
+    pub keyset_id: String,
+    pub state: String,
+    pub active_since: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
+pub struct ServiceHealth {
+    pub service: String,
+    pub healthy: bool,
+    pub uptime_secs: u64,
+    pub version: String,
+}

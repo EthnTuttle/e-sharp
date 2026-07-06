@@ -18,6 +18,7 @@ pub fn generate_hpub() -> String {
 pub struct ConnectPayload {
     pub node_ticket: String,
     pub pair_token: String,
+    pub mint_node_id: Option<String>,
 }
 
 /// Parse an ehash QR code into its connect payload.
@@ -41,10 +42,12 @@ impl ConnectPayload {
 
         let mut ticket = None;
         let mut pair = None;
+        let mut mint = None;
         for (key, value) in url.query_pairs() {
             match key.as_ref() {
                 "ticket" => ticket = Some(value.to_string()),
                 "pair" => pair = Some(value.to_string()),
+                "mint" => mint = Some(value.to_string()),
                 _ => {}
             }
         }
@@ -57,11 +60,15 @@ impl ConnectPayload {
         }
         hex::decode(&pair_token).map_err(|_| Error::InvalidQr("Pair token is not valid hex".to_string()))?;
 
-        Ok(Self { node_ticket, pair_token })
+        Ok(Self { node_ticket, pair_token, mint_node_id: mint })
     }
 
-    pub fn to_qr_string(node_ticket: &str, pair_token: &str) -> String {
-        format!("ehash://connect?ticket={}&pair={}", node_ticket, pair_token)
+    pub fn to_qr_string(node_ticket: &str, pair_token: &str, mint_node_id: Option<&str>) -> String {
+        let base = format!("ehash://connect?ticket={}&pair={}", node_ticket, pair_token);
+        match mint_node_id {
+            Some(mint) => format!("{}&mint={}", base, mint),
+            None => base,
+        }
     }
 }
 
@@ -77,6 +84,19 @@ mod tests {
         let payload = ConnectPayload::from_qr(&qr).unwrap();
         assert_eq!(payload.node_ticket, ticket);
         assert_eq!(payload.pair_token, pair);
+        assert_eq!(payload.mint_node_id, None);
+    }
+
+    #[test]
+    fn test_parse_valid_qr_with_mint() {
+        let ticket = "nodeticket1example";
+        let pair = "a".repeat(64);
+        let mint_id = "mint_node_abc123";
+        let qr = format!("ehash://connect?ticket={}&pair={}&mint={}", ticket, pair, mint_id);
+        let payload = ConnectPayload::from_qr(&qr).unwrap();
+        assert_eq!(payload.node_ticket, ticket);
+        assert_eq!(payload.pair_token, pair);
+        assert_eq!(payload.mint_node_id, Some(mint_id.to_string()));
     }
 
     #[test]
@@ -95,9 +115,22 @@ mod tests {
     fn test_roundtrip() {
         let ticket = "nodeticket1test";
         let pair = "d".repeat(64);
-        let qr = ConnectPayload::to_qr_string(ticket, &pair);
+        let qr = ConnectPayload::to_qr_string(ticket, &pair, None);
         let parsed = ConnectPayload::from_qr(&qr).unwrap();
         assert_eq!(parsed.node_ticket, ticket);
         assert_eq!(parsed.pair_token, pair);
+        assert_eq!(parsed.mint_node_id, None);
+    }
+
+    #[test]
+    fn test_roundtrip_with_mint() {
+        let ticket = "nodeticket1test";
+        let pair = "d".repeat(64);
+        let mint_id = "mint_node_xyz789";
+        let qr = ConnectPayload::to_qr_string(ticket, &pair, Some(mint_id));
+        let parsed = ConnectPayload::from_qr(&qr).unwrap();
+        assert_eq!(parsed.node_ticket, ticket);
+        assert_eq!(parsed.pair_token, pair);
+        assert_eq!(parsed.mint_node_id, Some(mint_id.to_string()));
     }
 }
