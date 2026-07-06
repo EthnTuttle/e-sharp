@@ -10,7 +10,7 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use async_channel::Sender;
@@ -36,6 +36,8 @@ use ldk_node::lightning::ln::channelmanager::PaymentId;
 use ldk_node::lightning_invoice::{Bolt11InvoiceDescription, Sha256};
 use ldk_node::payment::{PaymentKind, PaymentStatus};
 
+use crate::keyset::KeysetLifecycleManager;
+use crate::mint::QuoteManager;
 use crate::sv2::listener::{BlockFoundEvent, ChainTipUpdateEvent, ShareReportEvent};
 
 /// Validity period for Noise certificates generated for Iroh SV2 connections.
@@ -61,6 +63,8 @@ pub struct Sv2IrohHandler {
 /// RPC handler implementing `EhashMintService` for the mint daemon.
 pub struct MintRpcHandler {
     pub ldk_node: Option<Arc<cdk_ldk_node::CdkLdkNode>>,
+    pub keyset_manager: Option<Arc<KeysetLifecycleManager>>,
+    pub quote_manager: Option<Arc<QuoteManager>>,
 }
 
 #[async_trait]
@@ -420,6 +424,260 @@ async fn dispatch_rpc_request(
                     Err(err) => serde_json::json!({"error": format!("{err:#}")}),
                 },
                 Err(err) => serde_json::json!({"error": format!("invalid params: {err}")}),
+            }
+        }
+        "get_keysets_lifecycle" => {
+            match &handler.keyset_manager {
+                Some(km) => {
+                    let store = km.store();
+                    let lifecycles = store.get_all().await;
+                    let keysets: Vec<serde_json::Value> = lifecycles
+                        .into_iter()
+                        .map(|lifecycle| {
+                            let (melt_info, redeemed_ehash) = if let crate::keyset::KeysetState::Melting {
+                                ehash_to_sat_ratio,
+                                available_sats,
+                                min_melt_sats,
+                                entered_at_height,
+                                bucketed_keysets,
+                                paid_out_sats,
+                                redeemed_ehash,
+                                ..
+                            } = &lifecycle.state
+                            {
+                                let remaining_sats = available_sats.saturating_sub(*paid_out_sats);
+                                let expires_at_height = entered_at_height + km.config().melting_expiry_blocks;
+                                (
+                                    Some(serde_json::json!({
+                                        "ehash_to_sat_ratio": *ehash_to_sat_ratio,
+                                        "available_sats": *available_sats,
+                                        "remaining_sats": remaining_sats,
+                                        "min_melt_sats": *min_melt_sats,
+                                        "entered_at_height": *entered_at_height,
+                                        "expires_at_height": expires_at_height,
+                                        "bucketed_keysets": bucketed_keysets,
+                                    })),
+                                    *redeemed_ehash,
+                                )
+                            } else {
+                                (None, 0u64)
+                            };
+                            serde_json::json!({
+                                "keyset_id": lifecycle.keyset_id,
+                                "state": lifecycle.state.name(),
+                                "tranche_index": lifecycle.tranche_index,
+                                "total_issued_ehash": lifecycle.total_issued_ehash,
+                                "redeemed_ehash": redeemed_ehash,
+                                "melt_info": melt_info,
+                            })
+                        })
+                        .collect();
+                    serde_json::json!({"result": keysets})
+                }
+                None => serde_json::json!({"error": "keyset manager not available"}),
+            }
+        }
+        "get_tranches" => {
+            match &handler.keyset_manager {
+                Some(km) => {
+                    let tranches = km.tranches();
+                    let config = km.config();
+                    let min_weight = tranches.iter().map(|t| t.weight).min().unwrap_or(1).max(1);
+                    const MAX_TARGET_DIFFICULTY: f64 = (1u64 << 48) as f64;
+                    const TIER_LABELS: &[&str] = &["Iron", "Bronze", "Silver", "Gold", "Firstfruit"];
+
+                    let entries: Vec<serde_json::Value> = tranches
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| {
+                            let tier_label = TIER_LABELS.get(i).copied().unwrap_or("Custom");
+                            let payout_multiplier = t.weight as f64 / min_weight as f64;
+                            let difficulty_min = (t.floor * MAX_TARGET_DIFFICULTY) as u64;
+                            let difficulty_max = (t.ceiling * MAX_TARGET_DIFFICULTY) as u64;
+                            let range_fraction = t.ceiling - t.floor;
+                            serde_json::json!({
+                                "index": i,
+                                "raw": {
+                                    "floor": t.floor,
+                                    "ceiling": t.ceiling,
+                                    "base_reward": t.base_reward,
+                                    "weight": t.weight,
+                                },
+                                "display": {
+                                    "tier_label": tier_label,
+                                    "payout_multiplier": payout_multiplier,
+                                    "difficulty_min": difficulty_min,
+                                    "difficulty_max": difficulty_max,
+                                    "range_fraction": range_fraction,
+                                },
+                            })
+                        })
+                        .collect();
+
+                    let global = serde_json::json!({
+                        "num_tranches": tranches.len(),
+                        "mint_fee_percent": config.mint_fee_percent,
+                        "melting_expiry_blocks": config.melting_expiry_blocks,
+                        "ln_liquidity_threshold_sats": config.ln_liquidity_threshold_sats,
+                        "min_melt_sats": config.default_min_melt_sats,
+                        "coinbase_maturity_blocks": config.coinbase_maturity_blocks,
+                    });
+
+                    serde_json::json!({"result": {"tranches": entries, "global": global}})
+                }
+                None => serde_json::json!({"error": "keyset manager not available"}),
+            }
+        }
+        "query_quotes_by_pubkey" => {
+            match &handler.quote_manager {
+                Some(qm) => {
+                    let pubkey = params.get("pubkey").and_then(|v| v.as_str()).unwrap_or("");
+                    let state_filter = params.get("state").and_then(|v| v.as_str());
+
+                    if pubkey.is_empty() {
+                        serde_json::json!({"error": "missing required param: pubkey"})
+                    } else {
+                        let quotes = qm.get_quotes_for_pubkey(pubkey).await;
+                        // Apply state filter if provided
+                        let filtered: Vec<serde_json::Value> = quotes
+                            .into_iter()
+                            .filter(|q| {
+                                match state_filter {
+                                    Some(s) => q.status.to_string().eq_ignore_ascii_case(s),
+                                    None => true,
+                                }
+                            })
+                            .map(|q| serde_json::json!({
+                                "quote_id": q.quote_id,
+                                "pubkey": q.pubkey_hex,
+                                "amount": q.amount,
+                                "created_at": q.created_at,
+                                "expires_at": q.expires_at,
+                                "status": q.status.to_string(),
+                                "share_hash": q.share_hash_hex,
+                                "block_found": q.block_found,
+                                "tranche_index": q.tranche_index,
+                            }))
+                            .collect();
+                        serde_json::json!({"result": filtered})
+                    }
+                }
+                None => serde_json::json!({"error": "quote manager not available"}),
+            }
+        }
+        "create_melt_quote" => {
+            match &handler.keyset_manager {
+                Some(km) => {
+                    let keyset_id = params.get("keyset_id").and_then(|v| v.as_str()).unwrap_or("");
+                    let amount = params.get("amount").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let request = params.get("request").and_then(|v| v.as_str()).unwrap_or("");
+
+                    if keyset_id.is_empty() || amount == 0 || request.is_empty() {
+                        serde_json::json!({"error": "missing required params: keyset_id, amount, request"})
+                    } else {
+                        let keyset_id_owned = keyset_id.to_string();
+                        // Validate the keyset is in melting state and get melt info
+                        match km.get_melt_info(&keyset_id_owned).await {
+                            Ok(Some(melt_info)) => {
+                                let sat_amount = (amount as f64 * melt_info.ehash_to_sat_ratio) as u64;
+                                if sat_amount < melt_info.min_melt_sats {
+                                    serde_json::json!({"error": format!(
+                                        "output {} sats below minimum {} sats",
+                                        sat_amount, melt_info.min_melt_sats
+                                    )})
+                                } else if sat_amount > melt_info.remaining_sats {
+                                    serde_json::json!({"error": format!(
+                                        "output {} sats exceeds remaining {} sats",
+                                        sat_amount, melt_info.remaining_sats
+                                    )})
+                                } else {
+                                    // Return a quote stub — full CDK melt quote integration pending
+                                    let quote_id = format!("mq_{}", hex::encode(&keyset_id.as_bytes()[..8.min(keyset_id.len())]));
+                                    let expiry = SystemTime::now()
+                                        .duration_since(UNIX_EPOCH)
+                                        .unwrap_or_default()
+                                        .as_secs() as i64 + 3600;
+                                    serde_json::json!({"result": {
+                                        "quote_id": quote_id,
+                                        "amount": sat_amount,
+                                        "fee_reserve": 0,
+                                        "expiry": expiry,
+                                    }})
+                                }
+                            }
+                            Ok(None) => serde_json::json!({"error": "keyset not in Melting state"}),
+                            Err(e) => serde_json::json!({"error": format!("{e:#}")}),
+                        }
+                    }
+                }
+                None => serde_json::json!({"error": "keyset manager not available"}),
+            }
+        }
+        "execute_melt" => {
+            // Full melt execution requires CDK mint integration (token verification + LN payment).
+            // For now, validate params and return a pending stub.
+            let quote_id = params.get("quote").and_then(|v| v.as_str()).unwrap_or("");
+            let inputs = params.get("inputs");
+
+            if quote_id.is_empty() {
+                serde_json::json!({"error": "missing required param: quote"})
+            } else if inputs.is_none() || !inputs.unwrap().is_array() {
+                serde_json::json!({"error": "missing required param: inputs (array of proofs)"})
+            } else {
+                // Stub: CDK melt execution not yet wired to Iroh RPC
+                serde_json::json!({"error": "melt execution not yet available via Iroh RPC — use HTTP endpoint"})
+            }
+        }
+        "melt_preview" => {
+            match &handler.keyset_manager {
+                Some(km) => {
+                    let keyset_id = params.get("keyset_id").and_then(|v| v.as_str()).unwrap_or("");
+                    let amount = params.get("amount").and_then(|v| v.as_u64()).unwrap_or(0);
+
+                    if keyset_id.is_empty() || amount == 0 {
+                        serde_json::json!({"error": "missing required params: keyset_id, amount"})
+                    } else {
+                        let keyset_id_owned = keyset_id.to_string();
+                        match km.get_melt_info(&keyset_id_owned).await {
+                            Ok(Some(melt_info)) => {
+                                let sat_amount = (amount as f64 * melt_info.ehash_to_sat_ratio) as u64;
+                                let (allowed, reason) = if sat_amount < melt_info.min_melt_sats {
+                                    (false, Some(format!(
+                                        "output {} sats below minimum {} sats",
+                                        sat_amount, melt_info.min_melt_sats
+                                    )))
+                                } else if sat_amount > melt_info.remaining_sats {
+                                    (false, Some(format!(
+                                        "output {} sats exceeds remaining {} sats",
+                                        sat_amount, melt_info.remaining_sats
+                                    )))
+                                } else {
+                                    (true, None::<String>)
+                                };
+                                serde_json::json!({"result": {
+                                    "keyset_id": keyset_id,
+                                    "ehash_amount": amount,
+                                    "sat_amount": sat_amount,
+                                    "ehash_to_sat_ratio": melt_info.ehash_to_sat_ratio,
+                                    "allowed": allowed,
+                                    "reason": reason,
+                                }})
+                            }
+                            Ok(None) => {
+                                serde_json::json!({"result": {
+                                    "keyset_id": keyset_id,
+                                    "ehash_amount": amount,
+                                    "sat_amount": 0,
+                                    "ehash_to_sat_ratio": 0.0,
+                                    "allowed": false,
+                                    "reason": "keyset not in Melting state",
+                                }})
+                            }
+                            Err(e) => serde_json::json!({"error": format!("{e:#}")}),
+                        }
+                    }
+                }
+                None => serde_json::json!({"error": "keyset manager not available"}),
             }
         }
         other => {

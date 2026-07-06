@@ -482,6 +482,8 @@ impl EhashMintDaemon {
 
                     let handler = Arc::new(iroh_rpc::MintRpcHandler {
                         ldk_node: ldk_node.clone(),
+                        keyset_manager: Some(Arc::clone(&self.keyset_manager)),
+                        quote_manager: Some(Arc::clone(&self.quote_manager)),
                     });
 
                     // Build SV2 handler so Iroh connections can enter the Noise
