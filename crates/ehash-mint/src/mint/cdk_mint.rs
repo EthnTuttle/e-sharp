@@ -15,7 +15,9 @@ use cdk::mint::Mint;
 use cdk::nuts::nut04::{MintMethodOptions, MintMethodSettings};
 use cdk::nuts::nut05::MeltMethodSettings;
 use cdk::nuts::{CurrencyUnit, PaymentMethod, PublicKey};
+use cdk_common::database::MintKeysDatabase;
 use cdk_common::mint::MintQuote;
+use cdk_common::nuts::Id as CdkKeysetId;
 use cdk_common::payment::PaymentIdentifier;
 use cdk_common::Amount;
 use cdk_signatory::db_signatory::DbSignatory;
@@ -55,6 +57,8 @@ pub struct EhashCdkMint {
     /// The ehash melt payment processor (registered with CDK builder).
     /// Exposed so callers can wire up the KeysetLifecycleManager after construction.
     melt_payment: Arc<EhashMeltPayment>,
+    /// CDK keys database for multi-keyset activation
+    keys_db: Arc<MintSqliteDatabase>,
 }
 
 impl EhashCdkMint {
@@ -176,7 +180,7 @@ impl EhashCdkMint {
             "Ehash CDK mint initialized with ehash keyset"
         );
 
-        Ok(Self { mint, config, melt_payment: melt_processor })
+        Ok(Self { mint, config, melt_payment: melt_processor, keys_db: db })
     }
 
     /// Process a share report and create a pre-paid quote.
@@ -412,6 +416,26 @@ impl EhashCdkMint {
         Ok(new_keyset_id)
     }
 
+    /// Re-activate all keyset IDs in CDK's database.
+    /// CDK's rotate_keyset deactivates previous keysets, but we need multiple
+    /// active keysets (one per tranche) for signing.
+    pub async fn activate_all_keysets(&self, keyset_ids: &[String]) -> Result<()> {
+        let mut tx = self.keys_db.begin_transaction().await
+            .map_err(|e| Error::Database(format!("Failed to begin keys transaction: {}", e)))?;
+
+        for id_str in keyset_ids {
+            let id: CdkKeysetId = id_str.parse()
+                .map_err(|e| Error::Database(format!("Invalid keyset ID '{}': {}", id_str, e)))?;
+            tx.activate_keyset(id).await
+                .map_err(|e| Error::Database(format!("Failed to activate keyset '{}': {}", id_str, e)))?;
+        }
+
+        tx.commit().await
+            .map_err(|e| Error::Database(format!("Failed to commit keyset activation: {}", e)))?;
+
+        info!(count = keyset_ids.len(), "Re-activated all tranche keysets in CDK");
+        Ok(())
+    }
 }
 
 /// Parse a 33-byte compressed pubkey into CDK's PublicKey type.

@@ -6,6 +6,8 @@ pub enum Tier {
     Bronze,
     Silver,
     Gold,
+    Platinum,
+    Ruby,
     Firstfruit,
 }
 
@@ -16,6 +18,8 @@ impl Tier {
             Tier::Bronze => "Bronze",
             Tier::Silver => "Silver",
             Tier::Gold => "Gold",
+            Tier::Platinum => "Platinum",
+            Tier::Ruby => "Ruby",
             Tier::Firstfruit => "Firstfruit",
         }
     }

@@ -526,6 +526,8 @@ fn tier_from_index(index: usize) -> Tier {
         1 => Tier::Bronze,
         2 => Tier::Silver,
         3 => Tier::Gold,
+        4 => Tier::Platinum,
+        5 => Tier::Ruby,
         _ => Tier::Firstfruit,
     }
 }

@@ -242,6 +242,13 @@ impl EhashMintDaemon {
                 warn!(keyset_id = %keyset_id_str, error = %e, "Failed to initialize keyset lifecycles");
             } else {
                 info!(keyset_id = %keyset_id_str, "Keyset lifecycles initialized (one per tranche)");
+
+                // Re-activate all tranche keyset IDs in CDK's database.
+                let all_active = self.keyset_manager.store().get_all_active().await;
+                let keyset_ids: Vec<String> = all_active.iter().map(|lc| lc.keyset_id.clone()).collect();
+                if let Err(e) = cdk_mint.activate_all_keysets(&keyset_ids).await {
+                    warn!(error = %e, "Failed to re-activate tranche keysets in CDK");
+                }
             }
         }
 
@@ -414,8 +421,9 @@ impl EhashMintDaemon {
 
         // Start block found event processor
         let keyset_manager_for_blocks = self.keyset_manager.clone();
+        let cdk_mint_for_blocks = Arc::clone(&cdk_mint);
         let block_processor_handle = tokio::spawn(async move {
-            Self::process_block_found_events(block_found_rx, keyset_manager_for_blocks).await;
+            Self::process_block_found_events(block_found_rx, keyset_manager_for_blocks, cdk_mint_for_blocks).await;
         });
 
         // Start chain tip event processor
@@ -428,8 +436,9 @@ impl EhashMintDaemon {
         let bolt12_handle = if let Some(ref ldk) = ldk_node {
             let ldk_for_payments = Arc::clone(ldk);
             let keyset_manager_for_ln = Arc::clone(&self.keyset_manager);
+            let cdk_mint_for_ln = Arc::clone(&cdk_mint);
             Some(tokio::spawn(async move {
-                Self::process_bolt12_payments(ldk_for_payments, keyset_manager_for_ln).await;
+                Self::process_bolt12_payments(ldk_for_payments, keyset_manager_for_ln, cdk_mint_for_ln).await;
             }))
         } else {
             None
@@ -707,6 +716,7 @@ impl EhashMintDaemon {
     async fn process_block_found_events(
         block_rx: async_channel::Receiver<BlockFoundEvent>,
         keyset_manager: Arc<KeysetLifecycleManager>,
+        cdk_mint: Arc<crate::mint::cdk_mint::EhashCdkMint>,
     ) {
         info!("Block found processor started");
 
@@ -735,10 +745,13 @@ impl EhashMintDaemon {
                         new_keyset_id = %new_keyset_id,
                         "Keyset rotated after block found"
                     );
+                    let all_active = keyset_manager.store().get_all_active().await;
+                    let ids: Vec<String> = all_active.iter().map(|lc| lc.keyset_id.clone()).collect();
+                    if let Err(e) = cdk_mint.activate_all_keysets(&ids).await {
+                        warn!(error = %e, "Failed to re-activate tranche keysets after block found");
+                    }
                 }
                 Err(e) => {
-                    // If rotation fails (likely because callback not set), just log
-                    // The keyset will still transition to Calculating state
                     warn!(
                         error = %e,
                         "Block found handling incomplete (rotation may not be configured)"
@@ -784,6 +797,7 @@ impl EhashMintDaemon {
     async fn process_bolt12_payments(
         ldk_node: Arc<cdk_ldk_node::CdkLdkNode>,
         keyset_manager: Arc<KeysetLifecycleManager>,
+        cdk_mint: Arc<crate::mint::cdk_mint::EhashCdkMint>,
     ) {
         use cdk_common::payment::MintPayment;
         use futures::StreamExt;
@@ -840,6 +854,11 @@ impl EhashMintDaemon {
                                 amount_sats = amount_sats,
                                 "Keyset rotated after BOLT12 payment - melting now available"
                             );
+                            let all_active = keyset_manager.store().get_all_active().await;
+                            let ids: Vec<String> = all_active.iter().map(|lc| lc.keyset_id.clone()).collect();
+                            if let Err(e) = cdk_mint.activate_all_keysets(&ids).await {
+                                warn!(error = %e, "Failed to re-activate tranche keysets after LN payment");
+                            }
                         }
                         Ok(None) => {
                             // This shouldn't happen since we removed the threshold

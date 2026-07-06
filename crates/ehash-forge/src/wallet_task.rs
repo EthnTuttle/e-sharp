@@ -401,7 +401,6 @@ fn build_keyset_balances(
     let mut balances = Vec::new();
 
     for info in lifecycle_infos {
-        let balance = calculate_meltable_balance(token_store, &info.keyset_id);
         let lifecycle = match info.state.to_lowercase().as_str() {
             "active" => KeysetLifecycle::Active,
             "calculating" => KeysetLifecycle::Calculating,
@@ -410,7 +409,16 @@ fn build_keyset_balances(
             _ => KeysetLifecycle::Active,
         };
 
-        if balance > 0 || lifecycle == KeysetLifecycle::Melting {
+        // For active keysets, show total_issued_ehash (the lifecycle accounting)
+        // rather than token keyset_id matching, since all tokens share one CDK keyset.
+        // For melting keysets, use the token balance for that specific keyset_id.
+        let balance = if lifecycle == KeysetLifecycle::Active {
+            info.total_issued_ehash
+        } else {
+            calculate_meltable_balance(token_store, &info.keyset_id)
+        };
+
+        if balance > 0 || lifecycle == KeysetLifecycle::Active || lifecycle == KeysetLifecycle::Melting {
             balances.push(KeysetBalance {
                 keyset_id: info.keyset_id.clone(),
                 balance,
@@ -420,7 +428,7 @@ fn build_keyset_balances(
         }
     }
 
-    // Include tokens from keysets not in the lifecycle list
+    // Include tokens from keysets not in the lifecycle list (e.g. from prior epochs)
     let known_ids: Vec<&str> = lifecycle_infos.iter().map(|i| i.keyset_id.as_str()).collect();
     let mut extra_keysets = std::collections::HashMap::<String, u64>::new();
     for proof in &token_store.proofs {
@@ -429,12 +437,14 @@ fn build_keyset_balances(
         }
     }
     for (keyset_id, balance) in extra_keysets {
-        balances.push(KeysetBalance {
-            keyset_id,
-            balance,
-            lifecycle: KeysetLifecycle::Active,
-            tranche_index: 0,
-        });
+        if balance > 0 {
+            balances.push(KeysetBalance {
+                keyset_id,
+                balance,
+                lifecycle: KeysetLifecycle::Active,
+                tranche_index: 0,
+            });
+        }
     }
 
     balances
