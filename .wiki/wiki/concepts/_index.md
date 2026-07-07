@@ -84,6 +84,7 @@ Last updated: 2026-06-21
 | [egui-css-styling-roadmap-and-future](egui-css-styling-roadmap-and-future.md) | emilk's roadmap: per-widget WidgetStyle (done), Classes (0.35), ThemePlugin (PR #8153), CSS rule engine (future). Pre-interaction paradigm shift | egui, css, roadmap, theme-plugin, classes | 2026-07-07 |
 | [egui-modern-ui-design-patterns](egui-modern-ui-design-patterns.md) | Cards (Frame+shadow+radius), flexbox (egui_flex), typography, spacing, dynamic state styling, dashboard composition, component libraries | egui, ui-design, cards, dashboard | 2026-07-07 |
 | [egui-styling-limitations-and-workarounds](egui-styling-limitations-and-workarounds.md) | Seven limitations (no per-widget types, no cascading, primitive animations, no effects). Iced comparison. Workaround strategy | egui, limitations, workarounds | 2026-07-07 |
+| [egui-theming-ehash-forge-guide](egui-theming-ehash-forge-guide.md) | Integration guide: catppuccin-egui for immediate palette, card Frame helpers, egui-elegance for progressive widget replacement. Per-widget mapping | egui, ehash-forge, integration | 2026-07-07 |
 
 ### ehash-gui daemon manager (2026-06-02)
 

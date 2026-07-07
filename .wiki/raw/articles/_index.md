@@ -15,6 +15,8 @@ Last updated: 2026-06-21
 | [egui-css-styling-roadmap](2026-07-07-egui-css-styling-roadmap.md) | emilk's CSS-like styling roadmap: per-widget styles (done), Classes (done), ThemePlugin (in progress), CSS rule engine (future) | egui, css, roadmap, theme-plugin | 2026-07-07 |
 | [egui-modern-ui-patterns](2026-07-07-egui-modern-ui-patterns.md) | Cards, flexbox (egui_flex), typography hierarchy, spacing systems, dynamic state styling, dashboard composition, component libraries | egui, ui-patterns, cards, dashboard | 2026-07-07 |
 | [egui-styling-limitations](2026-07-07-egui-styling-limitations.md) | Seven limitations: no per-widget types, no cascading, primitive animations, no responsive sizing, no effects. Comparison with Iced. Workarounds | egui, limitations, immediate-mode | 2026-07-07 |
+| [egui-theming-ehash-forge-integration](2026-07-07-egui-theming-ehash-forge-integration.md) | Hands-on integration guide: catppuccin-egui setup, palette expansion, card frames, tab styling, migration path to egui-elegance | egui, ehash-forge, integration | 2026-07-07 |
+| [egui-elegance-vs-shadcn-comparison](2026-07-07-egui-elegance-vs-shadcn-comparison.md) | Per-widget comparison for ehash-forge needs: StatCard, ProgressRing, Modal, Toast, Table. egui-elegance recommended | egui, comparison, egui-elegance, egui-shadcn | 2026-07-07 |
 
 ### Boltz.exchange — LN liquidity swaps & channel management (2026-07-07)
 

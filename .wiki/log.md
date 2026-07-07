@@ -1,6 +1,7 @@
 # Wiki Activity Log
 
-## [2026-07-07] research | "stylizing egui projects with themes and modern UI patterns" → 5 agents (academic, technical, applied, news, contrarian), 5 sources ingested, 4 concept articles compiled
+## [2026-07-07] research | "stylizing egui projects with themes and modern UI patterns" → 5 agents (academic, technical, applied, news, contrarian), 7 sources ingested, 5 concept articles compiled
+## [2026-07-07] gap-close | ehash-forge integration guide + egui-elegance vs egui-shadcn comparison → 2 sources, 1 concept article (forge-specific)
 
 ## [2026-05-27] init | e# deployment wiki created (repo-local .wiki/)
 ## [2026-05-27] research | "DevOps tooling for e# deployments to linux systems" → 5 agents, 22 sources ingested, 12 articles compiled
