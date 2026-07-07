@@ -103,6 +103,9 @@ pub struct TrancheDisplay {
     pub difficulty_min: u64,
     pub difficulty_max: u64,
     pub payout_multiplier: f64,
+    pub range_fraction: f64,
+    pub base_reward: u64,
+    pub weight: u64,
 }
 
 /// Tranche configuration from the mint.
@@ -110,6 +113,9 @@ pub struct TrancheDisplay {
 pub struct TrancheConfig {
     pub tranches: Vec<TrancheDisplay>,
     pub melting_expiry_blocks: u64,
+    pub mint_fee_percent: f64,
+    pub min_melt_sats: u64,
+    pub coinbase_maturity_blocks: u64,
 }
 
 /// A quote from the mint (may be in various states).
@@ -400,12 +406,18 @@ fn convert_tranche_config(resp: &TrancheConfigResponse) -> TrancheConfig {
             difficulty_min: t.display.difficulty_min,
             difficulty_max: t.display.difficulty_max,
             payout_multiplier: t.display.payout_multiplier,
+            range_fraction: t.display.range_fraction,
+            base_reward: t.raw.base_reward,
+            weight: t.raw.weight,
         })
         .collect();
 
     TrancheConfig {
         tranches,
         melting_expiry_blocks: resp.global.melting_expiry_blocks,
+        mint_fee_percent: resp.global.mint_fee_percent,
+        min_melt_sats: resp.global.min_melt_sats,
+        coinbase_maturity_blocks: resp.global.coinbase_maturity_blocks,
     }
 }
 
