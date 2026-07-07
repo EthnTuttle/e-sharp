@@ -111,6 +111,8 @@ pub struct ForgeApp {
 
 impl ForgeApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        ui::theme::install_theme(&cc.egui_ctx);
+
         let (event_tx, event_rx) = mpsc::channel();
         let (cmd_tx, cmd_rx) = tokio_mpsc::unbounded_channel();
 
