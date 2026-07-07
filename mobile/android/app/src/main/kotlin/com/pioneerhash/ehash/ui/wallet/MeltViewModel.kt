@@ -3,9 +3,10 @@ package com.pioneerhash.ehash.ui.wallet
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.pioneerhash.ehash.core.KeysetStateInfo
+import com.pioneerhash.ehash.core.TokenBalance
 import com.pioneerhash.ehash.daemon.DaemonConnection
 import com.pioneerhash.ehash.daemon.DaemonStore
-import com.pioneerhash.ehash.daemon.TokenBalance
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -63,16 +64,16 @@ class MeltViewModel(application: Application) : AndroidViewModel(application) {
                 // Calculate max meltable: tokens in Melting state for this keyset
                 val meltable = if (keysetId == "all") {
                     balance.tranches
-                        .filter { it.keysetState == com.pioneerhash.ehash.daemon.KeysetState.Melting }
-                        .sumOf { it.ehash }
+                        .filter { it.keysetState is KeysetStateInfo.Melting }
+                        .sumOf { it.ehash.toLong() }
                 } else {
-                    val trancheIndex = keysetId.toIntOrNull()
+                    val trancheIndex = keysetId.toUIntOrNull()
                     balance.tranches
                         .filter {
-                            it.keysetState == com.pioneerhash.ehash.daemon.KeysetState.Melting &&
+                            it.keysetState is KeysetStateInfo.Melting &&
                                 (trancheIndex == null || it.trancheIndex == trancheIndex)
                         }
-                        .sumOf { it.ehash }
+                        .sumOf { it.ehash.toLong() }
                 }
                 _uiState.update {
                     it.copy(
@@ -128,8 +129,8 @@ class MeltViewModel(application: Application) : AndroidViewModel(application) {
 
             val current = _uiState.value
             val result = conn.melt(
-                amount = current.selectedAmount,
-                keysetId = current.keysetId,
+                amount = current.selectedAmount.toULong(),
+                keysetId = current.keysetId ?: "",
                 bolt11 = current.destination,
             )
 
@@ -146,35 +147,14 @@ class MeltViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val meltResult = result.getOrThrow()
-            when (meltResult.state) {
-                "paid" -> {
-                    meltInProgress.set(false)
-                    _uiState.update {
-                        it.copy(
-                            meltState = MeltState.Success(
-                                satAmount = meltResult.satAmount,
-                                preimage = meltResult.paymentPreimage ?: "",
-                            )
-                        )
-                    }
-                }
-                "pending" -> {
-                    meltInProgress.set(false)
-                    _uiState.update {
-                        it.copy(
-                            meltState = MeltState.Success(
-                                satAmount = meltResult.satAmount,
-                                preimage = meltResult.paymentPreimage ?: "(pending)",
-                            )
-                        )
-                    }
-                }
-                else -> {
-                    meltInProgress.set(false)
-                    _uiState.update {
-                        it.copy(meltState = MeltState.Failed("Payment failed"))
-                    }
-                }
+            meltInProgress.set(false)
+            _uiState.update {
+                it.copy(
+                    meltState = MeltState.Success(
+                        satAmount = meltResult.satAmount.toLong(),
+                        preimage = meltResult.paymentPreimage ?: "",
+                    )
+                )
             }
         }
     }

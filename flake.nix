@@ -20,10 +20,31 @@
         overlays = [ (import rust-overlay) ];
         pkgs = import nixpkgs {
           inherit system overlays;
+          config = {
+            allowUnfree = true;
+            android_sdk.accept_license = true;
+          };
         };
 
-        # Use Rust 1.85 from rust-toolchain.toml
+        # Use Rust 1.91 from rust-toolchain.toml
         rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
+
+        # Rust toolchain with Android cross-compilation target
+        rustToolchainAndroid = pkgs.rust-bin.stable."1.91.0".default.override {
+          extensions = [ "rustfmt" "clippy" "rust-analyzer" "rust-src" ];
+          targets = [ "aarch64-linux-android" ];
+        };
+
+        # Android SDK + NDK for mobile builds
+        androidComposition = pkgs.androidenv.composeAndroidPackages {
+          platformVersions = [ "35" ];
+          buildToolsVersions = [ "34.0.0" "35.0.0" ];
+          includeNDK = true;
+          ndkVersions = [ "27.2.12479018" ];
+          abiVersions = [ "arm64-v8a" ];
+        };
+        androidSdk = androidComposition.androidsdk;
+        androidNdk = "${androidSdk}/libexec/android-sdk/ndk/27.2.12479018";
 
         # Bitcoin Core v31.0 with native IPC/multiprocess support
         # Required by bitcoin-core-sv2 v0.3.0 (capnp Init interface methodId=3)
@@ -212,6 +233,47 @@
         # Packages - can be built with `nix build .#<name>`
         packages = {
           mujina-miner = mujinaMiner;
+        };
+
+        # Android cross-compilation shell - enter with `nix develop .#android`
+        devShells.android = pkgs.mkShell {
+          buildInputs = with pkgs; [
+            rustToolchainAndroid
+            cargo-ndk
+            pkg-config
+            openssl
+            openssl.dev
+            jdk17
+            gradle
+            androidSdk
+          ];
+
+          ANDROID_HOME = "${androidSdk}/libexec/android-sdk";
+          ANDROID_NDK_HOME = androidNdk;
+          JAVA_HOME = "${pkgs.jdk17}";
+
+          shellHook = ''
+            # Write local.properties for Gradle to find the SDK/NDK
+            cat > mobile/android/local.properties <<PROPS
+            sdk.dir=$ANDROID_HOME
+            ndk.dir=$ANDROID_NDK_HOME
+            PROPS
+
+            echo ""
+            echo "╔══════════════════════════════════════════════════════════╗"
+            echo "║       e# Android Build Environment (arm64)              ║"
+            echo "╚══════════════════════════════════════════════════════════╝"
+            echo ""
+            echo "Rust:         $(rustc --version)"
+            echo "Target:       aarch64-linux-android"
+            echo "NDK:          $ANDROID_NDK_HOME"
+            echo "Java:         $(java -version 2>&1 | head -1)"
+            echo ""
+            echo "Build steps:"
+            echo "  ./scripts/build-android.sh   # cross-compile + generate bindings"
+            echo "  cd mobile/android && ./gradlew assembleDebug"
+            echo ""
+          '';
         };
 
         # Development shell - enter with `nix develop`

@@ -2,12 +2,13 @@
 
 > Generated artifacts (playbooks, reports, summaries).
 
-Last updated: 2026-06-27 (plan: LNURL barkd backend)
+Last updated: 2026-07-07 (plan: Boltz autoswap hashboard)
 
 ## Contents
 
 | File | Summary | Tags | Updated |
 |------|---------|------|---------|
+| [plan-boltz-autoswap-hashboard-2026-07-07.md](plan-boltz-autoswap-hashboard-2026-07-07.md) | Plan: integrate Boltz manual swaps into ehash-mint (boltz-rust crate, HTTP endpoints) + Hashboard GUI (Lightning > Liquidity tab). 6 phases, 4 decisions, 9 articles consulted. | plan, boltz, swap, liquidity, ldk, hashboard, gui | 2026-07-07 |
 | [plan-lnurl-barkd-backend-2026-06-27.md](plan-lnurl-barkd-backend-2026-06-27.md) | Plan: swap LNURL invoice generation to barkd Lightning receives — pool payouts arrive as VTXOs, keyset trigger via WS events, LDK stays for melt payouts. 6 phases, 5 decisions, 12 articles consulted. | plan, lnurl, barkd, ark, vtxo, lightning-receive, keyset-lifecycle | 2026-06-27 |
 | [plan-operators-manual-user-guide-2026-06-23.md](plan-operators-manual-user-guide-2026-06-23.md) | Plan: two documentation artifacts — operators manual (deployment/config/security/monitoring) and user guide (miner setup/CLI/GUI/token lifecycle). 5 phases, 4 decisions, 12 wiki articles consulted. | plan, documentation, operators-manual, user-guide | 2026-06-23 |
 | [plan-db-scaling-share-batching-2026-06-22.md](plan-db-scaling-share-batching-2026-06-22.md) | Plan: DB scaling via 30s epoch batching, Iron floor raise to 1,024 with sub-floor aggregation, base_reward reduction. 5 phases, 4 decisions, ~30x write reduction. | plan, scaling, batching, tranche, sqlite, performance | 2026-06-22 |

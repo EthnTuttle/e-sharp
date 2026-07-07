@@ -29,4 +29,5 @@ android {
 
 dependencies {
     implementation(libs.jna)
+    implementation(libs.kotlinx.coroutines)
 }

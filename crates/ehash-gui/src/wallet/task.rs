@@ -16,10 +16,10 @@ use ehash_cli::mint::token_store_path;
 use ehash_cli::wallet::wallet_path;
 
 use crate::channels::{
-    ChannelInfo, Event, KeysetBalance, KeysetLifecycle, LdkActionResult, LiquiditySummary,
-    LnurlInvoiceEntry, LnurlStatus, LnurlViewState, NodeInfo, PaymentEntry, PaymentFilter,
-    PaymentsSummary, PaymentsState, PeerInfo, PendingMelt, TrancheConfig, TrancheDisplay,
-    WalletState,
+    BoltzInfo, BoltzSwapEntry, ChannelInfo, Event, KeysetBalance, KeysetLifecycle,
+    LdkActionResult, LiquiditySummary, LnurlInvoiceEntry, LnurlStatus, LnurlViewState,
+    NodeInfo, PaymentEntry, PaymentFilter, PaymentsSummary, PaymentsState, PeerInfo,
+    PendingMelt, TrancheConfig, TrancheDisplay, WalletState,
 };
 
 /// Commands sent from the UI to the wallet background task.
@@ -62,6 +62,14 @@ pub enum WalletCommand {
     SendOnchain { address: String, amount_sats: u64 },
     /// Fetch connected peers list.
     FetchPeers,
+    /// Fetch Boltz swap info (fees, limits).
+    BoltzGetInfo,
+    /// Fetch active and historical Boltz swaps.
+    BoltzListSwaps,
+    /// Create a reverse swap (drain outbound → on-chain).
+    BoltzCreateReverse { amount_sats: u64 },
+    /// Create a submarine swap (on-chain → LN via invoice).
+    BoltzCreateSubmarine { invoice: String },
 }
 
 /// Runs the wallet background task.
@@ -160,6 +168,18 @@ pub async fn wallet_task(
                         let peers = fetch_peers(ldk_web_port).await;
                         let _ = event_tx.send(Event::PeersUpdate(peers));
                         ctx.request_repaint();
+                    }
+                    Some(WalletCommand::BoltzGetInfo) => {
+                        handle_boltz_get_info(&client, &event_tx, &ctx).await;
+                    }
+                    Some(WalletCommand::BoltzListSwaps) => {
+                        handle_boltz_list_swaps(&client, &event_tx, &ctx).await;
+                    }
+                    Some(WalletCommand::BoltzCreateReverse { amount_sats }) => {
+                        handle_boltz_create_reverse(&client, &event_tx, &ctx, amount_sats).await;
+                    }
+                    Some(WalletCommand::BoltzCreateSubmarine { invoice }) => {
+                        handle_boltz_create_submarine(&client, &event_tx, &ctx, &invoice).await;
                     }
                     None => {
                         // Channel closed, exit the task
@@ -850,5 +870,153 @@ async fn fetch_peers(web_port: u16) -> Vec<PeerInfo> {
                 .collect()
         }
         _ => vec![],
+    }
+}
+
+// ─── Boltz swap handlers ───────────────────────────────────────────────────
+
+async fn handle_boltz_get_info(
+    client: &MintClient,
+    event_tx: &Sender<Event>,
+    ctx: &egui::Context,
+) {
+    let url = format!("{}/v1/boltz/info", client.base_url());
+    match reqwest::Client::new()
+        .get(&url)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            let info = BoltzInfo {
+                enabled: body["enabled"].as_bool().unwrap_or(false),
+                network: body["network"].as_str().unwrap_or("").to_string(),
+                claim_chain: body["claim_chain"].as_str().unwrap_or("").to_string(),
+                min_sats: body["limits"]["minimal"].as_u64().unwrap_or(0),
+                max_sats: body["limits"]["maximal"].as_u64().unwrap_or(0),
+            };
+            let _ = event_tx.send(Event::BoltzInfoUpdate(info));
+            ctx.request_repaint();
+        }
+        Ok(resp) => {
+            debug!("Boltz info request failed: {}", resp.status());
+        }
+        Err(e) => {
+            debug!("Boltz info request error: {}", e);
+        }
+    }
+}
+
+async fn handle_boltz_list_swaps(
+    client: &MintClient,
+    event_tx: &Sender<Event>,
+    ctx: &egui::Context,
+) {
+    let url = format!("{}/v1/boltz/swaps", client.base_url());
+    match reqwest::Client::new()
+        .get(&url)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
+            let body: Vec<serde_json::Value> = resp.json().await.unwrap_or_default();
+            let mut active = Vec::new();
+            let mut history = Vec::new();
+
+            for swap in body {
+                let entry = BoltzSwapEntry {
+                    id: swap["id"].as_str().unwrap_or("").to_string(),
+                    swap_type: swap["swap_type"].as_str().unwrap_or("").to_string(),
+                    status: swap["status"].as_str().unwrap_or("").to_string(),
+                    amount_sats: swap["amount_sats"].as_u64().unwrap_or(0),
+                    created_at: swap["created_at"].as_str().unwrap_or("").to_string(),
+                };
+                let is_terminal = matches!(
+                    entry.status.as_str(),
+                    "claimed" | "refunded" | "expired" | "failed"
+                );
+                if is_terminal {
+                    history.push(entry);
+                } else {
+                    active.push(entry);
+                }
+            }
+
+            let _ = event_tx.send(Event::BoltzSwapsUpdate { active, history });
+            ctx.request_repaint();
+        }
+        _ => {}
+    }
+}
+
+async fn handle_boltz_create_reverse(
+    client: &MintClient,
+    event_tx: &Sender<Event>,
+    ctx: &egui::Context,
+    amount_sats: u64,
+) {
+    let url = format!("{}/v1/boltz/swap/reverse", client.base_url());
+    let body = serde_json::json!({ "amount_sats": amount_sats });
+
+    match reqwest::Client::new()
+        .post(&url)
+        .json(&body)
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
+            let data: serde_json::Value = resp.json().await.unwrap_or_default();
+            let swap_id = data["swap_id"].as_str().unwrap_or("").to_string();
+            let _ = event_tx.send(Event::BoltzSwapCreated(swap_id));
+            ctx.request_repaint();
+        }
+        Ok(resp) => {
+            let status = resp.status();
+            let msg = resp.text().await.unwrap_or_default();
+            let _ = event_tx.send(Event::BoltzError(format!("Reverse swap failed ({status}): {msg}")));
+            ctx.request_repaint();
+        }
+        Err(e) => {
+            let _ = event_tx.send(Event::BoltzError(format!("Network error: {e}")));
+            ctx.request_repaint();
+        }
+    }
+}
+
+async fn handle_boltz_create_submarine(
+    client: &MintClient,
+    event_tx: &Sender<Event>,
+    ctx: &egui::Context,
+    invoice: &str,
+) {
+    let url = format!("{}/v1/boltz/swap/submarine", client.base_url());
+    let body = serde_json::json!({ "invoice": invoice });
+
+    match reqwest::Client::new()
+        .post(&url)
+        .json(&body)
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
+            let data: serde_json::Value = resp.json().await.unwrap_or_default();
+            let swap_id = data["swap_id"].as_str().unwrap_or("").to_string();
+            let _ = event_tx.send(Event::BoltzSwapCreated(swap_id));
+            ctx.request_repaint();
+        }
+        Ok(resp) => {
+            let status = resp.status();
+            let msg = resp.text().await.unwrap_or_default();
+            let _ = event_tx.send(Event::BoltzError(format!("Submarine swap failed ({status}): {msg}")));
+            ctx.request_repaint();
+        }
+        Err(e) => {
+            let _ = event_tx.send(Event::BoltzError(format!("Network error: {e}")));
+            ctx.request_repaint();
+        }
     }
 }

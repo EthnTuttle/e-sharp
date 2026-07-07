@@ -6,6 +6,12 @@ Last updated: 2026-06-21
 
 ## Contents
 
+### Boltz.exchange — LN liquidity swaps & channel management (2026-07-07)
+
+| File | Summary | Tags | Updated |
+|------|---------|------|---------|
+| [boltz-exchange-liquidity-swaps](boltz-exchange-liquidity-swaps.md) | Boltz.exchange non-custodial atomic swap service for LN liquidity management. Three swap types (Submarine, Reverse, Chain), Taproot/MuSig2 architecture, Liquid Rebalancing Triangle, automated Boltz Client for CLN/LND, Boltz Pro negative-fee marketplace. | boltz, submarine-swap, channel-management, taproot, autoswap | 2026-07-07 |
+
 ### Ark/Bark integration — melt to VTXO (2026-06-27)
 
 | File | Summary | Tags | Updated |
@@ -69,6 +75,15 @@ Last updated: 2026-06-21
 | [tranche-configuration-ui-patterns](tranche-configuration-ui-patterns.md) | Two-mode architecture (wizard for setup, table+panel for management), component patterns, cognitive constraints, mobile adaptation, quantitative benchmarks | ui-patterns, tranche, configuration, ux | 2026-06-06 |
 | [tranche-configuration-mobile-patterns](tranche-configuration-mobile-patterns.md) | Mobile-specific: card stacks, bottom-sheet editing, numeric steppers over sliders, touch-optimized validation, bottom-anchored actions | mobile, tranche, touch, responsive | 2026-06-06 |
 | [financial-modeling-interface-evolution](financial-modeling-interface-evolution.md) | VisiCalc→Lotus→Excel→Bloomberg→embedded fintech arc; lessons for ehash tranche UI | history, financial-ui, evolution | 2026-06-06 |
+
+### egui Theming & Modern UI Patterns (2026-07-07)
+
+| File | Summary | Tags | Updated |
+|------|---------|------|---------|
+| [egui-theming-and-style-system](egui-theming-and-style-system.md) | Style→Visuals→Widgets hierarchy, 5 states × 6 properties, ThemePreference API, Frame container, crate landscape comparison | egui, theming, style, visuals | 2026-07-07 |
+| [egui-css-styling-roadmap-and-future](egui-css-styling-roadmap-and-future.md) | emilk's roadmap: per-widget WidgetStyle (done), Classes (0.35), ThemePlugin (PR #8153), CSS rule engine (future). Pre-interaction paradigm shift | egui, css, roadmap, theme-plugin, classes | 2026-07-07 |
+| [egui-modern-ui-design-patterns](egui-modern-ui-design-patterns.md) | Cards (Frame+shadow+radius), flexbox (egui_flex), typography, spacing, dynamic state styling, dashboard composition, component libraries | egui, ui-design, cards, dashboard | 2026-07-07 |
+| [egui-styling-limitations-and-workarounds](egui-styling-limitations-and-workarounds.md) | Seven limitations (no per-widget types, no cascading, primitive animations, no effects). Iced comparison. Workaround strategy | egui, limitations, workarounds | 2026-07-07 |
 
 ### ehash-gui daemon manager (2026-06-02)
 

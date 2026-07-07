@@ -3,10 +3,11 @@ package com.pioneerhash.ehash.ui.dashboard
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.pioneerhash.ehash.core.KeysetStateInfo
+import com.pioneerhash.ehash.core.TokenBalance
 import com.pioneerhash.ehash.daemon.DaemonConnection
 import com.pioneerhash.ehash.daemon.DaemonStore
 import com.pioneerhash.ehash.daemon.MiningStatus
-import com.pioneerhash.ehash.daemon.TokenBalance
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -37,6 +38,8 @@ data class DashboardUiState(
     val miningStatus: MiningStatus? = null,
     val tokenBalance: TokenBalance? = null,
     val workers: List<WorkerInfo> = emptyList(),
+    /** Estimated current Bitcoin block height (derived from keyset lifecycle data). */
+    val currentHeight: ULong? = null,
 )
 
 /**
@@ -135,12 +138,24 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             val tokens = tokenResult.getOrThrow()
             val workers = deriveWorkers(status)
 
+            // Estimate current height from keyset lifecycle data
+            val estimatedHeight = tokens.tranches
+                .mapNotNull { tranche ->
+                    when (val state = tranche.keysetState) {
+                        is KeysetStateInfo.Melting -> state.expiresAtHeight
+                        is KeysetStateInfo.Calculating -> state.startedAtHeight
+                        else -> null
+                    }
+                }
+                .maxOrNull()
+
             _uiState.update {
                 it.copy(
                     connectionState = ConnectionState.Connected,
                     miningStatus = status,
                     tokenBalance = tokens,
                     workers = workers,
+                    currentHeight = estimatedHeight ?: it.currentHeight,
                 )
             }
         } else {

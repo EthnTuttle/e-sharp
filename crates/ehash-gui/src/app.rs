@@ -77,6 +77,7 @@ pub struct EhashGui {
     pub db_reset_status: Option<DbResetStatus>,
     pub ln_form: LnManagementForm,
     pub ln_view: LightningViewState,
+    pub boltz_view: crate::channels::BoltzViewState,
     pub connections_state: ConnectionsState,
 
     event_rx: Receiver<Event>,
@@ -154,6 +155,7 @@ impl EhashGui {
             db_reset_status: None,
             ln_form: LnManagementForm::default(),
             ln_view: LightningViewState::default(),
+            boltz_view: crate::channels::BoltzViewState::default(),
             connections_state: ConnectionsState::default(),
             event_rx,
             cmd_tx,
@@ -387,6 +389,25 @@ impl EhashGui {
                 }
                 Event::PeersUpdate(peers) => {
                     self.ln_view.peers = peers;
+                }
+                Event::BoltzInfoUpdate(info) => {
+                    self.boltz_view.info = Some(info);
+                }
+                Event::BoltzSwapsUpdate { active, history } => {
+                    self.boltz_view.active_swaps = active;
+                    self.boltz_view.history = history;
+                    self.boltz_view.loading = false;
+                }
+                Event::BoltzSwapCreated(_swap_id) => {
+                    self.boltz_view.loading = false;
+                    self.boltz_view.show_reverse_form = false;
+                    self.boltz_view.show_submarine_form = false;
+                    self.boltz_view.error = None;
+                    let _ = self.wallet_cmd_tx.send(WalletCommand::BoltzListSwaps);
+                }
+                Event::BoltzError(msg) => {
+                    self.boltz_view.loading = false;
+                    self.boltz_view.error = Some(msg);
                 }
                 Event::DbResetResult { success, message } => {
                     self.db_reset_status = Some(DbResetStatus { success, message });

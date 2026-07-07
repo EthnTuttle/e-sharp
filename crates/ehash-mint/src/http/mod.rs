@@ -3,6 +3,7 @@
 //! This module provides the HTTP server that exposes the standard Cashu NUT
 //! endpoints for token operations, plus the custom ehash payment method.
 
+pub mod boltz;
 mod bolt12;
 mod iroh_info;
 mod keyset_lifecycle;
@@ -30,6 +31,7 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tracing::info;
 
+pub use boltz::BoltzState;
 pub use bolt12::{Bolt12ErrorResponse, Bolt12OfferResponse};
 pub use iroh_info::IrohInfoState;
 pub use keyset_lifecycle::{
@@ -61,6 +63,8 @@ pub struct HttpServer {
     ldk_management_state: Option<LdkManagementState>,
     /// Iroh connectivity info state (populated after Iroh endpoint binds)
     iroh_info_state: Option<IrohInfoState>,
+    /// Boltz swap state for liquidity management
+    boltz_state: Option<BoltzState>,
 }
 
 impl HttpServer {
@@ -79,6 +83,7 @@ impl HttpServer {
             lnurl_state: None,
             ldk_management_state: None,
             iroh_info_state: None,
+            boltz_state: None,
         }
     }
 
@@ -109,6 +114,12 @@ impl HttpServer {
     /// Set the Iroh info state (async-populated after Iroh endpoint starts).
     pub fn with_iroh_info_state(mut self, state: IrohInfoState) -> Self {
         self.iroh_info_state = Some(state);
+        self
+    }
+
+    /// Set the Boltz swap state for liquidity management endpoints.
+    pub fn with_boltz_state(mut self, state: BoltzState) -> Self {
+        self.boltz_state = Some(state);
         self
     }
 
@@ -203,6 +214,9 @@ impl HttpServer {
                     .route("/v1/iroh/info", get(iroh_info::get_iroh_info))
                     .with_state(state),
             );
+        }
+        if let Some(state) = self.boltz_state {
+            app = app.merge(boltz::boltz_routes(state));
         }
         let app = app
             .layer(TraceLayer::new_for_http())

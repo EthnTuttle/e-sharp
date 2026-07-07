@@ -35,6 +35,17 @@ site/
 _site/
 
 
+# Android
+mobile/android/local.properties
+mobile/android/core-lib/src/main/jniLibs/
+mobile/android/.gradle/
+mobile/android/app/build/
+mobile/android/build/
+mobile/android/core-lib/build/
+mobile/android/gradle/wrapper/
+mobile/android/gradlew
+mobile/android/gradlew.bat
+
 # Secrets — guard against accidental copies in-repo
 .env
 *.env

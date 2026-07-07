@@ -70,6 +70,12 @@ class DaemonStore(private val context: Context) {
     }
 
     /**
+     * Check if daemon is paired (synchronous, safe for quick UI decisions).
+     * SharedPreferences is loaded once and cached in memory, so this does not perform I/O.
+     */
+    fun isPaired(): Boolean = prefs.getString(KEY_NODE_ID, null) != null
+
+    /**
      * Clear all stored daemon pairing data (unpair).
      * Runs on IO dispatcher to avoid blocking main thread.
      */

@@ -3,10 +3,10 @@ package com.pioneerhash.ehash.ui.wallet
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.pioneerhash.ehash.core.KeysetStateInfo
+import com.pioneerhash.ehash.core.TokenBalance
 import com.pioneerhash.ehash.daemon.DaemonConnection
 import com.pioneerhash.ehash.daemon.DaemonStore
-import com.pioneerhash.ehash.daemon.KeysetState
-import com.pioneerhash.ehash.daemon.TokenBalance
 import com.pioneerhash.ehash.daemon.TokenEvent
 import com.pioneerhash.ehash.notifications.EhashNotificationManager
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +29,8 @@ data class WalletUiState(
     val recentEvents: List<TokenEvent> = emptyList(),
     val btcPriceUsd: Double = 105_000.0, // Hardcoded placeholder BTC/USD rate
     val error: String? = null,
+    /** Estimated current Bitcoin block height (derived from keyset lifecycle data). */
+    val currentHeight: ULong? = null,
 )
 
 class WalletViewModel(application: Application) : AndroidViewModel(application) {
@@ -51,10 +53,10 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
     private var eventsJob: Job? = null
 
     /** Track keyset IDs (tranche indices) already auto-melted to prevent double-melt. */
-    private val autoMeltedKeysets = mutableSetOf<Int>()
+    private val autoMeltedKeysets = mutableSetOf<UInt>()
 
     /** Track keyset states already notified to avoid repeat notifications. */
-    private val notifiedKeysetStates = mutableMapOf<Int, KeysetState>()
+    private val notifiedKeysetStates = mutableMapOf<UInt, KeysetStateInfo>()
 
     init {
         connectAndSubscribe()
@@ -101,15 +103,21 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
         val result = conn.getTokenBalance()
         if (result.isSuccess) {
             val balance = result.getOrThrow()
+            // Estimate current height from the highest entered_at_height in melting keysets.
+            // The real chain tip is at or above this — it's our best lower-bound estimate.
+            val estimatedHeight = estimateCurrentHeight(balance)
             _uiState.update {
                 it.copy(
                     isLoading = false,
                     balance = balance,
                     error = null,
+                    currentHeight = estimatedHeight ?: it.currentHeight,
                 )
             }
             // Cache balance for offline use
             offlineCache.cacheTokenBalance(balance)
+            // Check melt deadline notifications
+            checkMeltDeadlineNotifications(balance, estimatedHeight)
             // Notify on keyset state transitions
             for (tranche in balance.tranches) {
                 val previousState = notifiedKeysetStates[tranche.trancheIndex]
@@ -145,7 +153,7 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
         if (bolt12Offer.isBlank()) return
 
         val meltingTranches = balance.tranches.filter {
-            it.keysetState == KeysetState.Melting && it.trancheIndex !in autoMeltedKeysets
+            it.keysetState is KeysetStateInfo.Melting && it.trancheIndex !in autoMeltedKeysets
         }
 
         for (tranche in meltingTranches) {
@@ -180,6 +188,54 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
 
     fun refresh() {
         viewModelScope.launch { fetchBalance() }
+    }
+
+    /**
+     * Estimate current Bitcoin block height from keyset lifecycle data.
+     * Uses the highest entered_at_height from melting/calculating keysets as a lower bound.
+     */
+    private fun estimateCurrentHeight(balance: TokenBalance): ULong? {
+        return balance.tranches
+            .mapNotNull { tranche ->
+                when (val state = tranche.keysetState) {
+                    is KeysetStateInfo.Melting -> state.expiresAtHeight
+                    is KeysetStateInfo.Calculating -> state.startedAtHeight
+                    else -> null
+                }
+            }
+            .maxOrNull()
+    }
+
+    /**
+     * Check for approaching melt deadlines and fire notifications.
+     * Called after each balance refresh; fires at most once per keyset per threshold.
+     */
+    private val notifiedDeadlineKeysets = mutableSetOf<UInt>()
+
+    private fun checkMeltDeadlineNotifications(balance: TokenBalance, currentHeight: ULong?) {
+        if (currentHeight == null) return
+
+        for (tranche in balance.tranches) {
+            val melting = tranche.keysetState as? KeysetStateInfo.Melting ?: continue
+            if (tranche.ehash == 0u.toULong()) continue
+            if (tranche.trancheIndex in notifiedDeadlineKeysets) continue
+
+            val expiresAt = melting.expiresAtHeight
+            if (expiresAt <= currentHeight) continue
+
+            val blocksRemaining = (expiresAt - currentHeight).toLong()
+            val secsRemaining = blocksRemaining * 600L
+            val hoursRemaining = secsRemaining / 3600L
+
+            // Notify when less than 48 hours remain
+            if (hoursRemaining < 48) {
+                notifiedDeadlineKeysets.add(tranche.trancheIndex)
+                notificationManager.notifyMeltDeadlineApproaching(
+                    ehashAmount = tranche.ehash.toLong(),
+                    remainingSeconds = secsRemaining,
+                )
+            }
+        }
     }
 
     override fun onCleared() {

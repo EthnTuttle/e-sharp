@@ -3,7 +3,7 @@
 use eframe::egui;
 use tokio::sync::mpsc as tokio_mpsc;
 
-use crate::channels::{ChannelInfo, LiquiditySummary, NodeInfo};
+use crate::channels::{BoltzViewState, ChannelInfo, LiquiditySummary, NodeInfo};
 use crate::app::LnManagementForm;
 use crate::wallet::task::WalletCommand;
 
@@ -33,6 +33,7 @@ pub fn render_liquidity(
     liquidity_summary: Option<&LiquiditySummary>,
     ln_form: &mut LnManagementForm,
     wallet_cmd_tx: &tokio_mpsc::UnboundedSender<WalletCommand>,
+    boltz_state: &mut BoltzViewState,
 ) {
     // Compute capacity totals from channels or summary
     let (total_local, total_remote, total_capacity) = compute_totals(node_info, liquidity_summary);
@@ -61,6 +62,10 @@ pub fn render_liquidity(
 
     // LSP Quick-Connect section
     render_lsp_section(ui, ln_form);
+    ui.add_space(12.0);
+
+    // Boltz Swaps section
+    render_boltz_swaps(ui, boltz_state, wallet_cmd_tx);
     ui.add_space(12.0);
 
     // On-chain send form
@@ -361,6 +366,141 @@ fn render_onchain_send(
                         amount_sats,
                     });
                 }
+            }
+        });
+}
+
+fn render_boltz_swaps(
+    ui: &mut egui::Ui,
+    boltz_state: &mut BoltzViewState,
+    wallet_cmd_tx: &tokio_mpsc::UnboundedSender<WalletCommand>,
+) {
+    egui::CollapsingHeader::new("Boltz Swaps")
+        .default_open(true)
+        .show(ui, |ui| {
+            // Fee/limits display
+            if let Some(info) = &boltz_state.info {
+                ui.horizontal(|ui| {
+                    ui.label(format!(
+                        "Network: {} | Chain: {} | Limits: {}-{} sats",
+                        info.network, info.claim_chain, info.min_sats, info.max_sats
+                    ));
+                });
+                ui.add_space(4.0);
+            } else {
+                if ui.button("Load Boltz Info").clicked() {
+                    let _ = wallet_cmd_tx.send(WalletCommand::BoltzGetInfo);
+                }
+                ui.add_space(4.0);
+            }
+
+            // Action buttons
+            ui.horizontal(|ui| {
+                if ui.button("Drain to Chain (Restore Inbound)").clicked() {
+                    boltz_state.show_reverse_form = !boltz_state.show_reverse_form;
+                    boltz_state.show_submarine_form = false;
+                }
+                if ui.button("Fund from Chain (Restore Outbound)").clicked() {
+                    boltz_state.show_submarine_form = !boltz_state.show_submarine_form;
+                    boltz_state.show_reverse_form = false;
+                }
+            });
+
+            // Reverse swap form
+            if boltz_state.show_reverse_form {
+                ui.add_space(4.0);
+                egui::Frame::new()
+                    .fill(egui::Color32::from_rgb(30, 35, 45))
+                    .inner_margin(8.0)
+                    .corner_radius(4.0)
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new("Reverse Swap (LN -> Chain)").strong());
+                        ui.label("Pays a Boltz invoice to receive on-chain funds. Restores inbound capacity.");
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label("Amount (sats):");
+                            ui.text_edit_singleline(&mut boltz_state.reverse_amount);
+                        });
+                        if ui.button("Create Reverse Swap").clicked() {
+                            if let Ok(amount) = boltz_state.reverse_amount.trim().parse::<u64>() {
+                                let _ = wallet_cmd_tx.send(WalletCommand::BoltzCreateReverse { amount_sats: amount });
+                                boltz_state.loading = true;
+                            }
+                        }
+                    });
+            }
+
+            // Submarine swap form
+            if boltz_state.show_submarine_form {
+                ui.add_space(4.0);
+                egui::Frame::new()
+                    .fill(egui::Color32::from_rgb(30, 35, 45))
+                    .inner_margin(8.0)
+                    .corner_radius(4.0)
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new("Submarine Swap (Chain -> LN)").strong());
+                        ui.label("Sends on-chain funds to Boltz who pays your invoice. Restores outbound capacity.");
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label("Invoice:");
+                            ui.text_edit_singleline(&mut boltz_state.submarine_invoice);
+                        });
+                        if ui.button("Create Submarine Swap").clicked() {
+                            let invoice = boltz_state.submarine_invoice.trim().to_string();
+                            if !invoice.is_empty() {
+                                let _ = wallet_cmd_tx.send(WalletCommand::BoltzCreateSubmarine { invoice });
+                                boltz_state.loading = true;
+                            }
+                        }
+                    });
+            }
+
+            // Error display
+            if let Some(err) = &boltz_state.error {
+                ui.add_space(4.0);
+                ui.colored_label(egui::Color32::from_rgb(255, 100, 100), err);
+            }
+
+            // Active swaps list
+            if !boltz_state.active_swaps.is_empty() {
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("Active Swaps").strong());
+                for swap in &boltz_state.active_swaps {
+                    ui.horizontal(|ui| {
+                        let type_label = if swap.swap_type == "reverse" { "REV" } else { "SUB" };
+                        ui.label(egui::RichText::new(type_label).monospace().small());
+                        ui.label(format!("{} sats", format_sats(swap.amount_sats)));
+                        ui.label(egui::RichText::new(&swap.status).small());
+                        ui.label(
+                            egui::RichText::new(&swap.id[..8.min(swap.id.len())])
+                                .monospace()
+                                .small(),
+                        ).on_hover_text(&swap.id);
+                    });
+                }
+            }
+
+            // History (collapsed)
+            if !boltz_state.history.is_empty() {
+                ui.add_space(4.0);
+                egui::CollapsingHeader::new(format!("History ({})", boltz_state.history.len()))
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        for swap in &boltz_state.history {
+                            ui.horizontal(|ui| {
+                                let type_label = if swap.swap_type == "reverse" { "REV" } else { "SUB" };
+                                ui.label(egui::RichText::new(type_label).monospace().small());
+                                ui.label(format!("{} sats", format_sats(swap.amount_sats)));
+                                ui.label(egui::RichText::new(&swap.status).small());
+                            });
+                        }
+                    });
+            }
+
+            // Refresh button
+            ui.add_space(4.0);
+            if ui.small_button("Refresh Swaps").clicked() {
+                let _ = wallet_cmd_tx.send(WalletCommand::BoltzListSwaps);
             }
         });
 }

@@ -1,5 +1,7 @@
 # Wiki Activity Log
 
+## [2026-07-07] research | "stylizing egui projects with themes and modern UI patterns" → 5 agents (academic, technical, applied, news, contrarian), 5 sources ingested, 4 concept articles compiled
+
 ## [2026-05-27] init | e# deployment wiki created (repo-local .wiki/)
 ## [2026-05-27] research | "DevOps tooling for e# deployments to linux systems" → 5 agents, 22 sources ingested, 12 articles compiled
 ## [2026-05-27] compile | 22 sources → 12 new articles (10 concepts, 1 topic, 1 reference)
@@ -88,3 +90,11 @@
 ## [2026-06-27] research | "users of ehash can melt from ehash into Bark" --deep --local → 8 agents, 6 sources ingested (Second.tech docs, Ark protocol spec, CDK-Bark integration, Ark-Lightning interop, trust model analysis, Rust crates guide), 3 concept articles compiled (ark-protocol-and-vtxos, bark-melt-integration, ark-lightning-interop). Key findings: working cdk-bark-payment-processor exists (thesimplekid), Bark mainnet since June 9 2026, barkd REST API for thin-client integration, 0% fee same-ASP arkoor transfers, recommended "mint holds VTXOs, miners hold ecash" architecture.
 
 ## [2026-06-27] plan | "LNURL-pay backed by barkd Lightning receives" → output/plan-lnurl-barkd-backend-2026-06-27.md (12 articles consulted, 5 decisions, 6 phases)
+
+## [2026-07-07] research | "Boltz.exchange LN liquidity swaps for channel management" --local → 5 agents, 5 sources ingested (swap lifecycle protocol, client autoswap guide, Taproot architecture, security model, Boltz Pro marketplace), 1 concept article compiled (boltz-exchange-liquidity-swaps). Key findings: "Bolt.exchange" doesn't exist (parked domain) — correct name is Boltz.exchange (with z). Non-custodial Taproot/MuSig2 atomic swaps, Liquid Rebalancing Triangle for 96-99% cost savings, automated channel management via boltz-client daemon, Boltz Pro negative-fee marketplace (June 2025), multi-chain support (BTC/L-BTC/RBTC/TBTC/Ark).
+
+## [2026-07-07] research | gap-closing (gaps 2,3): Boltz SDK integration patterns + Boltz ↔ LDK Node compatibility → 2 agents, 2 sources ingested. Key findings: boltz-rust crate (Bull Bitcoin, production-used) provides native Rust integration; Alby Hub proves LDK+Boltz works in production; LDK exposes all required primitives (spontaneous_payment with preimage for reverse swaps); estimated ~500-800 LoC for basic integration.
+
+## [2026-07-07] plan | "integrate Boltz autoswap for ehash-mint LDK node with Hashboard GUI" → output/plan-boltz-autoswap-hashboard-2026-07-07.md (9 articles consulted, 4 decisions, 6 phases)
+
+## [2026-07-07] ll | "boltz-client integration into ehash-mint" → raw/notes/2026-07-07-ll-boltz-client-integration.md (4 lessons, 0 articles updated)

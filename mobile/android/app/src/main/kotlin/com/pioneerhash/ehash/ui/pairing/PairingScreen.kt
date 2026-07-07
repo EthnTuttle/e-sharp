@@ -4,7 +4,7 @@ import android.app.Application
 import android.util.Log
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -212,7 +212,7 @@ private fun PairingIdleContent(onScanQr: () -> Unit) {
             modifier = Modifier.fillMaxWidth(0.8f),
         ) {
             Icon(
-                Icons.Default.QrCodeScanner,
+                Icons.Default.Search,
                 contentDescription = null,
                 modifier = Modifier.size(20.dp),
             )
@@ -291,7 +291,7 @@ private fun PairingErrorContent(
             modifier = Modifier.fillMaxWidth(0.8f),
         ) {
             Icon(
-                Icons.Default.QrCodeScanner,
+                Icons.Default.Search,
                 contentDescription = null,
                 modifier = Modifier.size(20.dp),
             )

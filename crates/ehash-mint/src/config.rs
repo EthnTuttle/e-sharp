@@ -142,6 +142,40 @@ impl Default for LnurlConfig {
     }
 }
 
+/// Boltz atomic swap configuration.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct BoltzConfig {
+    /// Enable Boltz swap endpoints.
+    #[serde(default)]
+    pub enabled: bool,
+
+    /// Network: "mainnet" | "testnet" | "regtest".
+    #[serde(default = "default_boltz_network")]
+    pub network: String,
+
+    /// Chain to claim/refund on: "liquid" or "bitcoin". Default: "liquid".
+    #[serde(default = "default_boltz_claim_chain")]
+    pub claim_chain: String,
+}
+
+fn default_boltz_network() -> String {
+    "mainnet".to_string()
+}
+
+fn default_boltz_claim_chain() -> String {
+    "liquid".to_string()
+}
+
+impl Default for BoltzConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            network: default_boltz_network(),
+            claim_chain: default_boltz_claim_chain(),
+        }
+    }
+}
+
 /// Main configuration structure for ehash-mint
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Settings {
@@ -165,6 +199,10 @@ pub struct Settings {
     /// LNURL-pay / Lightning Address configuration (optional)
     #[serde(default)]
     pub lnurl: Option<LnurlConfig>,
+
+    /// Boltz atomic swap configuration (optional, enables liquidity management)
+    #[serde(default)]
+    pub boltz: Option<BoltzConfig>,
 
     /// Keyset lifecycle configuration
     #[serde(default)]

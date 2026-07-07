@@ -264,7 +264,7 @@ impl SetupWizard {
             miner_jdc_authority_pubkey: detect_jdc_authority_pubkey().unwrap_or_default(),
             miner_upstream_authority_pubkey: String::new(),
             miner_hpub: detect_wallet_hpub().unwrap_or_default(),
-            miner_downstream_port: "34255".to_string(),
+            miner_downstream_port: "3333".to_string(),
             miner_wallet_status: match detect_wallet_hpub() {
                 Some(hpub) => AsyncStatus::Success(hpub),
                 None => AsyncStatus::Idle,
@@ -1473,7 +1473,7 @@ impl SetupWizard {
                 ui.add_space(4.0);
                 ui.colored_label(
                     egui::Color32::GRAY,
-                    "Point your SV1 miner at this port (default: 34255).",
+                    "Point your SV1 miner at this port (default: 3333).",
                 );
             });
     }
@@ -1658,7 +1658,7 @@ impl SetupWizard {
                         translator_binary: translator_path.clone(),
                         upstream,
                         user_identity: self.miner_hpub.clone(),
-                        downstream_port: self.miner_downstream_port.parse().unwrap_or(34255),
+                        downstream_port: self.miner_downstream_port.parse().unwrap_or(3333),
                     })
                 } else {
                     None

@@ -1,5 +1,7 @@
 # Mainnet Hashboard
 
+> **Audience: Operators.** Hashboard is the operator's tool for deploying and managing the ehash stack. Miners use [ehash-forge](user-guide.md#5-ehash-forge-gui-wallet) (desktop) or the [mobile app](user-guide.md#8-mobile-app-preview) instead.
+
 Running the ehash stack on your desktop with a local pruned bitcoind. This is the "operator's own machine" path — bitcoind as a systemd user service, secrets in the OS keyring, ehash-mint launched via script.
 
 > **Status**: IBD takes 6-12 hours on first sync. Everything else is ready to go once bitcoind reports `initialblockdownload: false`.

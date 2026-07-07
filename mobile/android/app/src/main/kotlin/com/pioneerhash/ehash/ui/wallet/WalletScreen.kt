@@ -20,8 +20,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pioneerhash.ehash.R
-import com.pioneerhash.ehash.daemon.KeysetState
-import com.pioneerhash.ehash.daemon.TrancheBalance
+import com.pioneerhash.ehash.core.KeysetStateInfo
+import com.pioneerhash.ehash.core.TrancheBalance
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -88,15 +88,31 @@ fun WalletScreen(
             state.balance?.let { balance ->
                 item {
                     TotalBalanceCard(
-                        estimatedSats = balance.estimatedSats,
+                        estimatedSats = balance.estimatedSats.toLong(),
                         btcPriceUsd = state.btcPriceUsd,
                     )
+                }
+
+                // Melting deadline alerts — show before tranche cards for visibility
+                val meltingAlerts = computeMeltingAlerts(
+                    tranches = balance.tranches,
+                    currentHeight = state.currentHeight,
+                )
+                if (meltingAlerts.isNotEmpty()) {
+                    item {
+                        MeltingDeadlineBanner(
+                            alerts = meltingAlerts,
+                            onMeltNow = { trancheIndex ->
+                                onNavigateToMelt(trancheIndex.toString())
+                            },
+                        )
+                    }
                 }
 
                 // Tranche cards
                 val trancheNames = listOf("Iron", "Bronze", "Silver", "Gold")
                 items(balance.tranches) { tranche ->
-                    val trancheName = trancheNames.getOrElse(tranche.trancheIndex) {
+                    val trancheName = trancheNames.getOrElse(tranche.trancheIndex.toInt()) {
                         "Tranche #${tranche.trancheIndex}"
                     }
                     TrancheCard(
@@ -209,7 +225,7 @@ private fun TrancheCard(
                 )
             }
 
-            if (tranche.keysetState == KeysetState.Melting) {
+            if (tranche.keysetState is KeysetStateInfo.Melting) {
                 Spacer(modifier = Modifier.height(12.dp))
                 Button(
                     onClick = onMelt,
@@ -223,12 +239,12 @@ private fun TrancheCard(
 }
 
 @Composable
-private fun KeysetStateBadge(state: KeysetState) {
+private fun KeysetStateBadge(state: KeysetStateInfo) {
     val (color, label) = when (state) {
-        KeysetState.Active -> Color(0xFF4CAF50) to stringResource(R.string.keyset_active)
-        KeysetState.Calculating -> Color(0xFFFFC107) to stringResource(R.string.keyset_calculating)
-        KeysetState.Melting -> Color(0xFF2196F3) to stringResource(R.string.keyset_melting)
-        KeysetState.Expired -> Color(0xFF9E9E9E) to stringResource(R.string.keyset_expired)
+        is KeysetStateInfo.Active -> Color(0xFF4CAF50) to stringResource(R.string.keyset_active)
+        is KeysetStateInfo.Calculating -> Color(0xFFFFC107) to stringResource(R.string.keyset_calculating)
+        is KeysetStateInfo.Melting -> Color(0xFF2196F3) to stringResource(R.string.keyset_melting)
+        is KeysetStateInfo.Expired -> Color(0xFF9E9E9E) to stringResource(R.string.keyset_expired)
     }
 
     Surface(

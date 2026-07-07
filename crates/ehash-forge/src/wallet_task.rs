@@ -89,6 +89,10 @@ pub struct KeysetBalance {
     pub balance: u64,
     pub lifecycle: KeysetLifecycle,
     pub tranche_index: usize,
+    /// Block height at which the melt window expires (only set for Melting keysets).
+    pub expires_at_height: Option<u64>,
+    /// Block height when the keyset entered Melting state.
+    pub entered_at_height: Option<u64>,
 }
 
 /// Tranche display info.
@@ -141,6 +145,8 @@ pub struct WalletState {
     pub pending_quotes: Vec<PendingQuote>,
     pub loading: bool,
     pub connection_status: ConnectionStatus,
+    /// Current Bitcoin block height (estimated from lifecycle data).
+    pub current_height: Option<u64>,
 }
 
 impl Default for WalletState {
@@ -152,6 +158,7 @@ impl Default for WalletState {
             pending_quotes: Vec::new(),
             loading: true,
             connection_status: ConnectionStatus::Connecting,
+            current_height: None,
         }
     }
 }
@@ -317,11 +324,19 @@ async fn refresh_wallet_state(
     let total_balance = token_store.balance();
 
     // Get keyset lifecycle info from the mint — also serves as connectivity check
-    let (keysets, mint_reachable) = match transport.get_keysets_lifecycle().await {
-        Ok(lifecycle_infos) => (build_keyset_balances(&token_store, &lifecycle_infos), true),
+    let (keysets, mint_reachable, current_height) = match transport.get_keysets_lifecycle().await {
+        Ok(lifecycle_infos) => {
+            // Estimate current block height from the highest entered_at_height we see.
+            // This is a lower bound — the real tip is at or above this.
+            let estimated_height = lifecycle_infos.iter()
+                .filter_map(|i| i.melt_info.as_ref())
+                .map(|m| m.entered_at_height)
+                .max();
+            (build_keyset_balances(&token_store, &lifecycle_infos), true, estimated_height)
+        }
         Err(e) => {
             debug!("Could not reach mint for keyset lifecycle: {}", e);
-            (build_keyset_balances_local(&token_store), false)
+            (build_keyset_balances_local(&token_store), false, None)
         }
     };
 
@@ -370,6 +385,7 @@ async fn refresh_wallet_state(
         pending_quotes,
         loading: false,
         connection_status,
+        current_height,
     }
 }
 
@@ -424,6 +440,8 @@ fn build_keyset_balances(
                 balance,
                 lifecycle,
                 tranche_index: info.tranche_index,
+                expires_at_height: info.melt_info.as_ref().map(|m| m.expires_at_height),
+                entered_at_height: info.melt_info.as_ref().map(|m| m.entered_at_height),
             });
         }
     }
@@ -443,6 +461,8 @@ fn build_keyset_balances(
                 balance,
                 lifecycle: KeysetLifecycle::Active,
                 tranche_index: 0,
+                expires_at_height: None,
+                entered_at_height: None,
             });
         }
     }
@@ -463,6 +483,8 @@ fn build_keyset_balances_local(token_store: &TokenStore) -> Vec<KeysetBalance> {
             balance,
             lifecycle: KeysetLifecycle::Active,
             tranche_index: 0,
+            expires_at_height: None,
+            entered_at_height: None,
         })
         .collect()
 }

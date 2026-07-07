@@ -67,6 +67,10 @@ sha2 = "0.10"
 
 # Crypto (secp256k1 via stratum-apps, also bitcoin for schnorr)
 bitcoin = { version = "0.32", default-features = false, features = ["secp-recovery"] }
+secp256k1 = { workspace = true, features = ["rand"] }
+
+# Boltz atomic swaps (LN <-> on-chain liquidity management)
+boltz-client = { git = "https://github.com/SatoshiPortal/boltz-rust.git", tag = "v0.4.1", default-features = false, features = ["esplora"] }
 
 # Bitcoin RPC
 bitcoincore-rpc = "0.19"

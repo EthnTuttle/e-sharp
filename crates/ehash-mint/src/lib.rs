@@ -64,6 +64,7 @@
 //! ```
 
 pub mod bitcoin;
+pub mod boltz;
 pub mod cli;
 pub mod config;
 pub mod error;
@@ -76,7 +77,7 @@ pub mod mint;
 pub mod mobile;
 pub mod sv2;
 
-pub use cli::CliArgs;
+pub use cli::{CliArgs, Command};
 pub use config::Settings;
 pub use error::{Error, Result};
 pub use http::{
@@ -374,6 +375,23 @@ impl EhashMintDaemon {
             None
         };
 
+        // Initialize Boltz swap service if configured
+        let boltz_service: Option<Arc<boltz::BoltzService>> =
+            if let Some(boltz_config) = self.settings.boltz.as_ref().filter(|c| c.enabled) {
+                match boltz::BoltzService::new(boltz_config, &self.settings.database.path) {
+                    Ok(svc) => {
+                        info!("Boltz swap service enabled (network={})", boltz_config.network);
+                        Some(Arc::new(svc))
+                    }
+                    Err(e) => {
+                        warn!(error = %e, "Failed to initialize Boltz service");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+
         // Start the HTTP server with keyset lifecycle endpoints and BOLT12 offer
         let bolt12_state_for_retry = bolt12_state.clone();
         let iroh_info_state = IrohInfoState::new();
@@ -388,6 +406,11 @@ impl EhashMintDaemon {
         .with_iroh_info_state(iroh_info_state);
         if let Some(lnurl_state) = lnurl_state {
             http_server = http_server.with_lnurl_state(lnurl_state);
+        }
+        if let Some(ref boltz) = boltz_service {
+            http_server = http_server.with_boltz_state(crate::http::BoltzState {
+                service: Arc::clone(boltz),
+            });
         }
         let http_handle = tokio::spawn(async move {
             if let Err(e) = http_server.run().await {

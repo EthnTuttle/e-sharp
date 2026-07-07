@@ -56,23 +56,23 @@ The mint never custodies miners' tokens (Cashu proofs are bearer instruments hel
 
 ## Workspace
 
-| Crate | Binary | Description |
-|-------|--------|-------------|
-| `ehash-mint` | `ehash-mint` | Main daemon: Sv2 Noise listener, Cashu HTTP API, keyset lifecycle, LDK Lightning |
-| `ehash-cli` | `ehash` | CLI wallet: quote lookup (NUT-28), minting, melt, send/receive |
-| `ehash-gui` | `hashboard` | Desktop GUI: setup wizard, daemon supervision, wallet operations |
-| `ehash-forge` | `ehash-forge` | Miner/client wallet and translator monitor |
-| `ehash-dev` | `ehash-dev` | Development environment orchestrator (bitcoind, JDC, translator, miner, mint) |
-| `ehash-lnurl-proxy` | `ehash-lnurl-proxy` | LNURL-pay proxy connecting to the mint via Iroh |
-| `ehash-iroh` | `iroh-tunnel` | Unified Iroh P2P connectivity + NAT-traversing TCP tunnel for miners |
-| `ehash-core` | — | Core types: `EhashPubkey`, bech32 `hpub` encoding, TLV wire format |
-| `ehash-sv2` | — | Sv2 extension messages: ShareReport, BlockFoundReport, ChainTipUpdate |
-| `ehash-mobile-core` | — | Rust core library for the mobile companion app |
-| `ehash-mobile-protocol` | — | Shared protocol types for mobile ↔ daemon communication |
-| `ehash-spec` | — | Protocol specification (hostable via `cargo doc`) |
-| `ehash-tests` | — | E2E integration tests (quote flow, melt, BOLT12 rotation, Iroh, LNURL) |
-| `portalloc` | — | Cooperative port allocation for parallel tests |
-| `refiner-fire` | — | egui widget library for tranche wallet visualization |
+| Crate | Binary | Role | Description |
+|-------|--------|------|-------------|
+| `ehash-mint` | `ehash-mint` | Operator | Main daemon: Sv2 Noise listener, Cashu HTTP API, keyset lifecycle, LDK Lightning |
+| `ehash-cli` | `ehash` | Miner | CLI wallet: quote lookup (NUT-28), minting, melt, send/receive |
+| `ehash-gui` | `hashboard` | Operator | Desktop GUI: setup wizard, daemon supervision, stack management |
+| `ehash-forge` | `ehash-forge` | Miner | Desktop wallet: balance, minting, melting, translator status |
+| `ehash-dev` | `ehash-dev` | Dev | Development environment orchestrator (bitcoind, JDC, translator, miner, mint) |
+| `ehash-lnurl-proxy` | `ehash-lnurl-proxy` | Operator | LNURL-pay proxy connecting to the mint via Iroh |
+| `ehash-iroh` | `iroh-tunnel` | Both | Unified Iroh P2P connectivity + NAT-traversing TCP tunnel for miners |
+| `ehash-core` | — | Lib | Core types: `EhashPubkey`, bech32 `hpub` encoding, TLV wire format |
+| `ehash-sv2` | — | Lib | Sv2 extension messages: ShareReport, BlockFoundReport, ChainTipUpdate |
+| `ehash-mobile-core` | — | Miner | Rust core library for the mobile companion app |
+| `ehash-mobile-protocol` | — | Miner | Shared protocol types for mobile ↔ daemon communication |
+| `ehash-spec` | — | Lib | Protocol specification (hostable via `cargo doc`) |
+| `ehash-tests` | — | Dev | E2E integration tests (quote flow, melt, BOLT12 rotation, Iroh, LNURL) |
+| `portalloc` | — | Dev | Cooperative port allocation for parallel tests |
+| `refiner-fire` | — | Lib | egui widget library for tranche wallet visualization |
 
 ### Fork dependencies
 
@@ -102,9 +102,9 @@ just dev
 
 This opens an `mprocs` TUI with all services running on regtest. Two wallet aliases (`ehash1`, `ehash2`) are pre-configured for testing.
 
-### Production (Hashboard GUI)
+### Production (Hashboard GUI — Operators)
 
-For operators running on mainnet, `hashboard` provides a setup wizard that:
+For **operators** running on mainnet, `hashboard` provides a setup wizard that:
 1. Discovers binaries (ehash-mint, ehash-jdc, ehash-translator, iroh-tunnel)
 2. Tests connections (Bitcoin Core RPC/IPC, pool upstream, Iroh)
 3. Generates configs with proper key encoding (Base58Check)
@@ -116,7 +116,9 @@ cargo build --release -p hashboard
 ./target/release/hashboard
 ```
 
-See the [setup guide](docs/setup.md) for manual configuration.
+**Miners** use `ehash-forge` (desktop) or the mobile app to manage their wallets, mint tokens, and melt for sats. See the [user guide](docs/user-guide.md).
+
+See the [setup guide](docs/setup.md) for operator configuration.
 
 ## Documentation
 

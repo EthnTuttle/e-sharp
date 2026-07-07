@@ -1,5 +1,9 @@
 package com.pioneerhash.ehash.daemon
 
+import com.pioneerhash.ehash.core.KeysetStateInfo
+import com.pioneerhash.ehash.core.MeltResult
+import com.pioneerhash.ehash.core.TokenBalance
+import com.pioneerhash.ehash.core.TrancheBalance
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -147,6 +151,52 @@ class DaemonConnection(private val nodeId: String) {
                 )
             }
         }
+    }
+
+    /**
+     * Fetch token balance from the mint via daemon.
+     *
+     * TODO: Replace with real mint RPC via EhashRustBridge.mintGetBalance()
+     */
+    suspend fun getTokenBalance(): Result<TokenBalance> {
+        delay(Random.nextLong(100, 300))
+        if (!connected) return Result.failure(IllegalStateException("Not connected"))
+        return Result.success(
+            TokenBalance(
+                totalEhash = 15_000u.toULong(),
+                tranches = listOf(
+                    TrancheBalance(
+                        trancheIndex = 0u,
+                        ehash = 10_000u.toULong(),
+                        keysetState = KeysetStateInfo.Active,
+                        estimatedSats = 5_000u.toULong(),
+                    ),
+                    TrancheBalance(
+                        trancheIndex = 1u,
+                        ehash = 5_000u.toULong(),
+                        keysetState = KeysetStateInfo.Melting(1.8, 870_000u.toULong()),
+                        estimatedSats = 2_500u.toULong(),
+                    ),
+                ),
+                estimatedSats = 7_500u.toULong(),
+            )
+        )
+    }
+
+    /**
+     * Melt tokens: exchange ehash for sats via Lightning.
+     *
+     * TODO: Replace with real mint melt RPC via EhashRustBridge.mintCreateMeltQuote()
+     */
+    suspend fun melt(amount: ULong, keysetId: String, bolt11: String): Result<MeltResult> {
+        delay(Random.nextLong(500, 1500))
+        if (!connected) return Result.failure(IllegalStateException("Not connected"))
+        return Result.success(
+            MeltResult(
+                satAmount = amount / 2u.toULong(),
+                paymentPreimage = "0".repeat(64),
+            )
+        )
     }
 
     /**

@@ -6,7 +6,7 @@ import android.content.Context
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.pioneerhash.ehash.R
-import com.pioneerhash.ehash.daemon.KeysetState
+import com.pioneerhash.ehash.core.KeysetStateInfo
 
 /**
  * Manages notifications for token events and keyset state transitions.
@@ -17,8 +17,12 @@ class EhashNotificationManager(private val context: Context) {
         private const val CHANNEL_ID = "ehash_tokens"
         private const val CHANNEL_NAME = "Token Events"
         private const val CHANNEL_DESCRIPTION = "Notifications for token receipts and state changes"
+        private const val CHANNEL_DEADLINE_ID = "ehash_deadlines"
+        private const val CHANNEL_DEADLINE_NAME = "Melt Deadlines"
+        private const val CHANNEL_DEADLINE_DESCRIPTION = "Urgent alerts when tokens are approaching expiry"
         private const val NOTIFICATION_ID_TOKEN_BASE = 1000
         private const val NOTIFICATION_ID_KEYSET_BASE = 2000
+        private const val NOTIFICATION_ID_DEADLINE = 3000
     }
 
     private val notificationManager =
@@ -38,6 +42,15 @@ class EhashNotificationManager(private val context: Context) {
                 description = CHANNEL_DESCRIPTION
             }
             notificationManager.createNotificationChannel(channel)
+
+            val deadlineChannel = NotificationChannel(
+                CHANNEL_DEADLINE_ID,
+                CHANNEL_DEADLINE_NAME,
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                description = CHANNEL_DEADLINE_DESCRIPTION
+            }
+            notificationManager.createNotificationChannel(deadlineChannel)
         }
     }
 
@@ -64,12 +77,12 @@ class EhashNotificationManager(private val context: Context) {
     /**
      * Show a notification when a keyset changes state.
      */
-    fun notifyKeysetStateChange(keysetId: String, newState: KeysetState) {
+    fun notifyKeysetStateChange(keysetId: String, newState: KeysetStateInfo) {
         val stateLabel = when (newState) {
-            KeysetState.Active -> context.getString(R.string.keyset_active)
-            KeysetState.Calculating -> context.getString(R.string.keyset_calculating)
-            KeysetState.Melting -> context.getString(R.string.keyset_melting)
-            KeysetState.Expired -> context.getString(R.string.keyset_expired)
+            is KeysetStateInfo.Active -> context.getString(R.string.keyset_active)
+            is KeysetStateInfo.Calculating -> context.getString(R.string.keyset_calculating)
+            is KeysetStateInfo.Melting -> context.getString(R.string.keyset_melting)
+            is KeysetStateInfo.Expired -> context.getString(R.string.keyset_expired)
         }
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
@@ -86,5 +99,40 @@ class EhashNotificationManager(private val context: Context) {
             NOTIFICATION_ID_KEYSET_BASE + keysetId.hashCode().and(0xFFF),
             notification,
         )
+    }
+
+    /**
+     * Show a high-priority notification when tokens are approaching their melt deadline.
+     * Fires when less than 48 hours remain before tokens become unmeltable.
+     */
+    fun notifyMeltDeadlineApproaching(ehashAmount: Long, remainingSeconds: Long) {
+        val timeStr = formatRemainingTime(remainingSeconds)
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_DEADLINE_ID)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(context.getString(R.string.notification_melt_deadline_title))
+            .setContentText(
+                context.getString(R.string.notification_melt_deadline_body, ehashAmount, timeStr)
+            )
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .build()
+
+        notificationManager.notify(NOTIFICATION_ID_DEADLINE, notification)
+    }
+
+    /**
+     * Format remaining seconds into a human-readable duration.
+     */
+    private fun formatRemainingTime(seconds: Long): String {
+        val days = seconds / 86_400
+        val hours = (seconds % 86_400) / 3_600
+        val minutes = (seconds % 3_600) / 60
+
+        return when {
+            days > 0 -> context.getString(R.string.melting_deadline_days, days.toInt())
+            hours > 0 -> context.getString(R.string.melting_deadline_hours, hours.toInt())
+            else -> context.getString(R.string.melting_deadline_minutes, minutes.toInt())
+        }
     }
 }

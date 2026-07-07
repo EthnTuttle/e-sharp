@@ -50,7 +50,7 @@ class ConfigureViewModel : ViewModel() {
     val uiState: StateFlow<ConfigureUiState> = _uiState.asStateFlow()
 
     private var translatorIp: String = ""
-    private var translatorPort: Int = 34255
+    private var translatorPort: Int = 3333
 
     /**
      * Initialize the ViewModel with Translator connection info and discovered devices.

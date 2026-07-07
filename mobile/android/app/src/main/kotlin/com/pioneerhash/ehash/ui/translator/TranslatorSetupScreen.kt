@@ -3,7 +3,7 @@ package com.pioneerhash.ehash.ui.translator
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -65,6 +65,7 @@ fun TranslatorSetupScreen(
                 is TranslatorState.NotFound -> NotFoundContent(
                     onScanQr = onNavigateToScanner,
                     onRetry = { viewModel.retry() },
+                    onManualConnect = { host, port -> viewModel.setManualAddress(host, port) },
                 )
                 is TranslatorState.ScanningQr -> {
                     // Handled by navigation to scanner screen
@@ -80,6 +81,7 @@ fun TranslatorSetupScreen(
                     message = currentState.message,
                     onRetry = { viewModel.retry() },
                     onScanQr = onNavigateToScanner,
+                    onManualConnect = { host, port -> viewModel.setManualAddress(host, port) },
                 )
             }
         }
@@ -116,7 +118,12 @@ private fun SearchingContent() {
 private fun NotFoundContent(
     onScanQr: () -> Unit,
     onRetry: () -> Unit,
+    onManualConnect: (host: String, port: Int) -> Unit,
 ) {
+    var manualHost by remember { mutableStateOf("") }
+    var manualPort by remember { mutableStateOf("3333") }
+    var showManualEntry by remember { mutableStateOf(false) }
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -139,7 +146,7 @@ private fun NotFoundContent(
             modifier = Modifier.fillMaxWidth(0.8f),
         ) {
             Icon(
-                Icons.Default.QrCodeScanner,
+                Icons.Default.Search,
                 contentDescription = null,
                 modifier = Modifier.size(20.dp),
             )
@@ -158,6 +165,52 @@ private fun NotFoundContent(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(stringResource(R.string.retry_search))
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
+        HorizontalDivider(modifier = Modifier.fillMaxWidth(0.8f))
+        Spacer(modifier = Modifier.height(16.dp))
+
+        if (!showManualEntry) {
+            TextButton(onClick = { showManualEntry = true }) {
+                Text(stringResource(R.string.translator_enter_manually))
+            }
+        } else {
+            Text(
+                text = stringResource(R.string.translator_manual_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(0.8f),
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedTextField(
+                value = manualHost,
+                onValueChange = { manualHost = it },
+                label = { Text(stringResource(R.string.translator_host_label)) },
+                placeholder = { Text("translator.example.com") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(0.8f),
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = manualPort,
+                onValueChange = { manualPort = it.filter { c -> c.isDigit() } },
+                label = { Text(stringResource(R.string.translator_port_label)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(0.8f),
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Button(
+                onClick = {
+                    val port = manualPort.toIntOrNull() ?: 3333
+                    onManualConnect(manualHost.trim(), port)
+                },
+                enabled = manualHost.isNotBlank(),
+                modifier = Modifier.fillMaxWidth(0.8f),
+            ) {
+                Text(stringResource(R.string.connect))
+            }
         }
     }
 }
@@ -190,7 +243,12 @@ private fun ErrorContent(
     message: String,
     onRetry: () -> Unit,
     onScanQr: () -> Unit,
+    onManualConnect: (host: String, port: Int) -> Unit,
 ) {
+    var manualHost by remember { mutableStateOf("") }
+    var manualPort by remember { mutableStateOf("3333") }
+    var showManualEntry by remember { mutableStateOf(false) }
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -214,7 +272,7 @@ private fun ErrorContent(
             modifier = Modifier.fillMaxWidth(0.8f),
         ) {
             Icon(
-                Icons.Default.QrCodeScanner,
+                Icons.Default.Search,
                 contentDescription = null,
                 modifier = Modifier.size(20.dp),
             )
@@ -233,6 +291,44 @@ private fun ErrorContent(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(stringResource(R.string.retry_search))
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
+        HorizontalDivider(modifier = Modifier.fillMaxWidth(0.8f))
+        Spacer(modifier = Modifier.height(16.dp))
+
+        if (!showManualEntry) {
+            TextButton(onClick = { showManualEntry = true }) {
+                Text(stringResource(R.string.translator_enter_manually))
+            }
+        } else {
+            OutlinedTextField(
+                value = manualHost,
+                onValueChange = { manualHost = it },
+                label = { Text(stringResource(R.string.translator_host_label)) },
+                placeholder = { Text("translator.example.com") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(0.8f),
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = manualPort,
+                onValueChange = { manualPort = it.filter { c -> c.isDigit() } },
+                label = { Text(stringResource(R.string.translator_port_label)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(0.8f),
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Button(
+                onClick = {
+                    val port = manualPort.toIntOrNull() ?: 3333
+                    onManualConnect(manualHost.trim(), port)
+                },
+                enabled = manualHost.isNotBlank(),
+                modifier = Modifier.fillMaxWidth(0.8f),
+            ) {
+                Text(stringResource(R.string.connect))
+            }
         }
     }
 }

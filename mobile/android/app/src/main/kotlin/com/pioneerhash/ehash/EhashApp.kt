@@ -6,11 +6,8 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -55,15 +52,8 @@ fun EhashApp() {
     val context = LocalContext.current
 
     // Check if daemon is already paired to determine start destination
-    var startDestination by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) {
-        val daemonStore = DaemonStore(context)
-        val info = daemonStore.getDaemonInfo()
-        startDestination = if (info != null) "dashboard" else "devices"
-    }
-
-    // Wait for start destination to be determined
-    val destination = startDestination ?: return
+    val daemonStore = remember { DaemonStore(context) }
+    val destination = remember { if (daemonStore.isPaired()) "dashboard" else "devices" }
 
     // Determine if we should show bottom nav (only on main paired screens)
     val navBackStackEntry by navController.currentBackStackEntryAsState()
@@ -141,7 +131,7 @@ fun EhashApp() {
                 ),
             ) { backStackEntry ->
                 val translatorIp = backStackEntry.arguments?.getString("translatorIp") ?: ""
-                val translatorPort = backStackEntry.arguments?.getInt("translatorPort") ?: 34255
+                val translatorPort = backStackEntry.arguments?.getInt("translatorPort") ?: 3333
                 val devices = remember { deviceListViewModel.uiState.value.devices }
 
                 ConfigureScreen(
@@ -150,16 +140,25 @@ fun EhashApp() {
                     devices = devices,
                     onNavigateBack = { navController.popBackStack() },
                     onDone = {
-                        navController.popBackStack("devices", inclusive = false)
+                        val daemonStore = DaemonStore(context)
+                        if (daemonStore.isPaired()) {
+                            navController.popBackStack("devices", inclusive = false)
+                        } else {
+                            navController.navigate("pairing") {
+                                popUpTo("devices") { inclusive = false }
+                            }
+                        }
                     },
                 )
             }
 
             composable("scanner") {
-                val translatorViewModel: TranslatorSetupViewModel = try {
-                    val backStackEntry = navController.getBackStackEntry("translator-setup")
+                val backStackEntry = remember {
+                    try { navController.getBackStackEntry("translator-setup") } catch (_: IllegalArgumentException) { null }
+                }
+                val translatorViewModel: TranslatorSetupViewModel = if (backStackEntry != null) {
                     viewModel(viewModelStoreOwner = backStackEntry)
-                } catch (e: IllegalArgumentException) {
+                } else {
                     viewModel()
                 }
                 QrScannerScreen(
@@ -187,10 +186,12 @@ fun EhashApp() {
             }
 
             composable("pairing-scanner") {
-                val pairingViewModel: PairingViewModel = try {
-                    val backStackEntry = navController.getBackStackEntry("pairing")
+                val backStackEntry = remember {
+                    try { navController.getBackStackEntry("pairing") } catch (_: IllegalArgumentException) { null }
+                }
+                val pairingViewModel: PairingViewModel = if (backStackEntry != null) {
                     viewModel(viewModelStoreOwner = backStackEntry)
-                } catch (e: IllegalArgumentException) {
+                } else {
                     viewModel()
                 }
                 QrScannerScreen(

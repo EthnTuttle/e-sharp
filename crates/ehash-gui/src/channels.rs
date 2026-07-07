@@ -225,6 +225,12 @@ pub enum Event {
     LnurlInvoicesUpdate(Vec<LnurlInvoiceEntry>),
     PeersUpdate(Vec<PeerInfo>),
 
+    // Boltz swap events
+    BoltzInfoUpdate(BoltzInfo),
+    BoltzSwapsUpdate { active: Vec<BoltzSwapEntry>, history: Vec<BoltzSwapEntry> },
+    BoltzSwapCreated(String),
+    BoltzError(String),
+
     // Wizard events
     SetupNeeded(bool),
     BinaryDiscovered { name: String, info: Option<BinaryInfo> },
@@ -455,4 +461,37 @@ pub struct LiquiditySummary {
     pub outbound_ratio: f32,
     pub channels_low_local: u32,
     pub channels_low_remote: u32,
+}
+
+// ─── Boltz Swaps ───────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Default)]
+pub struct BoltzViewState {
+    pub info: Option<BoltzInfo>,
+    pub active_swaps: Vec<BoltzSwapEntry>,
+    pub history: Vec<BoltzSwapEntry>,
+    pub show_reverse_form: bool,
+    pub show_submarine_form: bool,
+    pub reverse_amount: String,
+    pub submarine_invoice: String,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BoltzInfo {
+    pub enabled: bool,
+    pub network: String,
+    pub claim_chain: String,
+    pub min_sats: u64,
+    pub max_sats: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct BoltzSwapEntry {
+    pub id: String,
+    pub swap_type: String,
+    pub status: String,
+    pub amount_sats: u64,
+    pub created_at: String,
 }

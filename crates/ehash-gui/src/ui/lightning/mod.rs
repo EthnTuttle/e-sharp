@@ -41,6 +41,7 @@ impl EhashGui {
                     liquidity,
                     &mut self.ln_form,
                     &self.wallet_cmd_tx,
+                    &mut self.boltz_view,
                 );
             }
             LnTab::Lnurl => {

@@ -1,9 +1,16 @@
 package com.pioneerhash.ehash.daemon
 
+import com.pioneerhash.ehash.core.KeysetStateInfo
+import com.pioneerhash.ehash.core.MeltResult
+import com.pioneerhash.ehash.core.TokenBalance
+import com.pioneerhash.ehash.core.TrancheBalance
+
 /**
- * Kotlin data classes mirroring the Rust types in crates/ehash-mobile-core/src/types.rs.
+ * Types for the daemon layer.
  *
- * TODO: Replace these with UniFFI-generated bindings once the Rust → Kotlin bridge is wired.
+ * TokenBalance, TrancheBalance, MeltResult, and KeysetStateInfo are provided by
+ * the UniFFI-generated bindings in com.pioneerhash.ehash.core.
+ * This file contains only daemon-specific types not in UniFFI.
  */
 
 data class MiningStatus(
@@ -17,21 +24,6 @@ data class MiningStatus(
     val activeChannels: Int,
 )
 
-data class TokenBalance(
-    val totalEhash: Long,
-    val tranches: List<TrancheBalance>,
-    val estimatedSats: Long,
-)
-
-data class TrancheBalance(
-    val trancheIndex: Int,
-    val ehash: Long,
-    val keysetState: KeysetState,
-    val estimatedSats: Long,
-)
-
-enum class KeysetState { Active, Calculating, Melting, Expired }
-
 data class PairAck(
     val daemonName: String,
     val nodeId: String,
@@ -42,12 +34,6 @@ data class TokenEvent(
     val ehashAmount: Long,
     val keysetId: String,
     val trancheIndex: Int,
-)
-
-data class MeltResult(
-    val state: String, // "paid", "pending", "failed"
-    val satAmount: Long,
-    val paymentPreimage: String?,
 )
 
 data class LogLine(

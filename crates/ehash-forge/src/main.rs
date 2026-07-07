@@ -1,6 +1,8 @@
 mod app;
 mod config;
 mod mint_transport;
+#[cfg(feature = "iroh-transport")]
+mod pair_service;
 mod wallet_task;
 mod translator;
 mod ui;

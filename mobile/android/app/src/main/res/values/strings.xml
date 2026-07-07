@@ -32,6 +32,10 @@
     <string name="translator_error">Connection Error</string>
     <string name="scan_qr_code">Scan QR Code</string>
     <string name="retry_search">Search Again</string>
+    <string name="translator_enter_manually">Enter address manually</string>
+    <string name="translator_manual_hint">Ask your operator for the translator hostname or IP address.</string>
+    <string name="translator_host_label">Translator host</string>
+    <string name="translator_port_label">Port</string>
 
     <!-- QR Scanner -->
     <string name="scanner_title">Scan Translator QR</string>
@@ -158,11 +162,22 @@
     <string name="backup_secure_warning">Screenshots are disabled on this screen for your security. Clear your clipboard after use.</string>
     <string name="backup_hidden">Acknowledge the security warning to view your mnemonic.</string>
 
+    <!-- Melting Deadline Alerts -->
+    <string name="melting_deadline_title">Tokens Expiring Soon</string>
+    <string name="melting_deadline_message">You have %1$d e# expiring in %2$s. Melt now to avoid loss.</string>
+    <string name="melting_deadline_urgent_message">URGENT: %1$d e# expires in %2$s!</string>
+    <string name="melting_deadline_melt_now">Melt Now</string>
+    <string name="melting_deadline_days">%1$d days</string>
+    <string name="melting_deadline_hours">%1$d hours</string>
+    <string name="melting_deadline_minutes">%1$d min</string>
+
     <!-- Notifications -->
     <string name="notification_token_received_title">Tokens Received</string>
     <string name="notification_token_received_body">Received %1$d e# tokens (tranche #%2$d)</string>
     <string name="notification_keyset_state_title">Keyset State Change</string>
     <string name="notification_keyset_state_body">Keyset %1$s moved to %2$s state</string>
+    <string name="notification_melt_deadline_title">Melt Deadline Approaching</string>
+    <string name="notification_melt_deadline_body">%1$d e# tokens expire in %2$s. Melt now to avoid loss.</string>
 
     <!-- Settings -->
     <string name="settings_daemon_section">Paired Daemon</string>

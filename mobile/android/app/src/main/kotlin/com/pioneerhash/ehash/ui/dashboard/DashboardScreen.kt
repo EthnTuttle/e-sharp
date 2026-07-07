@@ -21,7 +21,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pioneerhash.ehash.R
-import com.pioneerhash.ehash.daemon.KeysetState
+import com.pioneerhash.ehash.core.KeysetStateInfo
+import com.pioneerhash.ehash.ui.wallet.MeltingDeadlineBanner
+import com.pioneerhash.ehash.ui.wallet.computeMeltingAlerts
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -29,6 +31,7 @@ fun DashboardScreen(
     viewModel: DashboardViewModel = viewModel(),
     onNavigateBack: () -> Unit,
     onNavigateToLogs: () -> Unit = {},
+    onNavigateToMelt: (keysetId: String) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
@@ -86,6 +89,24 @@ fun DashboardScreen(
                 }
                 items(state.workers) { worker ->
                     WorkerCard(worker = worker)
+                }
+            }
+
+            // Melting deadline alert — prominently placed above token balance
+            if (state.tokenBalance != null) {
+                val meltingAlerts = computeMeltingAlerts(
+                    tranches = state.tokenBalance!!.tranches,
+                    currentHeight = state.currentHeight,
+                )
+                if (meltingAlerts.isNotEmpty()) {
+                    item {
+                        MeltingDeadlineBanner(
+                            alerts = meltingAlerts,
+                            onMeltNow = { trancheIndex ->
+                                onNavigateToMelt(trancheIndex.toString())
+                            },
+                        )
+                    }
                 }
             }
 
@@ -348,9 +369,9 @@ private fun formatUptime(seconds: Long): String {
 /**
  * User-facing display name for keyset states.
  */
-private fun KeysetState.displayName(): String = when (this) {
-    KeysetState.Active -> "Active"
-    KeysetState.Calculating -> "Calculating"
-    KeysetState.Melting -> "Melting"
-    KeysetState.Expired -> "Expired"
+private fun KeysetStateInfo.displayName(): String = when (this) {
+    is KeysetStateInfo.Active -> "Active"
+    is KeysetStateInfo.Calculating -> "Calculating"
+    is KeysetStateInfo.Melting -> "Melting"
+    is KeysetStateInfo.Expired -> "Expired"
 }

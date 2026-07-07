@@ -13,6 +13,7 @@ use crate::ui::cashout_view::MeltForm;
 use crate::ui::onboarding_view::OnboardingForm;
 use crate::ui::receive_view::ReceiveForm;
 use crate::ui::send_view::SendForm;
+use crate::ui::pair_view::PairForm;
 use crate::ui::settings_view::SettingsForm;
 use crate::ui::translator_view::TranslatorForm;
 use crate::wallet_task::{WalletCommand, WalletEvent, WalletState};
@@ -28,6 +29,7 @@ pub enum ActiveTab {
     Cashout,
     Tranches,
     Translator,
+    PairMobile,
     Settings,
 }
 
@@ -80,6 +82,7 @@ pub struct ForgeApp {
     send_form: SendForm,
     receive_form: ReceiveForm,
     onboarding_form: OnboardingForm,
+    pair_form: PairForm,
     settings_form: SettingsForm,
     config: ForgeConfig,
 
@@ -97,6 +100,10 @@ pub struct ForgeApp {
     event_rx: mpsc::Receiver<WalletEvent>,
     /// Sender for commands to the wallet background task.
     wallet_cmd_tx: tokio_mpsc::UnboundedSender<WalletCommand>,
+
+    /// Shared state from the pair service (Iroh endpoint for mobile pairing).
+    #[cfg(feature = "iroh-transport")]
+    pair_service: Option<std::sync::Arc<crate::pair_service::PairServiceState>>,
 
     /// Tokio runtime handle for the background task.
     _runtime: tokio::runtime::Runtime,
@@ -165,6 +172,21 @@ impl ForgeApp {
             ctx,
         ));
 
+        // Start pair service (Iroh endpoint for mobile pairing)
+        #[cfg(feature = "iroh-transport")]
+        let pair_service = {
+            match runtime.block_on(crate::pair_service::start_pair_service()) {
+                Ok(state) => {
+                    tracing::info!(node_id = %state.node_id, "Pair service started");
+                    Some(state)
+                }
+                Err(e) => {
+                    tracing::warn!("Failed to start pair service: {e}");
+                    None
+                }
+            }
+        };
+
         Self {
             active_tab: ActiveTab::Wallet,
             wallet_state: WalletState::default(),
@@ -176,6 +198,7 @@ impl ForgeApp {
             send_form: SendForm::default(),
             receive_form: ReceiveForm::default(),
             onboarding_form: OnboardingForm::default(),
+            pair_form: PairForm::default(),
             settings_form,
             config,
             wallet_initialized: false,
@@ -184,6 +207,8 @@ impl ForgeApp {
             confirm_melt: ConfirmMeltState::default(),
             event_rx,
             wallet_cmd_tx: cmd_tx,
+            #[cfg(feature = "iroh-transport")]
+            pair_service,
             _runtime: runtime,
         }
     }
@@ -288,6 +313,16 @@ impl ForgeApp {
                 let max_lifetime_secs = melting_expiry_blocks * 600;
                 let secs_until_expiry = match phase {
                     KeysetPhase::Expired => 0,
+                    KeysetPhase::Melting => {
+                        // Use real expiry data if available
+                        match (kb.expires_at_height, self.wallet_state.current_height) {
+                            (Some(expires), Some(current)) if current < expires => {
+                                (expires - current) * 600
+                            }
+                            (Some(expires), Some(current)) if current >= expires => 0,
+                            _ => max_lifetime_secs, // fallback if height unknown
+                        }
+                    }
                     _ => max_lifetime_secs,
                 };
 
@@ -360,6 +395,7 @@ impl eframe::App for ForgeApp {
 
                 ui.selectable_value(&mut self.active_tab, ActiveTab::Tranches, "Tranches");
                 ui.selectable_value(&mut self.active_tab, ActiveTab::Translator, "Translator");
+                ui.selectable_value(&mut self.active_tab, ActiveTab::PairMobile, "Pair");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.selectable_value(&mut self.active_tab, ActiveTab::Settings, "\u{2699}");
 
@@ -380,6 +416,9 @@ impl eframe::App for ForgeApp {
                 });
             });
         });
+
+        // Melting deadline alert banner — show when tokens are at risk of expiring
+        self.render_melting_alerts(ctx);
 
         egui::CentralPanel::default().show(ctx, |ui| {
             // Show hpub header on wallet-related tabs
@@ -426,6 +465,12 @@ impl eframe::App for ForgeApp {
                 ActiveTab::Translator => {
                     ui::translator_view::render(ui, &self.translator_status, self.wallet_hpub.as_deref(), &mut self.translator_form);
                 }
+                ActiveTab::PairMobile => {
+                    #[cfg(feature = "iroh-transport")]
+                    ui::pair_view::render(ui, &mut self.pair_form, self.config.mint_node_id.as_deref(), self.pair_service.as_ref());
+                    #[cfg(not(feature = "iroh-transport"))]
+                    ui::pair_view::render(ui, &mut self.pair_form, self.config.mint_node_id.as_deref());
+                }
                 ActiveTab::Settings => {
                     ui::settings_view::render(ui, &mut self.settings_form, self.wallet_hpub.as_deref());
                 }
@@ -460,6 +505,89 @@ impl eframe::App for ForgeApp {
 }
 
 impl ForgeApp {
+    /// Render melting deadline alert banner when tokens are at risk of expiring.
+    fn render_melting_alerts(&mut self, ctx: &egui::Context) {
+        // Only show the banner if we have timing data
+        let current_height = match self.wallet_state.current_height {
+            Some(h) => h,
+            None => return,
+        };
+
+        // Build alert data (owned, no borrows from self)
+        let mut alerts: Vec<(String, u64, u64)> = self.wallet_state.keysets.iter()
+            .filter(|kb| kb.lifecycle == crate::wallet_task::KeysetLifecycle::Melting && kb.balance > 0)
+            .filter_map(|kb| {
+                kb.expires_at_height.map(|expires| {
+                    let remaining_secs = if current_height < expires {
+                        (expires - current_height) * 600
+                    } else {
+                        0
+                    };
+                    (kb.keyset_id.clone(), kb.balance, remaining_secs)
+                })
+            })
+            .collect();
+
+        if alerts.is_empty() {
+            return;
+        }
+
+        // Sort by urgency (least time remaining first)
+        alerts.sort_by_key(|(_, _, secs)| *secs);
+
+        let mut navigate_to_cashout = false;
+
+        egui::TopBottomPanel::top("melting_alert_banner").show(ctx, |ui| {
+            for (keyset_id, balance, remaining_secs) in &alerts {
+                let hours_remaining = *remaining_secs / 3600;
+                let days_remaining = hours_remaining / 24;
+
+                // Escalate color: yellow/orange when >48h, red when <48h
+                let alert_color = if hours_remaining < 48 {
+                    ui::theme::ERROR
+                } else {
+                    ui::theme::WARNING
+                };
+
+                let time_str = if days_remaining > 0 {
+                    format!("{} day{}", days_remaining, if days_remaining == 1 { "" } else { "s" })
+                } else if hours_remaining > 0 {
+                    format!("{} hour{}", hours_remaining, if hours_remaining == 1 { "" } else { "s" })
+                } else {
+                    let minutes = *remaining_secs / 60;
+                    format!("{} min", minutes)
+                };
+
+                let keyset_short = if keyset_id.len() > 8 {
+                    format!("{}...", &keyset_id[..8])
+                } else {
+                    keyset_id.clone()
+                };
+
+                ui.horizontal(|ui| {
+                    ui.colored_label(alert_color, "\u{26A0}"); // warning sign
+                    ui.colored_label(
+                        alert_color,
+                        format!(
+                            "You have {} ehash expiring in {}. Melt now to avoid loss.",
+                            balance, time_str
+                        ),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Cashout").clicked() {
+                            navigate_to_cashout = true;
+                        }
+                        ui.weak(format!("[{}]", keyset_short));
+                    });
+                });
+            }
+        });
+
+        if navigate_to_cashout {
+            self.active_tab = ActiveTab::Cashout;
+        }
+    }
+
     fn render_confirm_melt_modal(&mut self, ctx: &egui::Context) {
         egui::Window::new("Confirm Melt")
             .collapsible(false)

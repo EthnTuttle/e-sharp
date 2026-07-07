@@ -6,6 +6,28 @@ Last updated: 2026-06-21
 
 ## Contents
 
+### egui Theming & Modern UI Patterns (2026-07-07)
+
+| File | Summary | Tags | Updated |
+|------|---------|------|---------|
+| [egui-style-visuals-api-reference](2026-07-07-egui-style-visuals-api-reference.md) | Complete reference for egui Style/Visuals/Widgets/Spacing/Frame APIs, ThemePreference (0.31+), Classes (0.35+), Shadow (CSS-like) | egui, style, visuals, theming, api-reference | 2026-07-07 |
+| [egui-theming-crates-landscape](2026-07-07-egui-theming-crates-landscape.md) | Survey: catppuccin-egui, egui-aesthetix, egui_colors, egui-elegance, egui-shadcn, egui-themer, egui-theme-lerp | egui, theming, catppuccin, crates | 2026-07-07 |
+| [egui-css-styling-roadmap](2026-07-07-egui-css-styling-roadmap.md) | emilk's CSS-like styling roadmap: per-widget styles (done), Classes (done), ThemePlugin (in progress), CSS rule engine (future) | egui, css, roadmap, theme-plugin | 2026-07-07 |
+| [egui-modern-ui-patterns](2026-07-07-egui-modern-ui-patterns.md) | Cards, flexbox (egui_flex), typography hierarchy, spacing systems, dynamic state styling, dashboard composition, component libraries | egui, ui-patterns, cards, dashboard | 2026-07-07 |
+| [egui-styling-limitations](2026-07-07-egui-styling-limitations.md) | Seven limitations: no per-widget types, no cascading, primitive animations, no responsive sizing, no effects. Comparison with Iced. Workarounds | egui, limitations, immediate-mode | 2026-07-07 |
+
+### Boltz.exchange — LN liquidity swaps & channel management (2026-07-07)
+
+| File | Summary | Tags | Updated |
+|------|---------|------|---------|
+| [boltz-swap-lifecycle-protocol](2026-07-07-boltz-swap-lifecycle-protocol.md) | Complete protocol spec for Boltz's three atomic swap types — Submarine, Reverse, Chain. State machines, Taproot/MuSig2, timelocks, renegotiation, zero-conf | boltz, submarine-swap, reverse-swap, chain-swap, taproot, musig2 | 2026-07-07 |
+| [boltz-client-autoswap-channel-management](2026-07-07-boltz-client-autoswap-channel-management.md) | Boltz Client autoswap: Liquid Rebalancing Triangle, threshold config, budget controls, CLN/LND integration, cost analysis | boltz, autoswap, channel-management, liquidity, rebalancing | 2026-07-07 |
+| [boltz-taproot-swaps-architecture](2026-07-07-boltz-taproot-swaps-architecture.md) | Taproot swap architecture: MuSig2 key-path spending, immediate cooperative refunds, 7-day timeouts, ~10% fee savings, privacy model | boltz, taproot, musig2, schnorr, privacy | 2026-07-07 |
+| [boltz-security-model-trust-assumptions](2026-07-07-boltz-security-model-trust-assumptions.md) | Security model: non-custodial guarantees, client-side verification, counterparty risks, production bug history, fundamental swap limitations | boltz, security, trust-model, limitations | 2026-07-07 |
+| [boltz-pro-liquidity-marketplace](2026-07-07-boltz-pro-liquidity-marketplace.md) | Boltz Pro: negative fee marketplace where operators earn by rebalancing Boltz's liquidity. gRPC access, dynamic rates, launched June 2025 | boltz, liquidity-marketplace, negative-fees | 2026-07-07 |
+| [boltz-sdk-integration-patterns](2026-07-07-boltz-sdk-integration-patterns.md) | Complete SDK landscape: boltz-client Go gRPC (40+ RPCs), boltz-rust (Rust/WASM), boltz-core (TS), boltz-dart (Flutter), Breez SDK. Code examples for each | boltz, sdk, grpc, rust, integration | 2026-07-07 |
+| [boltz-ldk-node-integration-path](2026-07-07-boltz-ldk-node-integration-path.md) | Proven LDK Node compatibility — Alby Hub production reference. Required primitives, reverse swap flow, integration estimate (~500-800 LoC) | boltz, ldk, ldk-node, integration, alby | 2026-07-07 |
+
 ### Ark/Bark — melt to VTXO (2026-06-27)
 
 | File | Summary | Tags | Updated |
@@ -225,8 +247,13 @@ Last updated: 2026-06-21
 
 - **ark-bark**: bark-second-tech-overview, ark-protocol-technical-deep-dive, cdk-bark-cashu-ark-integration, ark-lightning-interop-mechanisms, ark-trust-model-mining-payouts, bark-rust-crates-integration
 
+## Categories
+
+- **boltz-liquidity**: boltz-swap-lifecycle-protocol, boltz-client-autoswap-channel-management, boltz-taproot-swaps-architecture, boltz-security-model-trust-assumptions, boltz-pro-liquidity-marketplace, boltz-sdk-integration-patterns, boltz-ldk-node-integration-path
+
 ## Recent Changes
 
+- 2026-07-07: 7 articles for Boltz.exchange LN liquidity swaps research (5 agents + 2 gap-closing agents, 7 sources ingested from ~30 found)
 - 2026-06-27: 6 articles for Ark/Bark melt-to-VTXO research (8 deep agents, 5 sources ingested from ~40 found)
 - 2026-06-21: 10 articles for Lightning Service Providers research (8 deep + 3 gap-closing agents, 10 sources ingested from ~45 found)
 - 2026-06-17: 5 articles for machine migration via Iroh research (5 parallel agents)

@@ -277,6 +277,8 @@ ehash receive cashuBthequoted...token...string
 
 ## 5. ehash-forge (GUI Wallet)
 
+> **Audience: Miners/Users.** ehash-forge is the desktop client for miners. Operators use [hashboard](mainnet-hashboard.md) instead.
+
 ehash-forge is a desktop GUI wallet built with egui. It provides visual balance management, minting, melting, and translator status monitoring.
 
 ### Installation
@@ -436,6 +438,8 @@ In practice: check your expected payout with `ehash melt preview <amount>` or th
 ---
 
 ## 8. Mobile App (Preview)
+
+> **Audience: Miners/Users.** The mobile app is the companion wallet for miners on the go.
 
 The ehash mobile app connects to your mint via Iroh P2P for balance monitoring and token management on the go.
 

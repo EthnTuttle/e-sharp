@@ -79,6 +79,10 @@ pub enum Error {
     /// LDK Lightning node error
     #[error("LDK error: {0}")]
     Ldk(String),
+
+    /// Boltz swap error
+    #[error("Boltz error: {0}")]
+    Boltz(String),
 }
 
 impl From<async_channel::RecvError> for Error {

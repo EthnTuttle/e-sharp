@@ -1,13 +1,22 @@
 #!/usr/bin/env bash
 # Cross-compile ehash-mobile-core for Android via cargo-ndk, copy .so to jniLibs
+#
+# Usage: enter `nix develop .#android` first, then run this script from the repo root.
 set -euo pipefail
 
 # Prerequisite checks
-command -v cargo-ndk >/dev/null 2>&1 || { echo "Error: cargo-ndk not installed. Run: cargo install cargo-ndk"; exit 1; }
-[ -n "${ANDROID_NDK_HOME:-}" ] || { echo "Error: ANDROID_NDK_HOME not set"; exit 1; }
+command -v cargo-ndk >/dev/null 2>&1 || { echo "Error: cargo-ndk not installed. Enter: nix develop .#android"; exit 1; }
+[ -n "${ANDROID_NDK_HOME:-}" ] || { echo "Error: ANDROID_NDK_HOME not set. Enter: nix develop .#android"; exit 1; }
 
-TARGETS=("aarch64-linux-android" "armv7-linux-androideabi" "x86_64-linux-android")
-ABI_MAP=("arm64-v8a" "armeabi-v7a" "x86_64")
+# Default: arm64 only. Pass --all-abis for full set.
+if [ "${1:-}" = "--all-abis" ]; then
+    TARGETS=("aarch64-linux-android" "armv7-linux-androideabi" "x86_64-linux-android")
+    ABI_MAP=("arm64-v8a" "armeabi-v7a" "x86_64")
+else
+    TARGETS=("aarch64-linux-android")
+    ABI_MAP=("arm64-v8a")
+fi
+
 JNILIBS="mobile/android/core-lib/src/main/jniLibs"
 
 for i in "${!TARGETS[@]}"; do
@@ -21,8 +30,7 @@ done
 
 # Generate UniFFI Kotlin bindings from the compiled .so
 echo "Generating UniFFI Kotlin bindings..."
-cargo install uniffi-bindgen-cli --version 0.28.3 2>/dev/null || true
-uniffi-bindgen generate \
+cargo run -p ehash-uniffi-bindgen -- generate \
     --library "target/aarch64-linux-android/release/libehash_mobile_core.so" \
     --language kotlin \
     --out-dir "mobile/android/core-lib/src/main/kotlin/"

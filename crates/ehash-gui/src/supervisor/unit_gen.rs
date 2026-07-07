@@ -210,7 +210,7 @@ pub fn generate_miner_units(
         .unwrap_or_default();
     let downstream_port = translator_config
         .map(|c| c.downstream_port)
-        .unwrap_or(34255);
+        .unwrap_or(3333);
 
     let mut toml = String::new();
     toml.push_str(&format!("downstream_address = \"0.0.0.0\"\n"));

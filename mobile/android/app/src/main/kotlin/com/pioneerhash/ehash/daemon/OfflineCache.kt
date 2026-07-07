@@ -2,6 +2,9 @@ package com.pioneerhash.ehash.daemon
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.pioneerhash.ehash.core.KeysetStateInfo
+import com.pioneerhash.ehash.core.TokenBalance
+import com.pioneerhash.ehash.core.TrancheBalance
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -27,15 +30,15 @@ class OfflineCache(context: Context) {
      */
     suspend fun cacheTokenBalance(balance: TokenBalance) = withContext(Dispatchers.IO) {
         val json = JSONObject().apply {
-            put("totalEhash", balance.totalEhash)
-            put("estimatedSats", balance.estimatedSats)
+            put("totalEhash", balance.totalEhash.toLong())
+            put("estimatedSats", balance.estimatedSats.toLong())
             val tranchesArray = JSONArray()
             for (t in balance.tranches) {
                 tranchesArray.put(JSONObject().apply {
-                    put("trancheIndex", t.trancheIndex)
-                    put("ehash", t.ehash)
-                    put("keysetState", t.keysetState.name)
-                    put("estimatedSats", t.estimatedSats)
+                    put("trancheIndex", t.trancheIndex.toInt())
+                    put("ehash", t.ehash.toLong())
+                    put("keysetState", serializeKeysetState(t.keysetState))
+                    put("estimatedSats", t.estimatedSats.toLong())
                 })
             }
             put("tranches", tranchesArray)
@@ -54,20 +57,33 @@ class OfflineCache(context: Context) {
             val tranches = (0 until tranchesArray.length()).map { i ->
                 val t = tranchesArray.getJSONObject(i)
                 TrancheBalance(
-                    trancheIndex = t.getInt("trancheIndex"),
-                    ehash = t.getLong("ehash"),
-                    keysetState = KeysetState.valueOf(t.getString("keysetState")),
-                    estimatedSats = t.getLong("estimatedSats"),
+                    trancheIndex = t.getInt("trancheIndex").toUInt(),
+                    ehash = t.getLong("ehash").toULong(),
+                    keysetState = deserializeKeysetState(t.getString("keysetState")),
+                    estimatedSats = t.getLong("estimatedSats").toULong(),
                 )
             }
             TokenBalance(
-                totalEhash = json.getLong("totalEhash"),
+                totalEhash = json.getLong("totalEhash").toULong(),
                 tranches = tranches,
-                estimatedSats = json.getLong("estimatedSats"),
+                estimatedSats = json.getLong("estimatedSats").toULong(),
             )
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun serializeKeysetState(state: KeysetStateInfo): String = when (state) {
+        is KeysetStateInfo.Active -> "Active"
+        is KeysetStateInfo.Calculating -> "Calculating"
+        is KeysetStateInfo.Melting -> "Melting"
+        is KeysetStateInfo.Expired -> "Expired"
+    }
+
+    private fun deserializeKeysetState(name: String): KeysetStateInfo = when (name) {
+        "Calculating" -> KeysetStateInfo.Calculating(0u.toULong())
+        "Melting" -> KeysetStateInfo.Melting(0.0, 0u.toULong())
+        else -> KeysetStateInfo.Active
     }
 
     /**

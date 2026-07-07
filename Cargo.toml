@@ -10,6 +10,7 @@ members = [
     "crates/ehash-mint",
     "crates/ehash-mobile-core",
     "crates/ehash-mobile-protocol",
+    "crates/ehash-uniffi-bindgen",
     "crates/ehash-spec",
     "crates/ehash-sv2",
     "crates/ehash-tests",

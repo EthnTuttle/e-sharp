@@ -7,6 +7,8 @@ sidebar_position: 1
 
 # Who Will Run the Mints?
 
+> **Audience: Operators.** This guide is for people running the ehash stack (mint, JDC, translator). If you are a miner looking to earn and redeem tokens, see the [User Guide](user-guide.md) instead — your tools are `ehash-forge` (desktop) and the mobile app.
+
 A primer on setting up ehash for yourself.
 
 > **Alpha software warning.** ehash is in alpha. Production use is not recommended; you may lose funds. Test on regtest or signet first, and treat any ehash you issue today as experimental.
@@ -164,14 +166,42 @@ The JDC switches modes automatically on connection loss/recovery; the mint detec
 
 ### Network ports
 
-| Port    | Service                | Default exposure    | Notes                                                         |
-| ------- | ---------------------- | ------------------- | ------------------------------------------------------------- |
-| 8333 / 18333 / 38333 | Bitcoin P2P | Inbound          | mainnet / testnet / signet                                    |
-| 18443   | Bitcoin RPC (regtest)  | localhost           | Configure `[bitcoin_rpc]` in `ehash-mint.toml`                |
-| 34266   | `ehash-mint` Sv2       | Inbound from JDC    | Noise‑authenticated; JDC dials this                           |
-| 8092    | `ehash-mint` HTTP API  | localhost (default) | Cashu HTTP, NUT‑28, BOLT12 offer, keyset lifecycle endpoints  |
-| 9735    | LDK Lightning P2P      | Inbound             | Channel peers; required if you want inbound liquidity         |
-| 8093    | LDK web UI *(opt.)*    | localhost           | Only enabled if `ldk.web_port` is set                         |
+#### ehash stack ports (network-independent)
+
+| Port  | Service                     | Exposure         | Config key                         |
+| ----- | --------------------------- | ---------------- | ---------------------------------- |
+| 3333  | Translator SV1 downstream   | Inbound (miners) | `downstream_port` in translator TOML |
+| 34265 | JDC SV2 downstream          | localhost or LAN | `listening_address` in JDC TOML    |
+| 34266 | `ehash-mint` Sv2 listener   | Inbound from JDC | `[sv2].listen_port`               |
+| 8092  | `ehash-mint` HTTP API       | localhost        | `[mint].listen_port`              |
+| 9735  | LDK Lightning P2P           | Inbound          | `[ldk].listen_port`              |
+| 8093  | LDK web UI *(opt.)*         | localhost        | `[ldk].web_port`                 |
+| 9091  | JDC monitoring HTTP         | localhost        | `monitoring_address` in JDC TOML  |
+| 9092  | Translator monitoring HTTP  | localhost        | `monitoring_address` in translator TOML |
+
+Port 3333 is the industry-standard stratum port. Miners configure `stratum+tcp://<translator-host>:3333` in their pool settings.
+
+#### Bitcoin network ports (vary by network)
+
+| Service                 | mainnet | testnet4 | signet | regtest |
+| ----------------------- | ------- | -------- | ------ | ------- |
+| Bitcoin P2P             | 8333    | 18333    | 38333  | 18444   |
+| Bitcoin RPC             | 8332    | 18332    | 38332  | 18443   |
+| Pool SV2 listen         | 3333    | 43333    | 33333  | 34255*  |
+| Pool JDS listen         | 3334    | 43334    | 33334  | 34254   |
+| Sv2 Template Provider   | 8442    | 48442    | 38442  | 8442    |
+
+*In the dev environment the local pool uses port 34255 to avoid collision with the translator's downstream port (3333).
+
+#### Connection flow
+
+```
+Miner (SV1)           Translator             JDC                 Pool
+:3333  <────────────  :3333 downstream       :34265 listen       :3333 (mainnet)
+                      upstream ─────────────> connects to JDC
+                                             upstream ──────────> pool_port
+                                             ──────────────────> ehash-mint :34266
+```
 
 In production keep RPC/HTTP on `127.0.0.1` and put a reverse proxy (nginx, Caddy, traefik) in front of the Cashu HTTP API for TLS. Sv2 and Lightning need to be reachable from the JDC and channel peers respectively.
 
@@ -567,5 +597,7 @@ ehash is open source and small. Bug reports, RFCs, and PRs are all welcome at [g
 ## Summary
 
 You now have a running ehash mint. Miners point their SV1 client at your translator with their `hpub` in the username field; their shares become Cashu quotes; their proofs become melt receipts when payouts unlock. You're the mint — you set the rules, you hold the keys, you absorb the risk.
+
+Your miners will use `ehash-forge` (desktop GUI) or the mobile companion app to manage their wallets and redeem tokens — see the [User Guide](user-guide.md) for what to share with them.
 
 Welcome to the future of mining payouts.
