@@ -267,6 +267,10 @@
     <string name="mint_confirm_connect">Connect</string>
     <string name="mint_confirm_cancel">Cancel</string>
 
+    <!-- Block Height Validation -->
+    <string name="wallet_block_mismatch_title">Block Height Mismatch</string>
+    <string name="wallet_block_mismatch_detail">Mint reports block %1$d, mempool.space reports %2$d</string>
+
     <!-- Wallet Add Miners -->
     <string name="wallet_add_miners_title">Add Miners</string>
     <string name="wallet_add_miners_hint">Connect your Bitaxe miners to start earning</string>

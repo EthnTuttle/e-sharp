@@ -42,6 +42,8 @@ data class WalletUiState(
     val connectedName: String? = null,
     val lastMintedAt: Long? = null,
     val backupCompleted: Boolean = false,
+    val blockHeightMismatch: Boolean = false,
+    val blockHeightMismatchDetail: String? = null,
 )
 
 class WalletViewModel(application: Application) : AndroidViewModel(application) {
@@ -63,6 +65,9 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Track keyset IDs (tranche indices) already auto-melted to prevent double-melt. */
     private val autoMeltedKeysets = mutableSetOf<UInt>()
+
+    /** Previous block height from mint — used to detect changes for mempool spot-check. */
+    private var previousHeight: ULong? = null
 
     /** Track keyset states already notified to avoid repeat notifications. */
     private val notifiedKeysetStates = mutableMapOf<UInt, KeysetStateInfo>()
@@ -146,6 +151,37 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             offlineCache.cacheTokenBalance(balance)
+
+            // Spot-check block height against mempool.space when mint reports a change
+            if (estimatedHeight != null && estimatedHeight != previousHeight) {
+                previousHeight = estimatedHeight
+                viewModelScope.launch {
+                    val mempoolResult = MempoolBlockValidator.getBlockHeight()
+                    mempoolResult.onSuccess { mempoolHeight ->
+                        val diff = if (estimatedHeight > mempoolHeight) {
+                            estimatedHeight - mempoolHeight
+                        } else {
+                            mempoolHeight - estimatedHeight
+                        }
+                        if (diff > 2u.toULong()) {
+                            _uiState.update {
+                                it.copy(
+                                    blockHeightMismatch = true,
+                                    blockHeightMismatchDetail = "Mint reports block ${estimatedHeight}, mempool.space reports $mempoolHeight",
+                                )
+                            }
+                        } else {
+                            _uiState.update {
+                                it.copy(
+                                    blockHeightMismatch = false,
+                                    blockHeightMismatchDetail = null,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             checkMeltDeadlineNotifications(balance, estimatedHeight)
             for (tranche in balance.tranches) {
                 val previousState = notifiedKeysetStates[tranche.trancheIndex]

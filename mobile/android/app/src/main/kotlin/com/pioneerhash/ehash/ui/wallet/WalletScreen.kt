@@ -140,6 +140,34 @@ fun WalletScreen(
                 }
             }
 
+            // Block height mismatch warning
+            if (state.blockHeightMismatch) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        ),
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(
+                                text = stringResource(R.string.wallet_block_mismatch_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                            state.blockHeightMismatchDetail?.let { detail ->
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = detail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Total balance card
             state.balance?.let { balance ->
                 item {
