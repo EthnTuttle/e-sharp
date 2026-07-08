@@ -6,7 +6,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -25,6 +25,7 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = viewModel(),
     onUnpaired: () -> Unit = {},
     onReset: () -> Unit = {},
+    onNavigateToMinerSetup: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
@@ -203,7 +204,7 @@ fun SettingsScreen(
                 ),
             ) {
                 Icon(
-                    Icons.Default.SwapHoriz,
+                    Icons.Default.Refresh,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
                 )
@@ -245,7 +246,7 @@ fun SettingsScreen(
         ResetStep.Warning -> {
             AlertDialog(
                 onDismissRequest = { viewModel.dismissResetDialog() },
-                icon = { Icon(Icons.Default.SwapHoriz, contentDescription = null) },
+                icon = { Icon(Icons.Default.Refresh, contentDescription = null) },
                 title = { Text(stringResource(R.string.settings_change_mint_warning_title)) },
                 text = { Text(stringResource(R.string.settings_change_mint_warning_body)) },
                 confirmButton = {

@@ -129,6 +129,11 @@
     <string name="wallet_total_balance">Total Balance</string>
     <string name="wallet_fiat_value">~ $%.2f USD</string>
     <string name="wallet_token_count">%1$d e#</string>
+    <string name="wallet_last_minted">Last minted: %1$s</string>
+    <string name="wallet_last_minted_just_now">just now</string>
+    <string name="wallet_last_minted_minutes">%1$dm ago</string>
+    <string name="wallet_last_minted_hours">%1$dh ago</string>
+    <string name="wallet_last_minted_days">%1$dd ago</string>
     <string name="wallet_melt_button">Melt to Lightning</string>
     <string name="wallet_backup_button">Backup Mnemonic</string>
     <string name="wallet_backup_badge">Backup needed</string>
@@ -278,7 +283,10 @@
 
     <!-- Local Miners on Mining Tab -->
     <string name="local_miners_title">Miners on Network</string>
+    <string name="local_miners_refresh">Refresh miners</string>
     <string name="local_miner_current_pool">Currently: %1$s</string>
+    <string name="local_miner_unreachable">Unreachable</string>
+    <string name="network_mismatch_warning">Your miners were discovered on a different network. Connect to your home WiFi to manage them.</string>
     <string name="daemon_setup_card_title">Connect to Mint</string>
     <string name="daemon_setup_card_hint">Pair with your ehash mint for pool stats and token earnings.</string>
 
