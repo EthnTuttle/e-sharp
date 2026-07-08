@@ -309,6 +309,11 @@
     <string name="settings_setup_miners">Setup Miners</string>
     <string name="settings_manage_miners">Manage Miners</string>
 
+    <!-- Translator Suggestion -->
+    <string name="settings_translator_suggestion_title">Fleet Growing?</string>
+    <string name="settings_translator_suggestion_body">With %1$d miners, consider running an ehash Translator for aggregate hashrate management.</string>
+    <string name="settings_translator_suggestion_learn_more">Learn More</string>
+
     <!-- Translator Disconnected -->
     <string name="translator_disconnected_title">Translator Disconnected</string>
     <string name="translator_disconnected_message">Lost connection to the ehash Translator. Mining may have stopped.</string>

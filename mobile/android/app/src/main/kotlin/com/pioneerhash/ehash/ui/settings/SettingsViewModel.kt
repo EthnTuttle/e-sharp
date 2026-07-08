@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.pioneerhash.ehash.daemon.DaemonInfo
 import com.pioneerhash.ehash.daemon.DaemonStore
+import com.pioneerhash.ehash.discovery.DeviceStore
 import com.pioneerhash.ehash.ui.wallet.WalletStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -78,6 +79,7 @@ class SettingsStore(context: Context) {
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
 
     private val daemonStore = DaemonStore(application)
+    private val deviceStore = DeviceStore(application)
     private val walletStore = WalletStore(application)
     private val settingsStore = SettingsStore(application)
 
@@ -91,6 +93,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private fun loadSettings() {
         viewModelScope.launch {
             val info = daemonStore.getDaemonInfo()
+            val devices = deviceStore.getDevices()
             val appVersion = try {
                 val pInfo = getApplication<Application>().packageManager
                     .getPackageInfo(getApplication<Application>().packageName, 0)
@@ -106,6 +109,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     bolt12Offer = walletStore.bolt12Offer,
                     workerNameTemplate = settingsStore.workerNameTemplate,
                     themeMode = settingsStore.themeMode,
+                    deviceCount = devices.size,
                     appVersion = appVersion,
                 )
             }
