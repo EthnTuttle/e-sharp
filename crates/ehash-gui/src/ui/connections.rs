@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use eframe::egui;
 use rand::Rng;
 
@@ -20,6 +22,8 @@ pub struct ConnectionsState {
     pub paired_peers: Vec<String>,
     /// Status message to display.
     pub status_message: Option<String>,
+    /// Cached miner stratum connect address (from translator config).
+    pub miner_connect_address: Option<String>,
 }
 
 impl EhashGui {
@@ -45,6 +49,11 @@ impl EhashGui {
                 .iroh_node_id
                 .or(jdc_metrics.iroh_node_id)
                 .or_else(|| self.connections_state.jdc_node_id.clone());
+
+            // Read miner connect address from translator config if not cached
+            if self.connections_state.miner_connect_address.is_none() {
+                self.connections_state.miner_connect_address = read_translator_downstream_address();
+            }
 
             // Authority pubkey: prefer JDC structured metrics (SV2 authority key from config),
             // fall back to wallet NodeInfo
@@ -73,6 +82,67 @@ impl EhashGui {
             if authority_pubkey.is_some() {
                 self.connections_state.authority_pubkey = authority_pubkey.clone();
             }
+
+            // --- Section: Quick Connect Info ---
+            egui::Frame::new()
+                .fill(ui.visuals().faint_bg_color)
+                .inner_margin(12.0)
+                .corner_radius(6.0)
+                .show(ui, |ui| {
+                    ui.heading("Quick Connect");
+                    ui.add_space(4.0);
+                    ui.label("Share these with new users to connect.");
+                    ui.add_space(12.0);
+
+                    // Mint Node ID
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Mint ID:").strong());
+                        match &node_id {
+                            Some(id) => {
+                                let truncated = if id.len() > 24 {
+                                    format!("{}...{}", &id[..12], &id[id.len() - 12..])
+                                } else {
+                                    id.clone()
+                                };
+                                ui.monospace(&truncated).on_hover_text(id);
+                                if ui.small_button("Copy").clicked() {
+                                    ui.ctx().copy_text(id.clone());
+                                }
+                            }
+                            None => {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(158, 158, 158),
+                                    "Waiting for Mint to start...",
+                                );
+                            }
+                        }
+                    });
+
+                    ui.add_space(6.0);
+
+                    // Miner Connect Address
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Miner Connect:").strong());
+                        match &self.connections_state.miner_connect_address {
+                            Some(addr) => {
+                                ui.monospace(addr);
+                                if ui.small_button("Copy").clicked() {
+                                    ui.ctx().copy_text(addr.clone());
+                                }
+                            }
+                            None => {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(158, 158, 158),
+                                    "No translator config found",
+                                );
+                            }
+                        }
+                    });
+                });
+
+            ui.add_space(16.0);
+            ui.separator();
+            ui.add_space(12.0);
 
             // --- Section: JDC Iroh Node ID ---
             ui.heading("JDC Iroh Node ID");
@@ -257,6 +327,55 @@ impl EhashGui {
             }
         });
     }
+}
+
+/// Read the translator's downstream stratum address from its config file.
+///
+/// Looks for `~/.local/share/ehash-translator/tproxy-config.toml` and parses
+/// `downstream_address` and `downstream_port` to produce a `stratum+tcp://` URI.
+fn read_translator_downstream_address() -> Option<String> {
+    let home = std::env::var("HOME").ok()?;
+    let config_path = PathBuf::from(&home).join(".local/share/ehash-translator/tproxy-config.toml");
+    let contents = std::fs::read_to_string(&config_path).ok()?;
+
+    let mut address: Option<String> = None;
+    let mut port: Option<u16> = None;
+
+    for line in contents.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("downstream_address") {
+            let rest = rest.trim_start();
+            if let Some(rest) = rest.strip_prefix('=') {
+                let val = rest.trim().trim_matches('"').trim_matches('\'');
+                if !val.is_empty() {
+                    address = Some(val.to_string());
+                }
+            }
+        }
+        if let Some(rest) = line.strip_prefix("downstream_port") {
+            let rest = rest.trim_start();
+            if let Some(rest) = rest.strip_prefix('=') {
+                let val = rest.trim().trim_matches('"').trim_matches('\'');
+                port = val.parse().ok();
+            }
+        }
+    }
+
+    let host = address.unwrap_or_else(|| "0.0.0.0".to_string());
+    let port = port.unwrap_or(3333);
+
+    // Use the machine's hostname for display when bound to all interfaces
+    let display_host = if host == "0.0.0.0" {
+        std::fs::read_to_string("/etc/hostname")
+            .ok()
+            .map(|h| h.trim().to_string())
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| "localhost".to_string())
+    } else {
+        host
+    };
+
+    Some(format!("stratum+tcp://{}:{}", display_host, port))
 }
 
 /// Generate a random 32-byte hex pair token.

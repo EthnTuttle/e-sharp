@@ -111,7 +111,7 @@ fun WalletScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding),
-                onConnectMint = onConnectMint,
+                onScanQr = onConnectMint,
             )
             return@Scaffold
         }
@@ -729,7 +729,7 @@ private fun LastMintedLabel(mintedAtMillis: Long) {
 @Composable
 private fun RepairNeededPrompt(
     modifier: Modifier = Modifier,
-    onConnectMint: () -> Unit,
+    onScanQr: () -> Unit,
 ) {
     Column(
         modifier = modifier.padding(32.dp),
@@ -750,7 +750,7 @@ private fun RepairNeededPrompt(
         )
         Spacer(modifier = Modifier.height(32.dp))
         FilledTonalButton(
-            onClick = onConnectMint,
+            onClick = onScanQr,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(stringResource(R.string.scan_daemon_qr))

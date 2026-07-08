@@ -68,41 +68,10 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
             return
         }
 
-        val (nodeId, ticket, pairToken, mintNodeId) = parsed
+        val (nodeId, _, pairToken, mintNodeId) = parsed
 
-        // If mintNodeId is present, check mint health before connecting
-        if (mintNodeId != null) {
-            _state.value = PairingState.Connecting
-            viewModelScope.launch {
-                val healthResult = EhashRustBridge.mintHealthCheck(mintNodeId)
-                if (healthResult.isSuccess) {
-                    val health = healthResult.getOrThrow()
-                    _state.value = PairingState.ConfirmingMint(
-                        mintName = health.service,
-                        mintHealthy = health.healthy,
-                        mintVersion = health.version,
-                        parsedNodeId = nodeId,
-                        parsedTicket = ticket,
-                        parsedPairToken = pairToken,
-                        parsedMintNodeId = mintNodeId,
-                    )
-                } else {
-                    // Health check failed — still show confirmation with unhealthy status
-                    _state.value = PairingState.ConfirmingMint(
-                        mintName = mintNodeId.take(8) + "...",
-                        mintHealthy = false,
-                        mintVersion = "unknown",
-                        parsedNodeId = nodeId,
-                        parsedTicket = ticket,
-                        parsedPairToken = pairToken,
-                        parsedMintNodeId = mintNodeId,
-                    )
-                }
-            }
-        } else {
-            // No mintNodeId — skip confirmation, proceed directly (backward compat)
-            proceedWithPairing(nodeId, pairToken, mintNodeId)
-        }
+        // Proceed directly with pairing — no blocking health check
+        proceedWithPairing(nodeId, pairToken, mintNodeId)
     }
 
     /**

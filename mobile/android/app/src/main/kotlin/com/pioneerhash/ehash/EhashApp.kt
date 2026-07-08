@@ -278,6 +278,7 @@ fun EhashApp() {
                     },
                     onConnectMint = {
                         navController.navigate("pairing")
+                        navController.navigate("pairing-scanner")
                     },
                     onEnterMintManually = {
                         navController.navigate("pairing")
