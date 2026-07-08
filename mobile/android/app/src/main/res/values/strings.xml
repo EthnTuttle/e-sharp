@@ -329,6 +329,16 @@
     <string name="wallet_expired_remove">Remove</string>
     <string name="melt_scan_invoice">Scan Invoice</string>
 
+    <!-- Bitaxe Detail — Connection -->
+    <string name="device_connection_title">Connection</string>
+    <string name="device_connection_status_ok">Connected</string>
+    <string name="device_connection_status_unreachable">Unreachable</string>
+    <string name="device_connection_ip">Address: %1$s:%2$d</string>
+    <string name="device_connection_pool">Pool: %1$s</string>
+    <string name="device_connection_mining_for_you">Mining for your wallet</string>
+    <string name="device_connection_mining_other">Mining for another wallet</string>
+    <string name="device_connection_unreachable_hint">Cannot reach miner. Check that it\'s powered on and connected to the same network.</string>
+
     <!-- Bitaxe Detail -->
     <string name="bitaxe_detail_title">Bitaxe Settings</string>
     <string name="stratum_url_label">Stratum URL</string>

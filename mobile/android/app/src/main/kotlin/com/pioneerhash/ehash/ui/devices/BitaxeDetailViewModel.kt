@@ -3,6 +3,7 @@ package com.pioneerhash.ehash.ui.devices
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.pioneerhash.ehash.crypto.HpubKeyManager
 import com.pioneerhash.ehash.model.BitaxeSystemInfo
 import com.pioneerhash.ehash.network.BitaxeApiClient
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,6 +16,8 @@ data class BitaxeDetailUiState(
     val systemInfo: BitaxeSystemInfo? = null,
     val isLoading: Boolean = true,
     val error: String? = null,
+    val isReachable: Boolean = true,
+    val myHpub: String? = null,
     val isSaving: Boolean = false,
     val saveResult: String? = null,
     val restartResult: String? = null,
@@ -23,6 +26,7 @@ data class BitaxeDetailUiState(
 class BitaxeDetailViewModel(application: Application) : AndroidViewModel(application) {
 
     private val apiClient = BitaxeApiClient()
+    private val myHpub: String by lazy { HpubKeyManager(application.applicationContext).getOrCreateHpub() }
 
     private val _uiState = MutableStateFlow(BitaxeDetailUiState())
     val uiState: StateFlow<BitaxeDetailUiState> = _uiState.asStateFlow()
@@ -32,10 +36,24 @@ class BitaxeDetailViewModel(application: Application) : AndroidViewModel(applica
         viewModelScope.launch {
             val result = apiClient.getSystemInfo(ip, port)
             result.onSuccess { info ->
-                _uiState.update { it.copy(systemInfo = info, isLoading = false) }
+                _uiState.update {
+                    it.copy(
+                        systemInfo = info,
+                        isLoading = false,
+                        isReachable = true,
+                        myHpub = myHpub,
+                    )
+                }
             }
             result.onFailure { e ->
-                _uiState.update { it.copy(error = e.message, isLoading = false) }
+                _uiState.update {
+                    it.copy(
+                        error = e.message,
+                        isLoading = false,
+                        isReachable = false,
+                        myHpub = myHpub,
+                    )
+                }
             }
         }
     }

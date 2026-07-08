@@ -1,7 +1,9 @@
 package com.pioneerhash.ehash.ui.devices
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -9,6 +11,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -57,17 +61,21 @@ fun BitaxeDetailScreen(
                     CircularProgressIndicator()
                 }
             }
-            uiState.error != null -> {
-                Box(
+            uiState.error != null && uiState.systemInfo == null -> {
+                // Unreachable with no prior data — show connection card only
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(padding),
-                    contentAlignment = Alignment.Center,
+                        .padding(padding)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    Text(
-                        text = uiState.error ?: "",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.error,
+                    ConnectionStatusCard(
+                        info = null,
+                        ip = ip,
+                        port = port,
+                        myHpub = uiState.myHpub,
+                        isReachable = false,
                     )
                 }
             }
@@ -127,6 +135,15 @@ private fun DetailContent(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            // Connection status card (always first)
+            ConnectionStatusCard(
+                info = info,
+                ip = ip,
+                port = port,
+                myHpub = uiState.myHpub,
+                isReachable = uiState.isReachable,
+            )
+
             // Live stats card
             LiveStatsCard(info = info)
 
@@ -254,6 +271,112 @@ private fun LiveStatsCard(info: BitaxeSystemInfo) {
                     value = "${info.fanRpm} rpm",
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun ConnectionStatusCard(
+    info: BitaxeSystemInfo?,
+    ip: String,
+    port: Int,
+    myHpub: String?,
+    isReachable: Boolean,
+) {
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = stringResource(R.string.device_connection_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Status row with colored dot
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(if (isReachable) Color(0xFF4CAF50) else Color(0xFFF44336)),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (isReachable) {
+                        stringResource(R.string.device_connection_status_ok)
+                    } else {
+                        stringResource(R.string.device_connection_status_unreachable)
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Address
+            Text(
+                text = stringResource(R.string.device_connection_ip, ip, port),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            // Uptime (only if reachable and info available)
+            if (info != null && isReachable) {
+                Text(
+                    text = stringResource(R.string.uptime_value, formatUptimeShort(info.uptimeSeconds)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            // Current pool
+            if (info != null && info.stratumUrl.isNotBlank()) {
+                Text(
+                    text = stringResource(R.string.device_connection_pool, info.stratumUrl),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            // Mining status
+            if (info != null && myHpub != null) {
+                Spacer(modifier = Modifier.height(4.dp))
+                val miningStatus = when {
+                    info.stratumUser.startsWith(myHpub) ->
+                        stringResource(R.string.device_connection_mining_for_you)
+                    info.stratumUser.startsWith("hpub") ->
+                        stringResource(R.string.device_connection_mining_other)
+                    else -> stringResource(R.string.config_status_external)
+                }
+                Text(
+                    text = miningStatus,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = if (info.stratumUser.startsWith(myHpub)) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+        }
+    }
+
+    // Unreachable warning card
+    if (!isReachable) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.errorContainer,
+            ),
+        ) {
+            Text(
+                text = stringResource(R.string.device_connection_unreachable_hint),
+                modifier = Modifier.padding(16.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
         }
     }
 }
