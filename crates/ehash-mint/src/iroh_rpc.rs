@@ -649,9 +649,10 @@ async fn dispatch_rpc_request(
                                         Ok(pending) => {
                                             // Wait for the melt to complete
                                             match pending.await {
-                                                Ok(resp) => serde_json::to_value(resp).unwrap_or_else(|e| {
-                                                    serde_json::json!({"error": format!("serialization error: {e}")})
-                                                }),
+                                                Ok(resp) => match serde_json::to_value(resp) {
+                                                    Ok(v) => serde_json::json!({"result": v}),
+                                                    Err(e) => serde_json::json!({"error": format!("serialization error: {e}")}),
+                                                },
                                                 Err(err) => serde_json::json!({"error": format!("{err:#}")}),
                                             }
                                         }
@@ -723,9 +724,10 @@ async fn dispatch_rpc_request(
             match &handler.cdk_mint {
                 Some(mint) => {
                     let resp = mint.keysets();
-                    serde_json::to_value(resp).unwrap_or_else(|e| {
-                        serde_json::json!({"error": format!("serialization error: {e}")})
-                    })
+                    match serde_json::to_value(resp) {
+                        Ok(v) => serde_json::json!({"result": v}),
+                        Err(e) => serde_json::json!({"error": format!("serialization error: {e}")}),
+                    }
                 }
                 None => serde_json::json!({"error": "CDK mint not available"}),
             }
@@ -734,9 +736,10 @@ async fn dispatch_rpc_request(
             match &handler.cdk_mint {
                 Some(mint) => {
                     let resp = mint.pubkeys();
-                    serde_json::to_value(resp).unwrap_or_else(|e| {
-                        serde_json::json!({"error": format!("serialization error: {e}")})
-                    })
+                    match serde_json::to_value(resp) {
+                        Ok(v) => serde_json::json!({"result": v}),
+                        Err(e) => serde_json::json!({"error": format!("serialization error: {e}")}),
+                    }
                 }
                 None => serde_json::json!({"error": "CDK mint not available"}),
             }
@@ -753,9 +756,10 @@ async fn dispatch_rpc_request(
                         Err(e) => return serde_json::json!({"error": format!("invalid keyset_id: {e}")}),
                     };
                     match mint.keyset_pubkeys(&keyset_id) {
-                        Ok(resp) => serde_json::to_value(resp).unwrap_or_else(|e| {
-                            serde_json::json!({"error": format!("serialization error: {e}")})
-                        }),
+                        Ok(resp) => match serde_json::to_value(resp) {
+                            Ok(v) => serde_json::json!({"result": v}),
+                            Err(e) => serde_json::json!({"error": format!("serialization error: {e}")}),
+                        },
                         Err(err) => serde_json::json!({"error": format!("{err:#}")}),
                     }
                 }
@@ -771,9 +775,10 @@ async fn dispatch_rpc_request(
                             match cdk_common::nuts::MintRequest::<cdk::mint::QuoteId>::try_from(req_str) {
                                 Ok(req) => {
                                     match mint.process_mint_request(cdk::mint::MintInput::Single(req)).await {
-                                        Ok(resp) => serde_json::to_value(resp).unwrap_or_else(|e| {
-                                            serde_json::json!({"error": format!("serialization error: {e}")})
-                                        }),
+                                        Ok(resp) => match serde_json::to_value(resp) {
+                                            Ok(v) => serde_json::json!({"result": v}),
+                                            Err(e) => serde_json::json!({"error": format!("serialization error: {e}")}),
+                                        },
                                         Err(err) => serde_json::json!({"error": format!("{err:#}")}),
                                     }
                                 }
@@ -792,9 +797,10 @@ async fn dispatch_rpc_request(
                     match serde_json::from_value::<cdk_common::nuts::SwapRequest>(params) {
                         Ok(req) => {
                             match mint.process_swap_request(req).await {
-                                Ok(resp) => serde_json::to_value(resp).unwrap_or_else(|e| {
-                                    serde_json::json!({"error": format!("serialization error: {e}")})
-                                }),
+                                Ok(resp) => match serde_json::to_value(resp) {
+                                    Ok(v) => serde_json::json!({"result": v}),
+                                    Err(e) => serde_json::json!({"error": format!("serialization error: {e}")}),
+                                },
                                 Err(err) => serde_json::json!({"error": format!("{err:#}")}),
                             }
                         }
@@ -816,9 +822,10 @@ async fn dispatch_rpc_request(
                         Err(e) => return serde_json::json!({"error": format!("invalid quote_id: {e}")}),
                     };
                     match mint.check_mint_quote(&quote_id).await {
-                        Ok(resp) => serde_json::to_value(resp).unwrap_or_else(|e| {
-                            serde_json::json!({"error": format!("serialization error: {e}")})
-                        }),
+                        Ok(resp) => match serde_json::to_value(resp) {
+                            Ok(v) => serde_json::json!({"result": v}),
+                            Err(e) => serde_json::json!({"error": format!("serialization error: {e}")}),
+                        },
                         Err(err) => serde_json::json!({"error": format!("{err:#}")}),
                     }
                 }

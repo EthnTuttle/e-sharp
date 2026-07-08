@@ -6,7 +6,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
@@ -33,7 +32,6 @@ import com.pioneerhash.ehash.ui.wallet.computeMeltingAlerts
 fun DashboardScreen(
     viewModel: DashboardViewModel = viewModel(),
     onNavigateBack: () -> Unit,
-    onNavigateToLogs: () -> Unit = {},
     onNavigateToMelt: (keysetId: String) -> Unit = {},
     onNavigateToMinerSetup: () -> Unit = {},
     onNavigateToDevice: (ip: String, port: Int) -> Unit = { _, _ -> },
@@ -48,16 +46,6 @@ fun DashboardScreen(
         topBar = {
             CenterAlignedTopAppBar(
                 title = { Text(stringResource(R.string.dashboard_title)) },
-                actions = {
-                    if (state.isPaired) {
-                        IconButton(onClick = onNavigateToLogs) {
-                            Icon(
-                                Icons.Default.List,
-                                contentDescription = stringResource(R.string.logs_button),
-                            )
-                        }
-                    }
-                },
             )
         }
     ) { padding ->

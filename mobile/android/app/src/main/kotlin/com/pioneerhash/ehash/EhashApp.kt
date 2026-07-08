@@ -27,7 +27,6 @@ import com.pioneerhash.ehash.ui.dashboard.DashboardScreen
 import com.pioneerhash.ehash.ui.devices.BitaxeDetailScreen
 import com.pioneerhash.ehash.ui.devices.DeviceListScreen
 import com.pioneerhash.ehash.ui.devices.DeviceListViewModel
-import com.pioneerhash.ehash.ui.logviewer.LogViewerScreen
 import com.pioneerhash.ehash.ui.pairing.PairingScreen
 import com.pioneerhash.ehash.ui.pairing.PairingViewModel
 import com.pioneerhash.ehash.ui.scanner.QrScannerScreen
@@ -242,22 +241,11 @@ fun EhashApp() {
                     onNavigateBack = {
                         navController.popBackStack()
                     },
-                    onNavigateToLogs = {
-                        navController.navigate("logs")
-                    },
                     onNavigateToMinerSetup = {
                         navController.navigate("miner-setup")
                     },
                     onNavigateToDevice = { ip, port ->
                         navController.navigate("bitaxe-detail/$ip/$port")
-                    },
-                )
-            }
-
-            composable("logs") {
-                LogViewerScreen(
-                    onNavigateBack = {
-                        navController.popBackStack()
                     },
                 )
             }
