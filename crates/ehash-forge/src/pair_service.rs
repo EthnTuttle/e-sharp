@@ -20,6 +20,7 @@ use ehash_iroh::types::{PairAck, PairRequest, ServiceHealth};
 pub struct PairServiceState {
     pub admission: Mutex<AdmissionPolicy>,
     pub node_id: String,
+    pub mint_node_id: String,
 }
 
 impl PairServiceState {
@@ -30,7 +31,7 @@ impl PairServiceState {
 }
 
 /// Start the pair service. Returns the shared state handle.
-pub async fn start_pair_service() -> anyhow::Result<Arc<PairServiceState>> {
+pub async fn start_pair_service(mint_node_id: &str) -> anyhow::Result<Arc<PairServiceState>> {
     let config_dir = forge_config_dir();
     let iroh_config = IrohConfig::default();
 
@@ -41,6 +42,7 @@ pub async fn start_pair_service() -> anyhow::Result<Arc<PairServiceState>> {
     let state = Arc::new(PairServiceState {
         admission: Mutex::new(admission),
         node_id,
+        mint_node_id: mint_node_id.to_string(),
     });
 
     let state_clone = Arc::clone(&state);
@@ -142,6 +144,11 @@ async fn handle_pair(
 
     if admission.validate_pair_token(&req.pair_token, peer_id) {
         tracing::info!(peer = %peer_id, hpub = ?req.hpub, "Mobile device paired successfully");
+        let mint_node_id = if state.mint_node_id.is_empty() {
+            None
+        } else {
+            Some(state.mint_node_id.clone())
+        };
         let ack = PairAck {
             daemon_name: "ehash-forge".to_string(),
             node_id: state.node_id.clone(),
@@ -152,6 +159,7 @@ async fn handle_pair(
                 uptime_secs: 0,
                 version: env!("CARGO_PKG_VERSION").to_string(),
             },
+            mint_node_id,
         };
         serde_json::to_value(ack).unwrap_or_default()
     } else {

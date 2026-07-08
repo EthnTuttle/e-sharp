@@ -118,6 +118,8 @@ pub struct PairAck {
     pub node_id: String,
     pub version: String,
     pub status: ServiceHealth,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub mint_node_id: Option<String>,
 }
 
 /// Request a melt quote for converting ehash tokens to sats.

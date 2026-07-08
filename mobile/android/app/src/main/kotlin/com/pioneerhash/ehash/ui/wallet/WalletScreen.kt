@@ -105,6 +105,16 @@ fun WalletScreen(
             return@Scaffold
         }
 
+        // Show re-pair prompt when paired but missing mint node ID
+        if (state.connectionMode == ConnectionMode.RepairNeeded) {
+            RepairNeededPrompt(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+            )
+            return@Scaffold
+        }
+
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -354,6 +364,7 @@ private fun ConnectionStatusRow(
                 ConnectionMode.DaemonProxied -> name
                 ConnectionMode.DirectMint -> "Mint $name"
                 ConnectionMode.NotConnected -> "Not connected"
+                ConnectionMode.RepairNeeded -> "Re-pair needed"
             },
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -712,4 +723,28 @@ private fun LastMintedLabel(mintedAtMillis: Long) {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         textAlign = TextAlign.Center,
     )
+}
+
+@Composable
+private fun RepairNeededPrompt(
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = stringResource(R.string.wallet_repair_needed),
+            style = MaterialTheme.typography.headlineMedium,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = stringResource(R.string.wallet_repair_description),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+    }
 }

@@ -27,6 +27,8 @@ enum class ConnectionMode {
     DirectMint,
     /** Connected through a paired daemon. */
     DaemonProxied,
+    /** Paired but missing mint node ID — user needs to re-pair with a newer QR. */
+    RepairNeeded,
 }
 
 /**
@@ -84,10 +86,18 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
     private fun connectAndSubscribe() {
         viewModelScope.launch {
             // Try daemon-proxied path first — use its mintNodeId for real balance queries.
-            // Fall back to info.nodeId since ehash-forge IS the mint (same iroh node).
             val info = daemonStore.getDaemonInfo()
             if (info != null) {
-                val mintNodeId = info.mintNodeId ?: info.nodeId
+                val mintNodeId = info.mintNodeId
+                if (mintNodeId == null) {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            connectionMode = ConnectionMode.RepairNeeded,
+                        )
+                    }
+                    return@launch
+                }
                 mintStore.migrateFromDaemon(mintNodeId)
 
                 _uiState.update {

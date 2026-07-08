@@ -507,6 +507,7 @@ impl EhashMintDaemon {
                         ldk_node: ldk_node.clone(),
                         keyset_manager: Some(Arc::clone(&self.keyset_manager)),
                         quote_manager: Some(Arc::clone(&self.quote_manager)),
+                        cdk_mint: Some(Arc::clone(cdk_mint.mint())),
                     });
 
                     // Build SV2 handler so Iroh connections can enter the Noise

@@ -8,6 +8,7 @@
 //! requests over bidirectional QUIC streams using a JSON-newline protocol.
 
 use std::path::Path;
+use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -35,6 +36,8 @@ use ldk_node::bitcoin::hashes::Hash;
 use ldk_node::lightning::ln::channelmanager::PaymentId;
 use ldk_node::lightning_invoice::{Bolt11InvoiceDescription, Sha256};
 use ldk_node::payment::{PaymentKind, PaymentStatus};
+
+use cdk::mint::Mint;
 
 use crate::keyset::KeysetLifecycleManager;
 use crate::mint::QuoteManager;
@@ -65,16 +68,36 @@ pub struct MintRpcHandler {
     pub ldk_node: Option<Arc<cdk_ldk_node::CdkLdkNode>>,
     pub keyset_manager: Option<Arc<KeysetLifecycleManager>>,
     pub quote_manager: Option<Arc<QuoteManager>>,
+    pub cdk_mint: Option<Arc<Mint>>,
 }
 
 #[async_trait]
 impl EhashMintService for MintRpcHandler {
     async fn get_balance(&self) -> Result<TokenBalance> {
-        Ok(TokenBalance {
-            total_ehash: 0,
-            tranches: vec![],
-            estimated_sats: 0,
-        })
+        match &self.keyset_manager {
+            Some(km) => {
+                let store = km.store();
+                let lifecycles = store.get_all().await;
+                let total_ehash: u64 = lifecycles
+                    .iter()
+                    .filter(|lc| matches!(
+                        lc.state,
+                        crate::keyset::KeysetState::Active | crate::keyset::KeysetState::Melting { .. }
+                    ))
+                    .map(|lc| lc.total_issued_ehash)
+                    .sum();
+                Ok(TokenBalance {
+                    total_ehash,
+                    tranches: vec![],
+                    estimated_sats: 0,
+                })
+            }
+            None => Ok(TokenBalance {
+                total_ehash: 0,
+                tranches: vec![],
+                estimated_sats: 0,
+            }),
+        }
     }
 
     async fn get_keyset_states(&self) -> Result<Vec<KeysetState>> {
@@ -118,6 +141,7 @@ impl EhashMintService for MintRpcHandler {
                 uptime_secs: 0,
                 version: env!("CARGO_PKG_VERSION").into(),
             },
+            mint_node_id: None,
         })
     }
 
@@ -614,18 +638,33 @@ async fn dispatch_rpc_request(
             }
         }
         "execute_melt" => {
-            // Full melt execution requires CDK mint integration (token verification + LN payment).
-            // For now, validate params and return a pending stub.
-            let quote_id = params.get("quote").and_then(|v| v.as_str()).unwrap_or("");
-            let inputs = params.get("inputs");
-
-            if quote_id.is_empty() {
-                serde_json::json!({"error": "missing required param: quote"})
-            } else if inputs.is_none() || !inputs.unwrap().is_array() {
-                serde_json::json!({"error": "missing required param: inputs (array of proofs)"})
-            } else {
-                // Stub: CDK melt execution not yet wired to Iroh RPC
-                serde_json::json!({"error": "melt execution not yet available via Iroh RPC — use HTTP endpoint"})
+            match &handler.cdk_mint {
+                Some(mint) => {
+                    // Deserialize as MeltRequest<String> then convert to MeltRequest<QuoteId>
+                    match serde_json::from_value::<cdk_common::nuts::MeltRequest<String>>(params) {
+                        Ok(req_str) => {
+                            match cdk_common::nuts::MeltRequest::<cdk::mint::QuoteId>::try_from(req_str) {
+                                Ok(req) => {
+                                    match mint.melt(&req).await {
+                                        Ok(pending) => {
+                                            // Wait for the melt to complete
+                                            match pending.await {
+                                                Ok(resp) => serde_json::to_value(resp).unwrap_or_else(|e| {
+                                                    serde_json::json!({"error": format!("serialization error: {e}")})
+                                                }),
+                                                Err(err) => serde_json::json!({"error": format!("{err:#}")}),
+                                            }
+                                        }
+                                        Err(err) => serde_json::json!({"error": format!("{err:#}")}),
+                                    }
+                                }
+                                Err(err) => serde_json::json!({"error": format!("invalid quote: {err}")}),
+                            }
+                        }
+                        Err(err) => serde_json::json!({"error": format!("invalid params: {err}")}),
+                    }
+                }
+                None => serde_json::json!({"error": "CDK mint not available"}),
             }
         }
         "melt_preview" => {
@@ -678,6 +717,112 @@ async fn dispatch_rpc_request(
                     }
                 }
                 None => serde_json::json!({"error": "keyset manager not available"}),
+            }
+        }
+        "get_keysets" => {
+            match &handler.cdk_mint {
+                Some(mint) => {
+                    let resp = mint.keysets();
+                    serde_json::to_value(resp).unwrap_or_else(|e| {
+                        serde_json::json!({"error": format!("serialization error: {e}")})
+                    })
+                }
+                None => serde_json::json!({"error": "CDK mint not available"}),
+            }
+        }
+        "get_keys" => {
+            match &handler.cdk_mint {
+                Some(mint) => {
+                    let resp = mint.pubkeys();
+                    serde_json::to_value(resp).unwrap_or_else(|e| {
+                        serde_json::json!({"error": format!("serialization error: {e}")})
+                    })
+                }
+                None => serde_json::json!({"error": "CDK mint not available"}),
+            }
+        }
+        "get_keyset_keys" => {
+            match &handler.cdk_mint {
+                Some(mint) => {
+                    let keyset_id_str = match params.get("keyset_id").and_then(|v| v.as_str()) {
+                        Some(s) => s,
+                        None => return serde_json::json!({"error": "missing required param: keyset_id"}),
+                    };
+                    let keyset_id = match keyset_id_str.parse::<cdk_common::nuts::Id>() {
+                        Ok(id) => id,
+                        Err(e) => return serde_json::json!({"error": format!("invalid keyset_id: {e}")}),
+                    };
+                    match mint.keyset_pubkeys(&keyset_id) {
+                        Ok(resp) => serde_json::to_value(resp).unwrap_or_else(|e| {
+                            serde_json::json!({"error": format!("serialization error: {e}")})
+                        }),
+                        Err(err) => serde_json::json!({"error": format!("{err:#}")}),
+                    }
+                }
+                None => serde_json::json!({"error": "CDK mint not available"}),
+            }
+        }
+        "mint_tokens" => {
+            match &handler.cdk_mint {
+                Some(mint) => {
+                    // Deserialize as MintRequest<String> then convert to MintRequest<QuoteId>
+                    match serde_json::from_value::<cdk_common::nuts::MintRequest<String>>(params) {
+                        Ok(req_str) => {
+                            match cdk_common::nuts::MintRequest::<cdk::mint::QuoteId>::try_from(req_str) {
+                                Ok(req) => {
+                                    match mint.process_mint_request(cdk::mint::MintInput::Single(req)).await {
+                                        Ok(resp) => serde_json::to_value(resp).unwrap_or_else(|e| {
+                                            serde_json::json!({"error": format!("serialization error: {e}")})
+                                        }),
+                                        Err(err) => serde_json::json!({"error": format!("{err:#}")}),
+                                    }
+                                }
+                                Err(err) => serde_json::json!({"error": format!("invalid quote_id: {err}")}),
+                            }
+                        }
+                        Err(err) => serde_json::json!({"error": format!("invalid params: {err}")}),
+                    }
+                }
+                None => serde_json::json!({"error": "CDK mint not available"}),
+            }
+        }
+        "swap" => {
+            match &handler.cdk_mint {
+                Some(mint) => {
+                    match serde_json::from_value::<cdk_common::nuts::SwapRequest>(params) {
+                        Ok(req) => {
+                            match mint.process_swap_request(req).await {
+                                Ok(resp) => serde_json::to_value(resp).unwrap_or_else(|e| {
+                                    serde_json::json!({"error": format!("serialization error: {e}")})
+                                }),
+                                Err(err) => serde_json::json!({"error": format!("{err:#}")}),
+                            }
+                        }
+                        Err(err) => serde_json::json!({"error": format!("invalid params: {err}")}),
+                    }
+                }
+                None => serde_json::json!({"error": "CDK mint not available"}),
+            }
+        }
+        "get_mint_quote" => {
+            match &handler.cdk_mint {
+                Some(mint) => {
+                    let quote_id_str = match params.get("quote_id").and_then(|v| v.as_str()) {
+                        Some(s) => s,
+                        None => return serde_json::json!({"error": "missing required param: quote_id"}),
+                    };
+                    let quote_id = match cdk::mint::QuoteId::from_str(quote_id_str) {
+                        Ok(id) => id,
+                        Err(e) => return serde_json::json!({"error": format!("invalid quote_id: {e}")}),
+                    };
+                    match mint.check_mint_quote(&quote_id).await {
+                        Ok(resp) => serde_json::to_value(resp).unwrap_or_else(|e| {
+                            serde_json::json!({"error": format!("serialization error: {e}")})
+                        }),
+                        Err(err) => serde_json::json!({"error": format!("{err:#}")}),
+                    }
+                }
+                None => serde_json::json!({"error": "CDK mint not available"}),
             }
         }
         other => {

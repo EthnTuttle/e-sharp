@@ -5,8 +5,8 @@ use tokio::sync::mpsc as tokio_mpsc;
 
 use refiner_fire::{ForgeEvent, ForgeView, KeysetPhase, KeysetState, Tier, TrancheInfo, WalletSnapshot};
 
-use crate::config::{ForgeConfig, MintTransport};
-use crate::mint_transport::{HttpMintTransport, MintTransportClient};
+use crate::config::ForgeConfig;
+use crate::mint_transport::{IrohMintTransport, MintTransportClient};
 use crate::translator::TranslatorStatus;
 use crate::ui;
 use crate::ui::cashout_view::MeltForm;
@@ -102,7 +102,6 @@ pub struct ForgeApp {
     wallet_cmd_tx: tokio_mpsc::UnboundedSender<WalletCommand>,
 
     /// Shared state from the pair service (Iroh endpoint for mobile pairing).
-    #[cfg(feature = "iroh-transport")]
     pair_service: Option<std::sync::Arc<crate::pair_service::PairServiceState>>,
 
     /// Tokio runtime handle for the background task.
@@ -129,31 +128,29 @@ impl ForgeApp {
         let config = ForgeConfig::load();
         let settings_form = SettingsForm::from_config(&config);
 
-        // Determine mint URL: env var > forge config > legacy forge.toml > default
-        let mint_url = resolve_mint_url(&config);
-
-        // Construct the appropriate transport based on config
-        let transport: Box<dyn MintTransportClient> = match config.transport {
-            MintTransport::Http => {
-                Box::new(HttpMintTransport::new(&mint_url))
-            }
-            MintTransport::Iroh => {
-                #[cfg(feature = "iroh-transport")]
-                {
-                    use crate::mint_transport::IrohMintTransport;
-                    let node_id_str = config.mint_node_id.as_deref().unwrap_or("");
-                    match IrohMintTransport::parse_node_id(node_id_str) {
-                        Ok(endpoint_id) => Box::new(IrohMintTransport::new(endpoint_id)),
-                        Err(e) => {
-                            tracing::warn!("Invalid Iroh node ID ({}), falling back to HTTP", e);
-                            Box::new(HttpMintTransport::new(&mint_url))
-                        }
-                    }
+        // Construct IrohMintTransport from config.mint_node_id
+        let transport: Box<dyn MintTransportClient> = if config.mint_node_id.is_empty() {
+            tracing::warn!("No mint_node_id configured — wallet task will fail to connect");
+            // Still construct a transport with a dummy ID; it will error on first RPC call.
+            // This lets the UI render the settings page so the user can configure it.
+            // Use a zeroed-out node ID as placeholder.
+            let placeholder = "0000000000000000000000000000000000000000000000000000000000000000";
+            match IrohMintTransport::parse_node_id(placeholder) {
+                Ok(endpoint_id) => Box::new(IrohMintTransport::new(endpoint_id, String::new())),
+                Err(_) => {
+                    // This shouldn't happen with a valid hex string, but handle it gracefully
+                    panic!("Failed to parse placeholder node ID");
                 }
-                #[cfg(not(feature = "iroh-transport"))]
-                {
-                    tracing::warn!("Iroh transport selected but feature not enabled, falling back to HTTP");
-                    Box::new(HttpMintTransport::new(&mint_url))
+            }
+        } else {
+            match IrohMintTransport::parse_node_id(&config.mint_node_id) {
+                Ok(endpoint_id) => Box::new(IrohMintTransport::new(endpoint_id, config.mint_node_id.clone())),
+                Err(e) => {
+                    tracing::error!("Invalid mint_node_id in config: {}", e);
+                    // Same placeholder approach
+                    let placeholder = "0000000000000000000000000000000000000000000000000000000000000000";
+                    let endpoint_id = IrohMintTransport::parse_node_id(placeholder).unwrap();
+                    Box::new(IrohMintTransport::new(endpoint_id, String::new()))
                 }
             }
         };
@@ -175,9 +172,8 @@ impl ForgeApp {
         ));
 
         // Start pair service (Iroh endpoint for mobile pairing)
-        #[cfg(feature = "iroh-transport")]
         let pair_service = {
-            match runtime.block_on(crate::pair_service::start_pair_service()) {
+            match runtime.block_on(crate::pair_service::start_pair_service(&config.mint_node_id)) {
                 Ok(state) => {
                     tracing::info!(node_id = %state.node_id, "Pair service started");
                     Some(state)
@@ -209,7 +205,6 @@ impl ForgeApp {
             confirm_melt: ConfirmMeltState::default(),
             event_rx,
             wallet_cmd_tx: cmd_tx,
-            #[cfg(feature = "iroh-transport")]
             pair_service,
             _runtime: runtime,
         }
@@ -468,10 +463,7 @@ impl eframe::App for ForgeApp {
                     ui::translator_view::render(ui, &self.translator_status, self.wallet_hpub.as_deref(), &mut self.translator_form);
                 }
                 ActiveTab::PairMobile => {
-                    #[cfg(feature = "iroh-transport")]
-                    ui::pair_view::render(ui, &mut self.pair_form, self.config.mint_node_id.as_deref(), self.pair_service.as_ref());
-                    #[cfg(not(feature = "iroh-transport"))]
-                    ui::pair_view::render(ui, &mut self.pair_form, self.config.mint_node_id.as_deref());
+                    ui::pair_view::render(ui, &mut self.pair_form, &self.config.mint_node_id, self.pair_service.as_ref());
                 }
                 ActiveTab::Settings => {
                     ui::settings_view::render(ui, &mut self.settings_form, self.wallet_hpub.as_deref());
@@ -660,40 +652,4 @@ fn tier_from_index(index: usize) -> Tier {
         5 => Tier::Ruby,
         _ => Tier::Firstfruit,
     }
-}
-
-/// Resolve mint URL from environment, forge config, legacy forge.toml, or default.
-fn resolve_mint_url(config: &ForgeConfig) -> String {
-    // Check env var first (highest priority)
-    if let Ok(url) = std::env::var("EHASH_MINT_URL") {
-        return url;
-    }
-
-    // Use the persisted JSON config if mint_url is non-empty and non-default-looking
-    if !config.mint_url.is_empty() {
-        return config.mint_url.clone();
-    }
-
-    // Legacy: try reading from forge.toml
-    if let Ok(config_dir) = ehash_cli::wallet::config_dir() {
-        let config_path = config_dir.join("forge.toml");
-        if config_path.exists() {
-            if let Ok(contents) = std::fs::read_to_string(&config_path) {
-                for line in contents.lines() {
-                    let trimmed = line.trim();
-                    if trimmed.starts_with("mint_url") {
-                        if let Some(val) = trimmed.split('=').nth(1) {
-                            let url = val.trim().trim_matches('"').trim_matches('\'');
-                            if !url.is_empty() {
-                                return url.to_string();
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Default
-    "http://127.0.0.1:8092".to_string()
 }

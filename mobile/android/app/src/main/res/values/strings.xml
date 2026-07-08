@@ -363,4 +363,6 @@
     <string name="shares_label_detail">Shares</string>
     <string name="uptime_value">%1$s</string>
     <string name="fan_label">Fan</string>
+    <string name="wallet_repair_needed">Re-pair needed</string>
+    <string name="wallet_repair_description">Your pairing doesn\'t include mint connection info. Generate a new QR code from your forge and scan it to enable wallet features.</string>
 </resources>

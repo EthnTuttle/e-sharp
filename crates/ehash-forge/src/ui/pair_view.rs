@@ -7,7 +7,6 @@ use eframe::egui;
 use crate::ui::theme;
 
 /// State for the pair mobile view.
-#[cfg_attr(not(feature = "iroh-transport"), allow(dead_code))]
 pub struct PairForm {
     /// The generated pairing URI string.
     pub qr_uri: Option<String>,
@@ -38,7 +37,6 @@ impl Default for PairForm {
 
 /// Generate a pair token via the admission policy (registered for validation),
 /// or fall back to a random token if no service is available.
-#[cfg(feature = "iroh-transport")]
 fn generate_pair_token(pair_service: Option<&std::sync::Arc<crate::pair_service::PairServiceState>>) -> String {
     if let Some(service) = pair_service {
         // Use a blocking call since we're on the UI thread and this is fast (just RNG + insert)
@@ -55,17 +53,16 @@ fn generate_pair_token(pair_service: Option<&std::sync::Arc<crate::pair_service:
 }
 
 /// Build the ehash connect URI.
-#[cfg(feature = "iroh-transport")]
-fn build_connect_uri(node_ticket: &str, pair_token: &str, mint_node_id: Option<&str>) -> String {
+fn build_connect_uri(node_ticket: &str, pair_token: &str, mint_node_id: &str) -> String {
     let base = format!("ehash://connect?ticket={}&pair={}", node_ticket, pair_token);
-    match mint_node_id {
-        Some(mint) if !mint.is_empty() => format!("{}&mint={}", base, mint),
-        _ => base,
+    if !mint_node_id.is_empty() {
+        format!("{}&mint={}", base, mint_node_id)
+    } else {
+        base
     }
 }
 
 /// Generate a QR code as an egui ColorImage.
-#[cfg(feature = "iroh-transport")]
 fn qr_to_image(data: &str) -> Option<egui::ColorImage> {
     use qrcode::QrCode;
 
@@ -101,9 +98,8 @@ fn qr_to_image(data: &str) -> Option<egui::ColorImage> {
 
 /// Generate pairing data using the live pair service (for registered tokens)
 /// or falling back to key-file identity.
-#[cfg(feature = "iroh-transport")]
 fn generate_pairing(
-    mint_node_id: Option<&str>,
+    mint_node_id: &str,
     pair_service: Option<&std::sync::Arc<crate::pair_service::PairServiceState>>,
 ) -> Result<(String, String, String), String> {
     // Get the node ID from the running pair service (preferred) or from the key file
@@ -123,7 +119,7 @@ fn generate_pairing(
 }
 
 /// Get the config directory for forge's Iroh identity key.
-#[cfg(feature = "iroh-transport")]
+#[allow(dead_code)]
 fn forge_iroh_config_dir() -> std::path::PathBuf {
     directories::BaseDirs::new()
         .map(|d| d.config_dir().to_path_buf())
@@ -136,18 +132,22 @@ fn forge_iroh_config_dir() -> std::path::PathBuf {
 
 /// Render the pair mobile view.
 ///
-/// `mint_node_id` is the optional mint Iroh node ID from forge's settings.
-#[cfg(feature = "iroh-transport")]
+/// `mint_node_id` is the mint's Iroh node ID from forge's settings.
 pub fn render(
     ui: &mut egui::Ui,
     form: &mut PairForm,
-    mint_node_id: Option<&str>,
+    mint_node_id: &str,
     pair_service: Option<&std::sync::Arc<crate::pair_service::PairServiceState>>,
 ) {
     ui.heading("Pair Mobile");
     ui.add_space(8.0);
     ui.label("Scan this QR code with the ehash companion app to pair your mobile device.");
     ui.add_space(12.0);
+
+    if mint_node_id.is_empty() {
+        ui.colored_label(egui::Color32::from_rgb(200, 150, 0), "Configure a Mint Node ID in Settings before pairing.");
+        return;
+    }
 
     // Generate button (or regenerate)
     let label = if form.qr_uri.is_some() {
@@ -252,16 +252,4 @@ pub fn render(
         ui.add_space(12.0);
         ui.weak("This token is single-use. Regenerate if pairing fails.");
     }
-}
-
-/// Fallback render when iroh-transport feature is not enabled.
-#[cfg(not(feature = "iroh-transport"))]
-pub fn render(ui: &mut egui::Ui, _form: &mut PairForm, _mint_node_id: Option<&str>) {
-    ui.heading("Pair Mobile");
-    ui.add_space(8.0);
-    ui.colored_label(
-        theme::WARNING,
-        "Mobile pairing requires the 'iroh-transport' feature.\n\
-         Rebuild with: cargo build --features iroh-transport",
-    );
 }
