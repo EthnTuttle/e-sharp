@@ -96,11 +96,16 @@ class ConfigureViewModel(application: Application) : AndroidViewModel(applicatio
         updateDeviceStatus(index, DeviceConfigStatus.Configuring)
 
         // Step 1: Update stratum settings to point to our Translator
+        val username = "$hpub.${device.hostname}"
         val settings = mapOf<String, Any>(
             "stratumURL" to translatorIp,
             "stratumPort" to translatorPort,
-            "stratumUser" to "$hpub.${device.hostname}",
+            "stratumUser" to username,
             "stratumPassword" to "x",
+            "fallbackStratumURL" to translatorIp,
+            "fallbackStratumPort" to translatorPort,
+            "fallbackStratumUser" to username,
+            "isUsingFallbackStratum" to false,
         )
 
         val updateResult = apiClient.updateSettings(device.ip, device.port, settings)

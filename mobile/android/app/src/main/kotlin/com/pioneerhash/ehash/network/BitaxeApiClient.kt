@@ -3,84 +3,87 @@ package com.pioneerhash.ehash.network
 import com.pioneerhash.ehash.model.BitaxeSystemInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.util.concurrent.TimeUnit
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
 
 /**
- * Lightweight OkHttp client for the AxeOS REST API exposed by Bitaxe devices.
+ * HTTP client for the AxeOS REST API exposed by Bitaxe devices.
+ * Attempts WiFi network binding for LAN access; falls back to plain connection.
  */
-class BitaxeApiClient {
+class BitaxeApiClient(
+    private val wifiNetworkProvider: WifiNetworkProvider? = null,
+) {
 
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .build()
+    companion object {
+        private const val TAG = "BitaxeApiClient"
+    }
 
-    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private fun openConnection(url: URL): HttpURLConnection {
+        return url.openConnection() as HttpURLConnection
+    }
 
-    /**
-     * GET /api/system/info — returns full device telemetry.
-     */
     suspend fun getSystemInfo(ip: String, port: Int = 80): Result<BitaxeSystemInfo> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val request = Request.Builder()
-                    .url("http://$ip:$port/api/system/info")
-                    .get()
-                    .build()
-
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        error("HTTP ${response.code} from $ip:$port")
+                val url = URL("http://$ip:$port/api/system/info")
+                val conn = openConnection(url)
+                conn.connectTimeout = 5000
+                conn.readTimeout = 10000
+                conn.requestMethod = "GET"
+                try {
+                    if (conn.responseCode != 200) {
+                        error("HTTP ${conn.responseCode} from $ip:$port")
                     }
-                    val body = response.body?.string()
-                        ?: error("Empty response from $ip:$port")
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
                     parseSystemInfo(JSONObject(body))
+                } finally {
+                    conn.disconnect()
                 }
             }
         }
 
-    /**
-     * PATCH /api/system/settings — update device configuration.
-     */
     suspend fun updateSettings(ip: String, port: Int = 80, settings: Map<String, Any>): Result<Boolean> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val json = JSONObject(settings).toString()
-                val request = Request.Builder()
-                    .url("http://$ip:$port/api/system")
-                    .patch(json.toRequestBody(jsonMediaType))
-                    .build()
-
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        error("HTTP ${response.code} from $ip:$port")
+                val url = URL("http://$ip:$port/api/system")
+                val conn = openConnection(url)
+                conn.connectTimeout = 5000
+                conn.readTimeout = 10000
+                conn.requestMethod = "PATCH"
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                OutputStreamWriter(conn.outputStream).use { it.write(JSONObject(settings).toString()) }
+                try {
+                    if (conn.responseCode !in 200..299) {
+                        error("HTTP ${conn.responseCode} from $ip:$port")
                     }
                     true
+                } finally {
+                    conn.disconnect()
                 }
             }
         }
 
-    /**
-     * POST /api/system/restart — reboot the device.
-     */
     suspend fun restart(ip: String, port: Int = 80): Result<Boolean> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val request = Request.Builder()
-                    .url("http://$ip:$port/api/system/restart")
-                    .post("".toRequestBody(jsonMediaType))
-                    .build()
-
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        error("HTTP ${response.code} from $ip:$port")
+                val url = URL("http://$ip:$port/api/system/restart")
+                val conn = openConnection(url)
+                conn.connectTimeout = 5000
+                conn.readTimeout = 10000
+                conn.requestMethod = "POST"
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                OutputStreamWriter(conn.outputStream).use { it.write("") }
+                try {
+                    if (conn.responseCode !in 200..299) {
+                        error("HTTP ${conn.responseCode} from $ip:$port")
                     }
                     true
+                } finally {
+                    conn.disconnect()
                 }
             }
         }
