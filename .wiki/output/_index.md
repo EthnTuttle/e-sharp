@@ -2,12 +2,13 @@
 
 > Generated artifacts (playbooks, reports, summaries).
 
-Last updated: 2026-07-07 (plan: Boltz autoswap hashboard)
+Last updated: 2026-07-08 (plan: dynamic tranche UI + multi-mint wallet)
 
 ## Contents
 
 | File | Summary | Tags | Updated |
 |------|---------|------|---------|
+| [plan-dynamic-tranche-ui-multi-mint-2026-07-08.md](plan-dynamic-tranche-ui-multi-mint-2026-07-08.md) | Plan: dynamic tranche UI for forge desktop and mobile — remove hardcoded tier enum, dual-transport MintConnection trait (HTTP + Iroh), per-mint data model, fully data-driven rendering of N tranches from mint config. 7 phases, 4 decisions, 10 articles consulted. | plan, tranche, ui, dynamic, multi-mint, wallet, forge, mobile, transport | 2026-07-08 |
 | [plan-boltz-autoswap-hashboard-2026-07-07.md](plan-boltz-autoswap-hashboard-2026-07-07.md) | Plan: integrate Boltz manual swaps into ehash-mint (boltz-rust crate, HTTP endpoints) + Hashboard GUI (Lightning > Liquidity tab). 6 phases, 4 decisions, 9 articles consulted. | plan, boltz, swap, liquidity, ldk, hashboard, gui | 2026-07-07 |
 | [plan-lnurl-barkd-backend-2026-06-27.md](plan-lnurl-barkd-backend-2026-06-27.md) | Plan: swap LNURL invoice generation to barkd Lightning receives — pool payouts arrive as VTXOs, keyset trigger via WS events, LDK stays for melt payouts. 6 phases, 5 decisions, 12 articles consulted. | plan, lnurl, barkd, ark, vtxo, lightning-receive, keyset-lifecycle | 2026-06-27 |
 | [plan-operators-manual-user-guide-2026-06-23.md](plan-operators-manual-user-guide-2026-06-23.md) | Plan: two documentation artifacts — operators manual (deployment/config/security/monitoring) and user guide (miner setup/CLI/GUI/token lifecycle). 5 phases, 4 decisions, 12 wiki articles consulted. | plan, documentation, operators-manual, user-guide | 2026-06-23 |
