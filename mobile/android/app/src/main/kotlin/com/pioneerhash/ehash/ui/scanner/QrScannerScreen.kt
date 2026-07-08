@@ -179,13 +179,15 @@ private fun CameraPreviewWithAnalysis(onQrScanned: (String) -> Unit) {
  * Decode a QR code from a CameraX ImageProxy using ZXing.
  */
 private fun decodeQrFromImage(imageProxy: ImageProxy): String? {
-    val buffer: ByteBuffer = imageProxy.planes[0].buffer
+    val plane = imageProxy.planes[0]
+    val buffer: ByteBuffer = plane.buffer
     val bytes = ByteArray(buffer.remaining())
     buffer.get(bytes)
+    val rowStride = plane.rowStride
 
     val source = PlanarYUVLuminanceSource(
         bytes,
-        imageProxy.width,
+        rowStride,
         imageProxy.height,
         0,
         0,

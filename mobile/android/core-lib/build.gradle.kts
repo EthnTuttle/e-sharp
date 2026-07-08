@@ -28,6 +28,6 @@ android {
 }
 
 dependencies {
-    implementation(libs.jna)
+    implementation(libs.jna) { artifact { type = "aar" } }
     implementation(libs.kotlinx.coroutines)
 }

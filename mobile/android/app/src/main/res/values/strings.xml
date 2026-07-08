@@ -7,12 +7,31 @@
     <string name="scanning_message">Scanning for Bitaxe miners on your network…</string>
     <string name="no_devices_message">No devices found.</string>
     <string name="no_devices_hint">Make sure you\'re on the same WiFi network as your Bitaxe.</string>
+    <string name="vpn_blocking_hint">Your VPN is blocking local network access. Add e# to your VPN\'s split tunneling (excluded apps) to allow LAN connections.</string>
     <string name="empty_state_message">Tap refresh to scan for miners.</string>
+    <string name="find_bitaxe_title">Find Your Bitaxe</string>
+    <string name="find_bitaxe_hint">How would you like to connect to your miner?</string>
+    <string name="scan_network">Scan Network</string>
+    <string name="scan_network_hint">Search for Bitaxe miners on your local WiFi</string>
+    <string name="enter_ip">Enter IP Address</string>
+    <string name="enter_ip_hint">Connect directly if you know the IP</string>
+    <string name="skip_to_wallet">Skip — set up wallet only</string>
     <string name="hashrate_label">Hashrate</string>
     <string name="temp_label">Temp</string>
     <string name="temp_value">%.1f°C</string>
     <string name="best_diff_label">Best</string>
     <string name="pool_label">Pool: %1$s</string>
+    <!-- Quick Configure -->
+    <string name="configure_for_me_title">Not mining for you</string>
+    <string name="configure_for_me_hint">This Bitaxe isn\'t configured with your wallet. Tap below to claim it.</string>
+    <string name="configure_for_me_button">Mine for Me</string>
+
+    <!-- Device Config Status -->
+    <string name="config_status_mine">Mining for you</string>
+    <string name="config_status_other_hpub">Other e# user</string>
+    <string name="config_status_external">External pool</string>
+    <string name="config_status_unconfigured">Not configured</string>
+
     <string name="manual_ip_title">Add Device Manually</string>
     <string name="manual_ip_hint">IP address (e.g. 192.168.1.42)</string>
     <string name="connect">Connect</string>
@@ -55,12 +74,12 @@
     <string name="retry">Retry</string>
     <string name="done">Done</string>
 
-    <!-- Daemon Pairing -->
-    <string name="pairing_title">Pair with Daemon</string>
-    <string name="pairing_prompt">Pair with your ehash daemon</string>
-    <string name="pairing_hint">Scan the QR code shown on your ehash daemon to link this device.</string>
-    <string name="scan_daemon_qr">Scan Daemon QR</string>
-    <string name="pairing_connecting">Connecting to daemon…</string>
+    <!-- Mint Pairing -->
+    <string name="pairing_title">Connect to Mint</string>
+    <string name="pairing_prompt">Connect to your ehash mint</string>
+    <string name="pairing_hint">Scan the QR code shown on ehash-forge to link this device to your mint.</string>
+    <string name="scan_daemon_qr">Scan Forge QR</string>
+    <string name="pairing_connecting">Connecting to mint…</string>
     <string name="pairing_success">Paired successfully!</string>
     <string name="pairing_success_detail">Connected to %1$s</string>
     <string name="pairing_error">Pairing Failed</string>
@@ -91,7 +110,7 @@
     <string name="tranche_entry">#%1$d (%2$s)</string>
 
     <!-- Log Viewer -->
-    <string name="logs_title">Daemon Logs</string>
+    <string name="logs_title">Mint Logs</string>
     <string name="logs_button">Logs</string>
     <string name="log_filter_all">All</string>
     <string name="log_filter_info">Info</string>
@@ -100,6 +119,7 @@
 
     <!-- Bottom Navigation -->
     <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_mining">Mining</string>
     <string name="nav_wallet">Wallet</string>
     <string name="nav_settings">Settings</string>
     <string name="settings_placeholder">Settings coming soon</string>
@@ -180,11 +200,11 @@
     <string name="notification_melt_deadline_body">%1$d e# tokens expire in %2$s. Melt now to avoid loss.</string>
 
     <!-- Settings -->
-    <string name="settings_daemon_section">Paired Daemon</string>
-    <string name="settings_no_daemon">No daemon paired</string>
+    <string name="settings_daemon_section">Paired Mint</string>
+    <string name="settings_no_daemon">No mint paired</string>
     <string name="settings_unpair">Unpair</string>
-    <string name="settings_unpair_title">Unpair Daemon</string>
-    <string name="settings_unpair_confirm">Are you sure you want to unpair from this daemon? You will need to scan the QR code again to reconnect.</string>
+    <string name="settings_unpair_title">Unpair Mint</string>
+    <string name="settings_unpair_confirm">Are you sure you want to unpair from this mint? You will need to scan the QR code again to reconnect.</string>
     <string name="settings_auto_melt_section">Auto-Melt</string>
     <string name="settings_worker_section">Worker Name</string>
     <string name="settings_worker_template_label">Worker name template</string>
@@ -198,17 +218,58 @@
     <string name="settings_app_version">App version</string>
     <string name="settings_reset_app">Reset App</string>
     <string name="settings_reset_title">Reset App</string>
-    <string name="settings_reset_confirm">This will erase all app data including daemon pairing, wallet settings, and preferences. This cannot be undone.</string>
+    <string name="settings_reset_confirm">This will erase all app data including mint pairing, wallet settings, and preferences. This cannot be undone.</string>
 
     <!-- Error States -->
     <string name="error_device_unreachable_title">%1$s unreachable</string>
     <string name="error_device_unreachable_hint">Check that the device is powered on and connected to WiFi.</string>
     <string name="error_wifi_disconnected">WiFi disconnected. Mining devices may not be reachable.</string>
-    <string name="error_daemon_disconnected_title">Daemon Disconnected</string>
+    <string name="error_daemon_disconnected_title">Mint Disconnected</string>
     <string name="error_daemon_disconnected_hint">Attempting to reconnect...</string>
     <string name="error_offline_balance">Balance may be outdated</string>
+
+    <!-- Mint Connection -->
+    <string name="mint_connect_title">Connect to Mint</string>
+    <string name="mint_connect_hint">Scan your mint\'s QR code or enter the connection info to get started</string>
+    <string name="mint_connect_scan">Scan QR Code</string>
+    <string name="mint_connect_manual">Enter Manually</string>
+
+    <!-- Mining Setup -->
+    <string name="mining_setup_required">Connect to an ehash mint to monitor your miners</string>
+    <string name="mining_setup_button">Setup Mining</string>
+
+    <!-- Local Miners on Mining Tab -->
+    <string name="local_miners_title">Miners on Network</string>
+    <string name="local_miner_current_pool">Currently: %1$s</string>
+    <string name="daemon_setup_card_title">Connect to Mint</string>
+    <string name="daemon_setup_card_hint">Pair with your ehash mint for pool stats and token earnings.</string>
+
+    <!-- Settings: Mining Hardware -->
+    <string name="settings_mining_section">Mining Hardware</string>
+    <string name="settings_setup_miners">Setup Miners</string>
+    <string name="settings_manage_miners">Manage Miners</string>
 
     <!-- Translator Disconnected -->
     <string name="translator_disconnected_title">Translator Disconnected</string>
     <string name="translator_disconnected_message">Lost connection to the ehash Translator. Mining may have stopped.</string>
+
+    <!-- Bitaxe Detail -->
+    <string name="bitaxe_detail_title">Bitaxe Settings</string>
+    <string name="stratum_url_label">Stratum URL</string>
+    <string name="stratum_port_label">Stratum Port</string>
+    <string name="stratum_user_label">Stratum User</string>
+    <string name="stratum_password_label">Password</string>
+    <string name="frequency_label">Frequency (MHz)</string>
+    <string name="core_voltage_label">Core Voltage (mV)</string>
+    <string name="fan_speed_label">Fan Speed (%)</string>
+    <string name="use_my_hpub">Use my hpub</string>
+    <string name="save_and_restart">Save &amp; Restart</string>
+    <string name="saving_settings">Saving…</string>
+    <string name="save_success">Settings saved. Device restarting…</string>
+    <string name="save_failed">Failed to save: %1$s</string>
+    <string name="power_label">Power</string>
+    <string name="power_value">%.1f W</string>
+    <string name="shares_label_detail">Shares</string>
+    <string name="uptime_value">%1$s</string>
+    <string name="fan_label">Fan</string>
 </resources>

@@ -1,5 +1,5 @@
 //! Translator view — monitor ehash-translator.service status and logs,
-//! and manage JDC pairing via `ehash-pair://` invitation URIs.
+//! and manage JDC pairing via `ehash://connect` invitation URIs.
 
 use eframe::egui;
 
@@ -94,7 +94,7 @@ pub fn render(
     let mut pair_clicked = false;
     ui.horizontal(|ui| {
         let text_edit = egui::TextEdit::singleline(&mut form.invitation_uri)
-            .hint_text("ehash-pair://<node_id>/<token>/<pubkey>")
+            .hint_text("ehash://connect?ticket=<node_id>&pair=<token>&pubkey=<pubkey>")
             .desired_width(ui.available_width() - 60.0);
         ui.add(text_edit);
         pair_clicked = ui.button("Pair").clicked();
@@ -158,10 +158,58 @@ fn handle_pair_action(form: &mut TranslatorForm) {
     }
 }
 
-/// Parse an `ehash-pair://` invitation URI into (node_id, pair_token, authority_pubkey).
+/// Parse an `ehash://connect` invitation URI into (node_id, pair_token, authority_pubkey).
+///
+/// Accepts the standard format: `ehash://connect?ticket=<node_id>&pair=<token>&pubkey=<pubkey>`
+/// Also accepts the legacy `ehash-pair://<node_id>/<token>/<pubkey>` format as a fallback.
 ///
 /// Mirrors the logic from the translator config and JDC iroh_admin modules.
 fn parse_invitation_uri(uri: &str) -> Result<(String, String, String), String> {
+    // Try standard ehash://connect format first
+    if uri.starts_with("ehash://connect") {
+        return parse_standard_uri(uri);
+    }
+
+    // Legacy fallback: ehash-pair://<node_id>/<token>/<pubkey>
+    if uri.starts_with("ehash-pair://") {
+        return parse_legacy_uri(uri);
+    }
+
+    Err("URI must start with ehash://connect or ehash-pair://".to_string())
+}
+
+/// Parse the standard `ehash://connect?ticket=...&pair=...&pubkey=...` format.
+fn parse_standard_uri(uri: &str) -> Result<(String, String, String), String> {
+    let query_start = uri.find('?').ok_or_else(|| {
+        "ehash://connect URI missing query parameters".to_string()
+    })?;
+    let query = &uri[query_start + 1..];
+
+    let mut ticket = None;
+    let mut pair = None;
+    let mut pubkey = None;
+
+    for param in query.split('&') {
+        if let Some((key, value)) = param.split_once('=') {
+            match key {
+                "ticket" => ticket = Some(value.to_string()),
+                "pair" => pair = Some(value.to_string()),
+                "pubkey" => pubkey = Some(value.to_string()),
+                _ => {}
+            }
+        }
+    }
+
+    let node_id = ticket.ok_or_else(|| "missing 'ticket' query parameter".to_string())?;
+    let pair_token = pair.ok_or_else(|| "missing 'pair' query parameter".to_string())?;
+    let authority_pubkey = pubkey.ok_or_else(|| "missing 'pubkey' query parameter".to_string())?;
+
+    validate_parsed_fields(&node_id, &pair_token, &authority_pubkey)?;
+    Ok((node_id, pair_token, authority_pubkey))
+}
+
+/// Parse the legacy `ehash-pair://<node_id>/<token>/<pubkey>` format.
+fn parse_legacy_uri(uri: &str) -> Result<(String, String, String), String> {
     let stripped = uri
         .strip_prefix("ehash-pair://")
         .ok_or_else(|| "URI must start with ehash-pair://".to_string())?;
@@ -178,6 +226,16 @@ fn parse_invitation_uri(uri: &str) -> Result<(String, String, String), String> {
     let pair_token = parts[1].to_string();
     let authority_pubkey = parts[2].to_string();
 
+    validate_parsed_fields(&node_id, &pair_token, &authority_pubkey)?;
+    Ok((node_id, pair_token, authority_pubkey))
+}
+
+/// Validate the parsed node_id, pair_token, and authority_pubkey fields.
+fn validate_parsed_fields(
+    node_id: &str,
+    pair_token: &str,
+    authority_pubkey: &str,
+) -> Result<(), String> {
     if node_id.is_empty() {
         return Err("node_id cannot be empty".to_string());
     }
@@ -190,6 +248,5 @@ fn parse_invitation_uri(uri: &str) -> Result<(String, String, String), String> {
     if authority_pubkey.is_empty() {
         return Err("authority_pubkey cannot be empty".to_string());
     }
-
-    Ok((node_id, pair_token, authority_pubkey))
+    Ok(())
 }

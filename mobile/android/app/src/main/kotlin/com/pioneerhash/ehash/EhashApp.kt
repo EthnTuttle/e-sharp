@@ -2,8 +2,9 @@ package com.pioneerhash.ehash
 
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -23,6 +24,7 @@ import androidx.navigation.navArgument
 import com.pioneerhash.ehash.daemon.DaemonStore
 import com.pioneerhash.ehash.ui.configure.ConfigureScreen
 import com.pioneerhash.ehash.ui.dashboard.DashboardScreen
+import com.pioneerhash.ehash.ui.devices.BitaxeDetailScreen
 import com.pioneerhash.ehash.ui.devices.DeviceListScreen
 import com.pioneerhash.ehash.ui.devices.DeviceListViewModel
 import com.pioneerhash.ehash.ui.logviewer.LogViewerScreen
@@ -51,19 +53,18 @@ fun EhashApp() {
     val deviceListViewModel: DeviceListViewModel = viewModel()
     val context = LocalContext.current
 
-    // Check if daemon is already paired to determine start destination
+    // Wallet is always the start destination (wallet-first experience)
     val daemonStore = remember { DaemonStore(context) }
-    val destination = remember { if (daemonStore.isPaired()) "dashboard" else "devices" }
 
-    // Determine if we should show bottom nav (only on main paired screens)
+    // Determine if we should show bottom nav (only on main screens)
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
-    val bottomNavRoutes = listOf("dashboard", "wallet", "settings")
+    val bottomNavRoutes = listOf("wallet", "dashboard", "settings")
     val showBottomNav = currentRoute in bottomNavRoutes
 
     val bottomNavItems = listOf(
-        BottomNavItem("dashboard", R.string.nav_dashboard, Icons.Default.Home),
-        BottomNavItem("wallet", R.string.nav_wallet, Icons.Default.Home), // placeholder icon
+        BottomNavItem("wallet", R.string.nav_wallet, Icons.Default.Star),
+        BottomNavItem("dashboard", R.string.nav_mining, Icons.Default.Build),
         BottomNavItem("settings", R.string.nav_settings, Icons.Default.Settings),
     )
 
@@ -95,7 +96,7 @@ fun EhashApp() {
     ) { innerPadding ->
         NavHost(
             navController = navController,
-            startDestination = destination,
+            startDestination = "wallet",
             modifier = if (showBottomNav) Modifier.padding(innerPadding) else Modifier,
         ) {
             composable("devices") {
@@ -103,6 +104,31 @@ fun EhashApp() {
                     viewModel = deviceListViewModel,
                     onSetupTranslator = {
                         navController.navigate("translator-setup")
+                    },
+                    onSkipToWallet = {
+                        navController.navigate("wallet") {
+                            popUpTo("devices") { inclusive = true }
+                        }
+                    },
+                    onNavigateBack = {
+                        navController.popBackStack()
+                    },
+                )
+            }
+
+            composable("miner-setup") {
+                DeviceListScreen(
+                    viewModel = deviceListViewModel,
+                    onSetupTranslator = {
+                        navController.navigate("translator-setup")
+                    },
+                    onSkipToWallet = {
+                        navController.navigate("wallet") {
+                            popUpTo("miner-setup") { inclusive = true }
+                        }
+                    },
+                    onNavigateBack = {
+                        navController.popBackStack()
                     },
                 )
             }
@@ -211,6 +237,12 @@ fun EhashApp() {
                     onNavigateToLogs = {
                         navController.navigate("logs")
                     },
+                    onNavigateToMinerSetup = {
+                        navController.navigate("miner-setup")
+                    },
+                    onNavigateToDevice = { ip, port ->
+                        navController.navigate("bitaxe-detail/$ip/$port")
+                    },
                 )
             }
 
@@ -222,7 +254,23 @@ fun EhashApp() {
                 )
             }
 
-            // Wallet screen
+            composable(
+                route = "bitaxe-detail/{ip}/{port}",
+                arguments = listOf(
+                    navArgument("ip") { type = NavType.StringType },
+                    navArgument("port") { type = NavType.IntType },
+                ),
+            ) { backStackEntry ->
+                val ip = backStackEntry.arguments?.getString("ip") ?: ""
+                val port = backStackEntry.arguments?.getInt("port") ?: 80
+                BitaxeDetailScreen(
+                    ip = ip,
+                    port = port,
+                    onNavigateBack = { navController.popBackStack() },
+                )
+            }
+
+            // Wallet screen (primary destination)
             composable("wallet") {
                 WalletScreen(
                     onNavigateToMelt = { keysetId ->
@@ -230,6 +278,12 @@ fun EhashApp() {
                     },
                     onNavigateToBackup = {
                         navController.navigate("backup")
+                    },
+                    onConnectMint = {
+                        navController.navigate("pairing")
+                    },
+                    onEnterMintManually = {
+                        navController.navigate("pairing")
                     },
                 )
             }
@@ -262,14 +316,17 @@ fun EhashApp() {
             composable("settings") {
                 SettingsScreen(
                     onUnpaired = {
-                        navController.navigate("devices") {
+                        navController.navigate("wallet") {
                             popUpTo(0) { inclusive = true }
                         }
                     },
                     onReset = {
-                        navController.navigate("devices") {
+                        navController.navigate("wallet") {
                             popUpTo(0) { inclusive = true }
                         }
+                    },
+                    onNavigateToMinerSetup = {
+                        navController.navigate("miner-setup")
                     },
                 )
             }

@@ -1,11 +1,13 @@
 package com.pioneerhash.ehash.ui.configure
 
+import android.app.Application
 import android.util.Log
-import androidx.lifecycle.ViewModel
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.pioneerhash.ehash.daemon.EhashRustBridge
+import com.pioneerhash.ehash.crypto.HpubKeyManager
 import com.pioneerhash.ehash.model.BitaxeDevice
 import com.pioneerhash.ehash.network.BitaxeApiClient
+import com.pioneerhash.ehash.network.WifiNetworkProvider
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -35,7 +37,7 @@ data class ConfigureUiState(
     val isConfigureAllInProgress: Boolean = false,
 )
 
-class ConfigureViewModel : ViewModel() {
+class ConfigureViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         private const val TAG = "ConfigureVM"
@@ -43,8 +45,9 @@ class ConfigureViewModel : ViewModel() {
         private const val MAX_POLL_ATTEMPTS = 15
     }
 
-    private val apiClient = BitaxeApiClient()
-    private val hpub: String by lazy { EhashRustBridge.generateHpub() }
+    private val wifiNetworkProvider = WifiNetworkProvider(application.applicationContext)
+    private val apiClient = BitaxeApiClient(wifiNetworkProvider)
+    private val hpub: String by lazy { HpubKeyManager(application.applicationContext).getOrCreateHpub() }
 
     private val _uiState = MutableStateFlow(ConfigureUiState())
     val uiState: StateFlow<ConfigureUiState> = _uiState.asStateFlow()

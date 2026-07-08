@@ -32,7 +32,7 @@ object EhashRustBridge {
     suspend fun discoverTranslator(timeoutMs: Long): TranslatorInfo? {
         return try {
             com.pioneerhash.ehash.core.discoverTranslator(timeoutMs.toUInt())
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             null
         }
     }
@@ -54,7 +54,7 @@ object EhashRustBridge {
     fun parseConnectQr(qrString: String): Result<ConnectPayload> {
         return try {
             Result.success(com.pioneerhash.ehash.core.parseConnectQr(qrString))
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Result.failure(e)
         }
     }

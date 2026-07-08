@@ -152,7 +152,7 @@ impl EhashGui {
                 if ui.button("Generate Invitation URI").clicked() {
                     if let (Some(nid), Some(pk)) = (&node_id, &authority_pubkey) {
                         let token = generate_pair_token();
-                        let uri = format!("ehash-pair://{}/{}/{}", nid, token, pk);
+                        let uri = format!("ehash://connect?ticket={}&pair={}&pubkey={}", nid, token, pk);
                         self.connections_state.invitation_uri = Some(uri);
                         self.connections_state.status_message = Some(
                             "Invitation generated. Note: token must be registered with the \
