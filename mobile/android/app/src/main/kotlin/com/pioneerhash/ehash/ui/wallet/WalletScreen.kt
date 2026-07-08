@@ -4,7 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -16,10 +17,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pioneerhash.ehash.R
@@ -37,9 +40,13 @@ fun WalletScreen(
     onConnectMint: () -> Unit = {},
     onEnterMintManually: () -> Unit = {},
     onNavigateToMinerSetup: () -> Unit = {},
+    onRemoveExpired: (UInt) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val deviceState by deviceListViewModel.uiState.collectAsStateWithLifecycle()
+
+    // Track locally dismissed expired tranches
+    var dismissedTranches by remember { mutableStateOf(setOf<UInt>()) }
 
     Scaffold(
         topBar = {
@@ -149,17 +156,72 @@ fun WalletScreen(
                     }
                 }
 
-                // Tranche cards
+                // Tranche carousel (HorizontalPager)
                 val trancheNames = listOf("Iron", "Bronze", "Silver", "Gold")
-                items(balance.tranches) { tranche ->
-                    val trancheName = trancheNames.getOrElse(tranche.trancheIndex.toInt()) {
-                        "Tranche #${tranche.trancheIndex}"
+                val sortedTranches = balance.tranches
+                    .filter { it.trancheIndex !in dismissedTranches }
+                    .sortedBy { tranche ->
+                        when (tranche.keysetState) {
+                            is KeysetStateInfo.Active -> 0
+                            is KeysetStateInfo.Calculating -> 1
+                            is KeysetStateInfo.Melting -> 2
+                            is KeysetStateInfo.Expired -> 3
+                        }
                     }
-                    TrancheCard(
-                        trancheName = trancheName,
-                        tranche = tranche,
-                        onMelt = { onNavigateToMelt(tranche.trancheIndex.toString()) },
-                    )
+
+                if (sortedTranches.isNotEmpty()) {
+                    item {
+                        val pagerState = rememberPagerState(pageCount = { sortedTranches.size })
+
+                        Column {
+                            HorizontalPager(
+                                state = pagerState,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(280.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                pageSpacing = 12.dp,
+                            ) { page ->
+                                val tranche = sortedTranches[page]
+                                val trancheName = trancheNames.getOrElse(tranche.trancheIndex.toInt()) {
+                                    "Tranche #${tranche.trancheIndex}"
+                                }
+                                TrancheCard(
+                                    trancheName = trancheName,
+                                    tranche = tranche,
+                                    currentHeight = state.currentHeight,
+                                    onMeltAll = { onNavigateToMelt(tranche.trancheIndex.toString()) },
+                                    onRemove = {
+                                        dismissedTranches = dismissedTranches + tranche.trancheIndex
+                                        onRemoveExpired(tranche.trancheIndex)
+                                    },
+                                )
+                            }
+
+                            // Page indicator dots
+                            if (sortedTranches.size > 1) {
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
+                                    repeat(sortedTranches.size) { index ->
+                                        val isSelected = pagerState.currentPage == index
+                                        Box(
+                                            modifier = Modifier
+                                                .padding(horizontal = 4.dp)
+                                                .size(if (isSelected) 10.dp else 8.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (isSelected) MaterialTheme.colorScheme.primary
+                                                    else MaterialTheme.colorScheme.outlineVariant
+                                                ),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // Auto-melt settings
@@ -295,10 +357,41 @@ private fun TotalBalanceCard(
 private fun TrancheCard(
     trancheName: String,
     tranche: TrancheBalance,
-    onMelt: () -> Unit,
+    currentHeight: ULong?,
+    onMeltAll: () -> Unit,
+    onRemove: () -> Unit,
 ) {
+    // Calculate decay progress for Melting state
+    val decayProgress = when (val keysetState = tranche.keysetState) {
+        is KeysetStateInfo.Melting -> {
+            if (currentHeight != null && keysetState.expiresAtHeight > currentHeight) {
+                val blocksRemaining = (keysetState.expiresAtHeight - currentHeight).toFloat()
+                // Estimate total window as 144 blocks if we don't have the start
+                val totalWindow = 144f
+                (blocksRemaining / totalWindow).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+        }
+        else -> 1f
+    }
+
+    val isExpired = tranche.keysetState is KeysetStateInfo.Expired
+    val isMelting = tranche.keysetState is KeysetStateInfo.Melting
+
+    val alphaValue = when {
+        isExpired -> 0.5f
+        isMelting -> lerp(0.5f, 1.0f, decayProgress)
+        else -> 1f
+    }
+
     ElevatedCard(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .fillMaxHeight()
+            .graphicsLayer {
+                alpha = alphaValue
+            },
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -334,13 +427,75 @@ private fun TrancheCard(
                 )
             }
 
-            if (tranche.keysetState is KeysetStateInfo.Melting) {
-                Spacer(modifier = Modifier.height(12.dp))
-                Button(
-                    onClick = onMelt,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(stringResource(R.string.wallet_melt_button))
+            // Block height info based on state
+            Spacer(modifier = Modifier.height(8.dp))
+            when (val keysetState = tranche.keysetState) {
+                is KeysetStateInfo.Melting -> {
+                    Text(
+                        text = stringResource(R.string.wallet_expires_at_block, keysetState.expiresAtHeight.toLong()),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (currentHeight != null && keysetState.expiresAtHeight > currentHeight) {
+                        val blocksRemaining = (keysetState.expiresAtHeight - currentHeight).toLong()
+                        Text(
+                            text = stringResource(R.string.wallet_blocks_remaining, blocksRemaining),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+                is KeysetStateInfo.Calculating -> {
+                    Text(
+                        text = stringResource(R.string.wallet_started_at_block, keysetState.startedAtHeight.toLong()),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                is KeysetStateInfo.Expired -> {
+                    // Forfeited sats
+                    Text(
+                        text = stringResource(R.string.wallet_expired_forfeited, tranche.estimatedSats.toLong()),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = stringResource(R.string.wallet_expired_thank_you),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+                else -> {}
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Action buttons based on state
+            when {
+                isMelting -> {
+                    Button(
+                        onClick = onMeltAll,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                        ),
+                    ) {
+                        Text(stringResource(R.string.wallet_melt_all))
+                    }
+                }
+                isExpired -> {
+                    OutlinedButton(
+                        onClick = onRemove,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(stringResource(R.string.wallet_expired_remove))
+                    }
+                }
+                tranche.keysetState is KeysetStateInfo.Active || tranche.keysetState is KeysetStateInfo.Calculating -> {
+                    // No action button for active/calculating
                 }
             }
         }

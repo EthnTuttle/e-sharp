@@ -36,6 +36,7 @@ import com.pioneerhash.ehash.ui.translator.TranslatorSetupScreen
 import com.pioneerhash.ehash.ui.translator.TranslatorSetupViewModel
 import com.pioneerhash.ehash.ui.wallet.BackupScreen
 import com.pioneerhash.ehash.ui.wallet.MeltScreen
+import com.pioneerhash.ehash.ui.wallet.MeltViewModel
 import com.pioneerhash.ehash.ui.wallet.WalletScreen
 
 /**
@@ -303,9 +304,33 @@ fun EhashApp() {
                 MeltScreen(
                     keysetId = keysetId,
                     onNavigateBack = { navController.popBackStack() },
+                    onNavigateToScanner = {
+                        navController.navigate("melt-scanner")
+                    },
                     onDone = {
                         navController.popBackStack("wallet", inclusive = false)
                     },
+                )
+            }
+
+            // Melt QR scanner — scans an invoice and passes it back to the MeltViewModel
+            composable("melt-scanner") {
+                val backStackEntry = remember {
+                    try {
+                        navController.getBackStackEntry("melt/{keysetId}")
+                    } catch (_: IllegalArgumentException) { null }
+                }
+                val meltViewModel: MeltViewModel = if (backStackEntry != null) {
+                    viewModel(viewModelStoreOwner = backStackEntry)
+                } else {
+                    viewModel()
+                }
+                QrScannerScreen(
+                    onQrScanned = { rawValue ->
+                        meltViewModel.setDestination(rawValue)
+                        navController.popBackStack()
+                    },
+                    onNavigateBack = { navController.popBackStack() },
                 )
             }
 

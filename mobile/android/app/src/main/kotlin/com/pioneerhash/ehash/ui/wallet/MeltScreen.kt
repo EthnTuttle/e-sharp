@@ -6,6 +6,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,6 +27,7 @@ fun MeltScreen(
     keysetId: String,
     viewModel: MeltViewModel = viewModel(),
     onNavigateBack: () -> Unit = {},
+    onNavigateToScanner: () -> Unit = {},
     onDone: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -68,7 +70,7 @@ fun MeltScreen(
 
             when (val meltState = state.meltState) {
                 is MeltState.SelectTokens -> SelectTokensStep(state, viewModel)
-                is MeltState.EnterDestination -> EnterDestinationStep(state, viewModel)
+                is MeltState.EnterDestination -> EnterDestinationStep(state, viewModel, onNavigateToScanner)
                 is MeltState.Confirm -> ConfirmStep(meltState, viewModel)
                 is MeltState.Processing -> ProcessingStep()
                 is MeltState.Success -> SuccessStep(meltState, onDone)
@@ -138,7 +140,7 @@ private fun SelectTokensStep(state: MeltUiState, viewModel: MeltViewModel) {
 }
 
 @Composable
-private fun EnterDestinationStep(state: MeltUiState, viewModel: MeltViewModel) {
+private fun EnterDestinationStep(state: MeltUiState, viewModel: MeltViewModel, onNavigateToScanner: () -> Unit = {}) {
     Text(
         text = stringResource(R.string.melt_destination_title),
         style = MaterialTheme.typography.titleMedium,
@@ -159,6 +161,14 @@ private fun EnterDestinationStep(state: MeltUiState, viewModel: MeltViewModel) {
         minLines = 3,
         maxLines = 5,
         placeholder = { Text(stringResource(R.string.melt_destination_placeholder)) },
+        trailingIcon = {
+            IconButton(onClick = onNavigateToScanner) {
+                Icon(
+                    Icons.Default.Search,
+                    contentDescription = stringResource(R.string.melt_scan_invoice),
+                )
+            }
+        },
     )
 
     Button(
