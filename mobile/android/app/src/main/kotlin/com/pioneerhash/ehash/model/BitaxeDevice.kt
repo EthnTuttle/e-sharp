@@ -11,6 +11,8 @@ data class BitaxeDevice(
     val bestDiff: Double = 0.0,
     val stratumUrl: String = "",
     val stratumUser: String = "",
+    val label: String? = null,
+    val addedAt: Long? = null,
 )
 
 /**
@@ -53,5 +55,6 @@ data class BitaxeSystemInfo(
         bestDiff = bestDiff,
         stratumUrl = if (stratumPort > 0) "$stratumUrl:$stratumPort" else stratumUrl,
         stratumUser = stratumUser,
+        label = null,
     )
 }

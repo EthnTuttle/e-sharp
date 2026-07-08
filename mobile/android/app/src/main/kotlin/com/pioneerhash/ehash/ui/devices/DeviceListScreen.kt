@@ -5,7 +5,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
@@ -24,6 +26,9 @@ import com.pioneerhash.ehash.model.BitaxeDevice
 fun DeviceListScreen(
     viewModel: DeviceListViewModel = viewModel(),
     onSetupTranslator: () -> Unit = {},
+    onSkipToWallet: () -> Unit = {},
+    onNavigateBack: () -> Unit = {},
+    onNavigateToDevice: (String, Int) -> Unit = { _, _ -> },
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var showManualDialog by remember { mutableStateOf(false) }
@@ -69,7 +74,12 @@ fun DeviceListScreen(
                 else -> {
                     DeviceList(
                         devices = uiState.devices,
+                        warningMessage = uiState.warningMessage,
                         onSetupTranslator = onSetupTranslator,
+                        onDeviceClick = onNavigateToDevice,
+                        onLabelChanged = { ip, label ->
+                            viewModel.updateDeviceLabel(ip, label)
+                        },
                     )
                 }
             }
@@ -90,12 +100,22 @@ fun DeviceListScreen(
 @Composable
 private fun DeviceList(
     devices: List<BitaxeDevice>,
+    warningMessage: String?,
     onSetupTranslator: () -> Unit,
+    onDeviceClick: (String, Int) -> Unit,
+    onLabelChanged: (String, String?) -> Unit,
 ) {
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // Earning silence warning banner
+        if (warningMessage == "earning_silence") {
+            item(key = "earning_warning") {
+                EarningSilenceWarningCard()
+            }
+        }
+
         // Show "Setup Translator" card when there are unconfigured devices
         // (devices whose stratumUrl doesn't look like a local Translator)
         val hasUnconfigured = devices.any { device ->
@@ -108,14 +128,53 @@ private fun DeviceList(
         }
 
         items(devices, key = { it.ip }) { device ->
-            DeviceCard(device = device)
+            DeviceCard(
+                device = device,
+                onDeviceClick = { onDeviceClick(device.ip, device.port) },
+                onLabelChanged = { label -> onLabelChanged(device.ip, label) },
+            )
         }
     }
 }
 
 @Composable
-private fun DeviceCard(device: BitaxeDevice) {
+private fun EarningSilenceWarningCard() {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer,
+        ),
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Default.Warning,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = stringResource(R.string.earning_silence_warning),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DeviceCard(
+    device: BitaxeDevice,
+    onDeviceClick: () -> Unit,
+    onLabelChanged: (String?) -> Unit,
+) {
+    var showLabelDialog by remember { mutableStateOf(false) }
+
     ElevatedCard(
+        onClick = onDeviceClick,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -124,13 +183,41 @@ private fun DeviceCard(device: BitaxeDevice) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = device.hostname,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    if (device.label != null) {
+                        Text(
+                            text = device.label,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = device.hostname,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else {
+                        Text(
+                            text = device.hostname,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = { showLabelDialog = true },
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(
+                        Icons.Default.Edit,
+                        contentDescription = stringResource(R.string.device_label_edit),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.width(4.dp))
                 Text(
                     text = device.model,
                     style = MaterialTheme.typography.labelMedium,
@@ -170,6 +257,49 @@ private fun DeviceCard(device: BitaxeDevice) {
             }
         }
     }
+
+    if (showLabelDialog) {
+        LabelEditDialog(
+            currentLabel = device.label,
+            onDismiss = { showLabelDialog = false },
+            onConfirm = { newLabel ->
+                showLabelDialog = false
+                onLabelChanged(newLabel.ifBlank { null })
+            },
+        )
+    }
+}
+
+@Composable
+private fun LabelEditDialog(
+    currentLabel: String?,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var labelText by remember { mutableStateOf(currentLabel ?: "") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.device_label_edit)) },
+        text = {
+            OutlinedTextField(
+                value = labelText,
+                onValueChange = { labelText = it },
+                label = { Text(stringResource(R.string.device_label_hint)) },
+                singleLine = true,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(labelText.trim()) }) {
+                Text(stringResource(R.string.device_label_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
+    )
 }
 
 @Composable
