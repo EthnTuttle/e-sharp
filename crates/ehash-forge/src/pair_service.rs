@@ -2,12 +2,23 @@
 //!
 //! Runs a persistent Iroh endpoint that accepts incoming connections from
 //! the mobile companion app. Handles the `pair` RPC to validate tokens and
-//! add mobile devices to the allowlist.
+//! add mobile devices to the allowlist, and the `harvest` RPC to pull tokens.
 
+use std::path::PathBuf;
+use std::str::FromStr;
 use std::sync::Arc;
 
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use serde_json::json;
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::Mutex;
+
+use cashu::mint_url::MintUrl;
+use cashu::nuts::nut00::{Proof, Token};
+use cashu::nuts::CurrencyUnit;
+use cashu::Amount;
+
+use ehash_cli::mint::StoredProof;
+use ehash_cli::TokenStore;
 
 use ehash_iroh::admission::AdmissionPolicy;
 use ehash_iroh::alpn::ALPN_EHASH_RPC_V1;
@@ -21,6 +32,8 @@ pub struct PairServiceState {
     pub admission: Mutex<AdmissionPolicy>,
     pub node_id: String,
     pub mint_node_id: String,
+    pub token_store_path: PathBuf,
+    pub harvest_reserve: u64,
 }
 
 impl PairServiceState {
@@ -31,7 +44,11 @@ impl PairServiceState {
 }
 
 /// Start the pair service. Returns the shared state handle.
-pub async fn start_pair_service(mint_node_id: &str) -> anyhow::Result<Arc<PairServiceState>> {
+pub async fn start_pair_service(
+    mint_node_id: &str,
+    token_store_path: &PathBuf,
+    harvest_reserve: u64,
+) -> anyhow::Result<Arc<PairServiceState>> {
     let config_dir = forge_config_dir();
     let iroh_config = IrohConfig::default();
 
@@ -43,6 +60,8 @@ pub async fn start_pair_service(mint_node_id: &str) -> anyhow::Result<Arc<PairSe
         admission: Mutex::new(admission),
         node_id,
         mint_node_id: mint_node_id.to_string(),
+        token_store_path: token_store_path.clone(),
+        harvest_reserve,
     });
 
     let state_clone = Arc::clone(&state);
@@ -121,8 +140,9 @@ async fn handle_connection(
             let params: PairRequest = serde_json::from_value(request["params"].clone())?;
             handle_pair(params, peer_id, state).await
         }
+        "harvest" => handle_harvest(state, peer_id).await,
         _ => {
-            serde_json::json!({ "error": format!("unknown method: {}", method) })
+            json!({ "error": format!("unknown method: {}", method) })
         }
     };
 
@@ -164,8 +184,122 @@ async fn handle_pair(
         serde_json::to_value(ack).unwrap_or_default()
     } else {
         tracing::warn!(peer = %peer_id, "Pair token validation failed");
-        serde_json::json!({ "error": "invalid or expired pair token" })
+        json!({ "error": "invalid or expired pair token" })
     }
+}
+
+/// Handle a harvest request: return available tokens to paired mobile device.
+async fn handle_harvest(state: &PairServiceState, peer_id: &str) -> serde_json::Value {
+    // Check allowlist — only paired devices may harvest
+    {
+        let admission = state.admission.lock().await;
+        if !admission.allows(peer_id) {
+            return json!({"error": "not paired"});
+        }
+    }
+
+    // Load token store
+    let mut store = match TokenStore::load(&state.token_store_path) {
+        Ok(s) => s,
+        Err(e) => return json!({"error": format!("Failed to load tokens: {}", e)}),
+    };
+
+    // Calculate available (total - reserve)
+    let total = store.balance();
+    let available = total.saturating_sub(state.harvest_reserve);
+    if available == 0 {
+        return json!({"result": {"token": null, "amount": 0}});
+    }
+
+    // Select proofs (greedy, largest first)
+    let mut sorted: Vec<(usize, u64)> = store
+        .proofs
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (i, p.amount))
+        .collect();
+    sorted.sort_by(|a, b| b.1.cmp(&a.1));
+
+    let mut selected_indices = Vec::new();
+    let mut selected_total = 0u64;
+    for (idx, amount) in &sorted {
+        if selected_total >= available {
+            break;
+        }
+        selected_indices.push(*idx);
+        selected_total += amount;
+    }
+
+    if selected_total == 0 {
+        return json!({"result": {"token": null, "amount": 0}});
+    }
+
+    // Convert selected stored proofs to cashu Proofs
+    let cashu_proofs: Result<Vec<Proof>, String> = selected_indices
+        .iter()
+        .map(|&idx| stored_proof_to_cashu(&store.proofs[idx]))
+        .collect();
+    let cashu_proofs = match cashu_proofs {
+        Ok(p) => p,
+        Err(e) => return json!({"error": format!("Invalid proof data: {}", e)}),
+    };
+
+    // Build the iroh:// mint URL
+    let mint_url_str = if state.mint_node_id.is_empty() {
+        "iroh://mint".to_string()
+    } else {
+        format!("iroh://{}", state.mint_node_id)
+    };
+    let mint_url = match MintUrl::from_str(&mint_url_str) {
+        Ok(u) => u,
+        Err(e) => return json!({"error": format!("Invalid mint URL: {}", e)}),
+    };
+
+    // Build the cashu Token
+    let token = Token::new(
+        mint_url,
+        cashu_proofs,
+        None,
+        CurrencyUnit::Custom("ehash".to_string()),
+    );
+    let token_str = token.to_string();
+
+    // Remove harvested proofs from store
+    let secrets_to_remove: Vec<String> = selected_indices
+        .iter()
+        .map(|&idx| store.proofs[idx].secret.clone())
+        .collect();
+    store.remove_proofs(&secrets_to_remove);
+
+    // Save updated store
+    if let Err(e) = store.save(&state.token_store_path) {
+        return json!({"error": format!("Failed to save tokens: {}", e)});
+    }
+
+    tracing::info!(peer = %peer_id, amount = selected_total, "Harvest: tokens sent to mobile");
+    json!({"result": {"token": token_str, "amount": selected_total}})
+}
+
+/// Convert a StoredProof to a cashu Proof.
+fn stored_proof_to_cashu(stored: &StoredProof) -> Result<Proof, String> {
+    Ok(Proof {
+        amount: Amount::from(stored.amount),
+        keyset_id: stored
+            .keyset_id
+            .parse()
+            .map_err(|e| format!("Invalid keyset ID: {}", e))?,
+        secret: stored
+            .secret
+            .parse()
+            .map_err(|e| format!("Invalid secret: {}", e))?,
+        c: stored
+            .c
+            .parse()
+            .map_err(|e| format!("Invalid C value: {}", e))?,
+        witness: None,
+        dleq: None,
+        p2pk_e: None,
+    })
 }
 
 fn forge_config_dir() -> std::path::PathBuf {

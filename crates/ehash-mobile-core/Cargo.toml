@@ -10,6 +10,7 @@ crate-type = ["lib", "cdylib"]
 name = "ehash_mobile_core"
 
 [dependencies]
+cashu = { workspace = true }
 ehash-core = { workspace = true }
 ehash-iroh = { workspace = true }
 iroh = { version = "1.0.0-rc.1", default-features = false }

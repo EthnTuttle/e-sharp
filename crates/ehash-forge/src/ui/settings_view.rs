@@ -27,6 +27,7 @@ impl SettingsForm {
         let config = ForgeConfig {
             hpub: String::new(),
             mint_node_id: self.mint_node_id.trim().to_string(),
+            harvest_reserve: 0,
         };
 
         match config.save() {

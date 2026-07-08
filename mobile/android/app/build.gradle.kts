@@ -5,11 +5,11 @@ plugins {
 }
 
 android {
-    namespace = "com.pioneerhash.ehash"
+    namespace = "com.pioneerhash.sluicebox"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.pioneerhash.ehash"
+        applicationId = "com.pioneerhash.sluicebox"
         minSdk = 26
         targetSdk = 35
         versionCode = 1

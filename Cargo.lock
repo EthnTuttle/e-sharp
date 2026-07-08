@@ -2873,6 +2873,7 @@ dependencies = [
 name = "ehash-mobile-core"
 version = "0.1.0"
 dependencies = [
+ "cashu",
  "ehash-core",
  "ehash-iroh",
  "hex",

@@ -13,6 +13,9 @@ pub struct ForgeConfig {
     /// Iroh NodeId of the mint (required for connecting to the mint).
     #[serde(default)]
     pub mint_node_id: String,
+    /// Minimum balance (in ehash) to keep in reserve and not harvest.
+    #[serde(default)]
+    pub harvest_reserve: u64,
 }
 
 impl Default for ForgeConfig {
@@ -20,6 +23,7 @@ impl Default for ForgeConfig {
         Self {
             hpub: String::new(),
             mint_node_id: String::new(),
+            harvest_reserve: 0,
         }
     }
 }

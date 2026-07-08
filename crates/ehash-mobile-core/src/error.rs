@@ -22,6 +22,12 @@ pub enum Error {
 
     #[error("Serialization error: {0}")]
     Serialization(String),
+
+    #[error("Invalid token: {0}")]
+    InvalidToken(String),
+
+    #[error("Storage error: {0}")]
+    Storage(String),
 }
 
 impl From<serde_json::Error> for Error {

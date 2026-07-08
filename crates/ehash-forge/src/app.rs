@@ -173,7 +173,14 @@ impl ForgeApp {
 
         // Start pair service (Iroh endpoint for mobile pairing)
         let pair_service = {
-            match runtime.block_on(crate::pair_service::start_pair_service(&config.mint_node_id)) {
+            let token_path = ehash_cli::wallet::wallet_path()
+                .map(|wp| ehash_cli::mint::token_store_path(&wp))
+                .unwrap_or_else(|_| std::path::PathBuf::from("/tmp/ehash-tokens.json"));
+            match runtime.block_on(crate::pair_service::start_pair_service(
+                &config.mint_node_id,
+                &token_path,
+                config.harvest_reserve,
+            )) {
                 Ok(state) => {
                     tracing::info!(node_id = %state.node_id, "Pair service started");
                     Some(state)

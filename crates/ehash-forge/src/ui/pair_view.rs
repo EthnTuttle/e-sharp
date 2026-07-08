@@ -141,7 +141,7 @@ pub fn render(
 ) {
     ui.heading("Pair Mobile");
     ui.add_space(8.0);
-    ui.label("Scan this QR code with the ehash companion app to pair your mobile device.");
+    ui.label("Scan this QR code with the Sluice Box app to pair your mobile device.");
     ui.add_space(12.0);
 
     if mint_node_id.is_empty() {

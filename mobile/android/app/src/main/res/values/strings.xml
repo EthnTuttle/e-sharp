@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">e#</string>
+    <string name="app_name">Sluice Box</string>
     <string name="device_list_title">Bitaxe Miners</string>
     <string name="refresh">Refresh</string>
     <string name="add_device">Add device</string>
     <string name="scanning_message">Scanning for Bitaxe miners on your network…</string>
     <string name="no_devices_message">No devices found.</string>
     <string name="no_devices_hint">Make sure you\'re on the same WiFi network as your Bitaxe.</string>
-    <string name="vpn_blocking_hint">Your VPN is blocking local network access. Add e# to your VPN\'s split tunneling (excluded apps) to allow LAN connections.</string>
+    <string name="vpn_blocking_hint">Your VPN is blocking local network access. Add Sluice Box to your VPN\'s split tunneling (excluded apps) to allow LAN connections.</string>
     <string name="empty_state_message">Tap refresh to scan for miners.</string>
     <string name="find_bitaxe_title">Find Your Bitaxe</string>
     <string name="find_bitaxe_hint">How would you like to connect to your miner?</string>
@@ -28,7 +28,7 @@
 
     <!-- Device Config Status -->
     <string name="config_status_mine">Mining for you</string>
-    <string name="config_status_other_hpub">Other e# user</string>
+    <string name="config_status_other_hpub">Other ehash user</string>
     <string name="config_status_external">External pool</string>
     <string name="config_status_unconfigured">Not configured</string>
 
@@ -40,12 +40,12 @@
 
     <!-- Translator Setup -->
     <string name="setup_translator">Setup Translator</string>
-    <string name="setup_translator_hint">Point your Bitaxes to your ehash Translator for solo mining.</string>
+    <string name="setup_translator_hint">Point your Bitaxes to your Translator for solo mining.</string>
     <string name="translator_setup_title">Translator Setup</string>
-    <string name="translator_searching">Searching for ehash Translator on your network…</string>
+    <string name="translator_searching">Searching for Translator on your network…</string>
     <string name="translator_searching_hint">This may take up to 10 seconds.</string>
     <string name="translator_not_found">Translator not found</string>
-    <string name="translator_not_found_hint">Make sure your ehash Translator is running on the same network, or scan its QR code to connect manually.</string>
+    <string name="translator_not_found_hint">Make sure your Translator is running on the same network, or scan its QR code to connect manually.</string>
     <string name="translator_found">Translator found!</string>
     <string name="translator_found_detail">Connected to %1$s:%2$d</string>
     <string name="translator_error">Connection Error</string>
@@ -58,7 +58,7 @@
 
     <!-- QR Scanner -->
     <string name="scanner_title">Scan Translator QR</string>
-    <string name="scanner_hint">Point at the QR code shown on your ehash Translator setup page.</string>
+    <string name="scanner_hint">Point at the QR code shown on your Translator setup page.</string>
     <string name="camera_permission_denied">Camera permission is required to scan QR codes.</string>
     <string name="grant_permission">Grant Permission</string>
 
@@ -76,8 +76,8 @@
 
     <!-- Mint Pairing -->
     <string name="pairing_title">Connect to Mint</string>
-    <string name="pairing_prompt">Connect to your ehash mint</string>
-    <string name="pairing_hint">Scan the QR code shown on ehash-forge to link this device to your mint.</string>
+    <string name="pairing_prompt">Connect to your Forge</string>
+    <string name="pairing_hint">Scan the QR code shown on your Forge to link this device.</string>
     <string name="scan_daemon_qr">Scan Forge QR</string>
     <string name="pairing_connecting">Connecting to mint…</string>
     <string name="pairing_success">Paired successfully!</string>
@@ -297,7 +297,7 @@
     <string name="mint_connect_manual">Enter Manually</string>
 
     <!-- Mining Setup -->
-    <string name="mining_setup_required">Connect to an ehash mint to monitor your miners</string>
+    <string name="mining_setup_required">Connect to a Forge to monitor your miners</string>
     <string name="mining_setup_button">Setup Mining</string>
 
     <!-- Local Miners on Mining Tab -->
@@ -307,7 +307,7 @@
     <string name="local_miner_unreachable">Unreachable</string>
     <string name="network_mismatch_warning">Your miners were discovered on a different network. Connect to your home WiFi to manage them.</string>
     <string name="daemon_setup_card_title">Connect to Mint</string>
-    <string name="daemon_setup_card_hint">Pair with your ehash mint for pool stats and token earnings.</string>
+    <string name="daemon_setup_card_hint">Pair with your Forge for pool stats and token earnings.</string>
 
     <!-- Settings: Mining Hardware -->
     <string name="settings_mining_section">Mining Hardware</string>
@@ -316,12 +316,12 @@
 
     <!-- Translator Suggestion -->
     <string name="settings_translator_suggestion_title">Fleet Growing?</string>
-    <string name="settings_translator_suggestion_body">With %1$d miners, consider running an ehash Translator for aggregate hashrate management.</string>
+    <string name="settings_translator_suggestion_body">With %1$d miners, consider running a Translator for aggregate hashrate management.</string>
     <string name="settings_translator_suggestion_learn_more">Learn More</string>
 
     <!-- Translator Disconnected -->
     <string name="translator_disconnected_title">Translator Disconnected</string>
-    <string name="translator_disconnected_message">Lost connection to the ehash Translator. Mining may have stopped.</string>
+    <string name="translator_disconnected_message">Lost connection to the Translator. Mining may have stopped.</string>
 
     <!-- Wallet Carousel / Block Info -->
     <string name="wallet_block_height">Block #%1$d</string>
