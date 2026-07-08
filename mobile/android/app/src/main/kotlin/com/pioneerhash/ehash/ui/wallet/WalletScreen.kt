@@ -1,12 +1,14 @@
 package com.pioneerhash.ehash.ui.wallet
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -23,17 +25,21 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pioneerhash.ehash.R
 import com.pioneerhash.ehash.core.KeysetStateInfo
 import com.pioneerhash.ehash.core.TrancheBalance
+import com.pioneerhash.ehash.ui.devices.DeviceListViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WalletScreen(
     viewModel: WalletViewModel = viewModel(),
+    deviceListViewModel: DeviceListViewModel = viewModel(),
     onNavigateToMelt: (keysetId: String) -> Unit = {},
     onNavigateToBackup: () -> Unit = {},
     onConnectMint: () -> Unit = {},
     onEnterMintManually: () -> Unit = {},
+    onNavigateToMinerSetup: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val deviceState by deviceListViewModel.uiState.collectAsStateWithLifecycle()
 
     Scaffold(
         topBar = {
@@ -175,6 +181,48 @@ fun WalletScreen(
                         Text(stringResource(R.string.wallet_backup_button))
                     }
                 }
+            }
+
+            // "Add Miners" card when no devices discovered
+            if (deviceState.devices.isEmpty()) {
+                item {
+                    AddMinersCard(onClick = onNavigateToMinerSetup)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddMinersCard(onClick: () -> Unit) {
+    ElevatedCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier
+                .padding(16.dp)
+                .fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(
+                Icons.Default.Add,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.wallet_add_miners_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = stringResource(R.string.wallet_add_miners_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }

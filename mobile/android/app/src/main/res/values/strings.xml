@@ -228,6 +228,19 @@
     <string name="error_daemon_disconnected_hint">Attempting to reconnect...</string>
     <string name="error_offline_balance">Balance may be outdated</string>
 
+    <!-- Mint Confirmation -->
+    <string name="mint_confirm_title">Confirm Mint</string>
+    <string name="mint_confirm_name">Mint: %1$s</string>
+    <string name="mint_confirm_status_healthy">Status: Healthy</string>
+    <string name="mint_confirm_status_unhealthy">Status: Unhealthy</string>
+    <string name="mint_confirm_version">Version: %1$s</string>
+    <string name="mint_confirm_connect">Connect</string>
+    <string name="mint_confirm_cancel">Cancel</string>
+
+    <!-- Wallet Add Miners -->
+    <string name="wallet_add_miners_title">Add Miners</string>
+    <string name="wallet_add_miners_hint">Connect your Bitaxe miners to start earning</string>
+
     <!-- Mint Connection -->
     <string name="mint_connect_title">Connect to Mint</string>
     <string name="mint_connect_hint">Scan your mint\'s QR code or enter the connection info to get started</string>

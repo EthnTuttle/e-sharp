@@ -204,7 +204,7 @@ fun EhashApp() {
                         navController.navigate("pairing-scanner")
                     },
                     onPaired = {
-                        navController.navigate("dashboard") {
+                        navController.navigate("wallet") {
                             popUpTo("pairing") { inclusive = true }
                         }
                     },
@@ -273,6 +273,7 @@ fun EhashApp() {
             // Wallet screen (primary destination)
             composable("wallet") {
                 WalletScreen(
+                    deviceListViewModel = deviceListViewModel,
                     onNavigateToMelt = { keysetId ->
                         navController.navigate("melt/$keysetId")
                     },
@@ -284,6 +285,9 @@ fun EhashApp() {
                     },
                     onEnterMintManually = {
                         navController.navigate("pairing")
+                    },
+                    onNavigateToMinerSetup = {
+                        navController.navigate("miner-setup")
                     },
                 )
             }

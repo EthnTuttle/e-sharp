@@ -32,6 +32,15 @@ import kotlinx.coroutines.launch
  */
 sealed class PairingState {
     object Idle : PairingState()
+    data class ConfirmingMint(
+        val mintName: String,
+        val mintHealthy: Boolean,
+        val mintVersion: String,
+        val parsedNodeId: String,
+        val parsedTicket: String,
+        val parsedPairToken: String,
+        val parsedMintNodeId: String?,
+    ) : PairingState()
     object Connecting : PairingState()
     data class Paired(val daemonName: String) : PairingState()
     data class Error(val message: String) : PairingState()
@@ -59,7 +68,59 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
             return
         }
 
-        val (nodeId, _, pairToken, mintNodeId) = parsed
+        val (nodeId, ticket, pairToken, mintNodeId) = parsed
+
+        // If mintNodeId is present, check mint health before connecting
+        if (mintNodeId != null) {
+            _state.value = PairingState.Connecting
+            viewModelScope.launch {
+                val healthResult = EhashRustBridge.mintHealthCheck(mintNodeId)
+                if (healthResult.isSuccess) {
+                    val health = healthResult.getOrThrow()
+                    _state.value = PairingState.ConfirmingMint(
+                        mintName = health.service,
+                        mintHealthy = health.healthy,
+                        mintVersion = health.version,
+                        parsedNodeId = nodeId,
+                        parsedTicket = ticket,
+                        parsedPairToken = pairToken,
+                        parsedMintNodeId = mintNodeId,
+                    )
+                } else {
+                    // Health check failed — still show confirmation with unhealthy status
+                    _state.value = PairingState.ConfirmingMint(
+                        mintName = mintNodeId.take(8) + "...",
+                        mintHealthy = false,
+                        mintVersion = "unknown",
+                        parsedNodeId = nodeId,
+                        parsedTicket = ticket,
+                        parsedPairToken = pairToken,
+                        parsedMintNodeId = mintNodeId,
+                    )
+                }
+            }
+        } else {
+            // No mintNodeId — skip confirmation, proceed directly (backward compat)
+            proceedWithPairing(nodeId, pairToken, mintNodeId)
+        }
+    }
+
+    /**
+     * User confirmed mint — proceed with the pairing flow.
+     */
+    fun confirmMintAndConnect() {
+        val current = _state.value as? PairingState.ConfirmingMint ?: return
+        proceedWithPairing(current.parsedNodeId, current.parsedPairToken, current.parsedMintNodeId)
+    }
+
+    /**
+     * Cancel mint confirmation — return to idle.
+     */
+    fun cancelMintConfirmation() {
+        _state.value = PairingState.Idle
+    }
+
+    private fun proceedWithPairing(nodeId: String, pairToken: String, mintNodeId: String?) {
         _state.value = PairingState.Connecting
 
         viewModelScope.launch {
@@ -174,6 +235,13 @@ fun PairingScreen(
                 is PairingState.Idle -> PairingIdleContent(
                     onScanQr = onNavigateToScanner,
                 )
+                is PairingState.ConfirmingMint -> PairingConfirmMintContent(
+                    mintName = currentState.mintName,
+                    mintHealthy = currentState.mintHealthy,
+                    mintVersion = currentState.mintVersion,
+                    onConnect = { viewModel.confirmMintAndConnect() },
+                    onCancel = { viewModel.cancelMintConfirmation() },
+                )
                 is PairingState.Connecting -> PairingConnectingContent()
                 is PairingState.Paired -> PairingSuccessContent(
                     daemonName = currentState.daemonName,
@@ -184,6 +252,75 @@ fun PairingScreen(
                     onScanQr = onNavigateToScanner,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun PairingConfirmMintContent(
+    mintName: String,
+    mintHealthy: Boolean,
+    mintVersion: String,
+    onConnect: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = stringResource(R.string.mint_confirm_title),
+            style = MaterialTheme.typography.headlineSmall,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(24.dp))
+
+        ElevatedCard(
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.mint_confirm_name, mintName),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                Text(
+                    text = if (mintHealthy) {
+                        stringResource(R.string.mint_confirm_status_healthy)
+                    } else {
+                        stringResource(R.string.mint_confirm_status_unhealthy)
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (mintHealthy) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
+                )
+                Text(
+                    text = stringResource(R.string.mint_confirm_version, mintVersion),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(32.dp))
+
+        Button(
+            onClick = onConnect,
+            modifier = Modifier.fillMaxWidth(0.8f),
+        ) {
+            Text(stringResource(R.string.mint_confirm_connect))
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        OutlinedButton(
+            onClick = onCancel,
+            modifier = Modifier.fillMaxWidth(0.8f),
+        ) {
+            Text(stringResource(R.string.mint_confirm_cancel))
         }
     }
 }
