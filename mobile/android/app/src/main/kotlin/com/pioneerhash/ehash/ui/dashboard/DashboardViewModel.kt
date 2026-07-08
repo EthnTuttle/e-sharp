@@ -184,6 +184,10 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 return@launch
             }
 
+            // Ensure MintStore has the mint node ID (forge IS the mint)
+            val mintNodeId = info.mintNodeId ?: info.nodeId
+            mintStore.migrateFromDaemon(mintNodeId)
+
             _uiState.update { it.copy(isPaired = true, connectionState = ConnectionState.Connecting) }
 
             val conn = DaemonConnection(info.nodeId)

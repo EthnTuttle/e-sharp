@@ -72,22 +72,21 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun connectAndSubscribe() {
         viewModelScope.launch {
-            // Try daemon-proxied path first — use its mintNodeId for real balance queries
+            // Try daemon-proxied path first — use its mintNodeId for real balance queries.
+            // Fall back to info.nodeId since ehash-forge IS the mint (same iroh node).
             val info = daemonStore.getDaemonInfo()
             if (info != null) {
-                info.mintNodeId?.let { mintStore.migrateFromDaemon(it) }
+                val mintNodeId = info.mintNodeId ?: info.nodeId
+                mintStore.migrateFromDaemon(mintNodeId)
 
-                val mintNodeId = info.mintNodeId ?: mintStore.mintNodeId
-                if (mintNodeId != null) {
-                    _uiState.update {
-                        it.copy(
-                            connectionMode = ConnectionMode.DaemonProxied,
-                            connectedName = info.daemonName,
-                        )
-                    }
-                    startDirectMintRefreshLoop(mintNodeId)
-                    return@launch
+                _uiState.update {
+                    it.copy(
+                        connectionMode = ConnectionMode.DaemonProxied,
+                        connectedName = info.daemonName,
+                    )
                 }
+                startDirectMintRefreshLoop(mintNodeId)
+                return@launch
             }
 
             // Try direct mint connection via MintStore
