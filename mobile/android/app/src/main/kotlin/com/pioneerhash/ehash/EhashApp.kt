@@ -31,6 +31,7 @@ import com.pioneerhash.ehash.ui.logviewer.LogViewerScreen
 import com.pioneerhash.ehash.ui.pairing.PairingScreen
 import com.pioneerhash.ehash.ui.pairing.PairingViewModel
 import com.pioneerhash.ehash.ui.scanner.QrScannerScreen
+import com.pioneerhash.ehash.ui.settings.ConfigExportScreen
 import com.pioneerhash.ehash.ui.settings.SettingsScreen
 import com.pioneerhash.ehash.ui.translator.TranslatorSetupScreen
 import com.pioneerhash.ehash.ui.translator.TranslatorSetupViewModel
@@ -363,6 +364,16 @@ fun EhashApp() {
                     onNavigateToMinerSetup = {
                         navController.navigate("miner-setup")
                     },
+                    onNavigateToConfigExport = {
+                        navController.navigate("config-export")
+                    },
+                )
+            }
+
+            // Config Export
+            composable("config-export") {
+                ConfigExportScreen(
+                    onNavigateBack = { navController.popBackStack() },
                 )
             }
         }

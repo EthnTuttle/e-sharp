@@ -241,6 +241,16 @@
     <string name="settings_change_mint_final_body">All wallet data will be permanently deleted.</string>
     <string name="settings_change_mint_final_confirm">Yes, Change Mint</string>
 
+    <!-- Config Export -->
+    <string name="settings_backup_config">Backup Config</string>
+    <string name="settings_backup_config_hint">Export device labels and app settings</string>
+    <string name="config_export_title">Export Configuration</string>
+    <string name="config_export_preview_title">What will be exported</string>
+    <string name="config_export_devices_count">%1$d devices</string>
+    <string name="config_export_button">Export to File</string>
+    <string name="config_export_success">Configuration exported successfully</string>
+    <string name="config_export_failed">Export failed: %1$s</string>
+
     <!-- Device Labels & Fleet UX -->
     <string name="device_label_edit">Edit Label</string>
     <string name="device_label_hint">e.g. Kitchen Bitaxe</string>

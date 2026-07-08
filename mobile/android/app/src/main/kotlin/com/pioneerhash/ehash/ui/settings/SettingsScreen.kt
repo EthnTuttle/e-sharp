@@ -26,6 +26,7 @@ fun SettingsScreen(
     onUnpaired: () -> Unit = {},
     onReset: () -> Unit = {},
     onNavigateToMinerSetup: () -> Unit = {},
+    onNavigateToConfigExport: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
@@ -190,6 +191,24 @@ fun SettingsScreen(
                         value = state.appVersion,
                     )
                 }
+            }
+
+            HorizontalDivider()
+
+            // Backup Config
+            SettingsSectionHeader(title = stringResource(R.string.settings_backup_config))
+
+            Text(
+                text = stringResource(R.string.settings_backup_config_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            OutlinedButton(
+                onClick = onNavigateToConfigExport,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.settings_backup_config))
             }
 
             Spacer(modifier = Modifier.height(8.dp))
