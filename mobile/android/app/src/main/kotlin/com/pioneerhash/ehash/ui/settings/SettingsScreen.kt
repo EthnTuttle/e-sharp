@@ -1,5 +1,7 @@
 package com.pioneerhash.ehash.ui.settings
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -11,6 +13,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -165,6 +168,53 @@ fun SettingsScreen(
                                 ThemeMode.Light -> stringResource(R.string.settings_theme_light)
                             }
                         )
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            // Mining Hardware section
+            SettingsSectionHeader(title = stringResource(R.string.settings_mining_section))
+
+            FilledTonalButton(
+                onClick = onNavigateToMinerSetup,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.settings_manage_miners))
+            }
+
+            // Translator suggestion when fleet is large
+            if (state.deviceCount >= 4) {
+                val context = LocalContext.current
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                    ),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_translator_suggestion_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_translator_suggestion_body, state.deviceCount),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        TextButton(
+                            onClick = {
+                                Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/PioneerHash/e-sharp")).also {
+                                    context.startActivity(it)
+                                }
+                            },
+                        ) {
+                            Text(stringResource(R.string.settings_translator_suggestion_learn_more))
+                        }
                     }
                 }
             }
