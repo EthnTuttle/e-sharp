@@ -8,6 +8,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -41,6 +42,21 @@ fun WalletScreen(
                 title = { Text(stringResource(R.string.wallet_title)) },
                 actions = {
                     if (state.connectionMode != ConnectionMode.NotConnected) {
+                        if (!state.backupCompleted) {
+                            IconButton(onClick = onNavigateToBackup) {
+                                BadgedBox(
+                                    badge = {
+                                        Badge()
+                                    }
+                                ) {
+                                    Icon(
+                                        Icons.Default.Warning,
+                                        contentDescription = stringResource(R.string.wallet_backup_badge),
+                                        tint = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            }
+                        }
                         IconButton(onClick = { viewModel.refresh() }) {
                             Icon(
                                 Icons.Default.Refresh,

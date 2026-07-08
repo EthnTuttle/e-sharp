@@ -131,6 +131,7 @@
     <string name="wallet_token_count">%1$d e#</string>
     <string name="wallet_melt_button">Melt to Lightning</string>
     <string name="wallet_backup_button">Backup Mnemonic</string>
+    <string name="wallet_backup_badge">Backup needed</string>
     <string name="wallet_lifecycle_title">Keyset Lifecycle</string>
 
     <!-- Keyset States -->
@@ -181,6 +182,12 @@
     <string name="backup_copied_with_clear">Copied. Will be cleared in 60 seconds.</string>
     <string name="backup_secure_warning">Screenshots are disabled on this screen for your security. Clear your clipboard after use.</string>
     <string name="backup_hidden">Acknowledge the security warning to view your mnemonic.</string>
+    <string name="backup_verify_title">Verify Your Backup</string>
+    <string name="backup_verify_hint">Fill in the missing words to confirm you\'ve saved your mnemonic.</string>
+    <string name="backup_verify_button">Verify Backup</string>
+    <string name="backup_verify_success">Backup verified successfully!</string>
+    <string name="backup_verify_failed">Incorrect words. Please try again.</string>
+    <string name="backup_verify_word_label">Word #%1$d</string>
 
     <!-- Melting Deadline Alerts -->
     <string name="melting_deadline_title">Tokens Expiring Soon</string>
@@ -219,6 +226,15 @@
     <string name="settings_reset_app">Reset App</string>
     <string name="settings_reset_title">Reset App</string>
     <string name="settings_reset_confirm">This will erase all app data including mint pairing, wallet settings, and preferences. This cannot be undone.</string>
+    <string name="settings_change_mint">Change Mint</string>
+    <string name="settings_change_mint_warning_title">Change Mint</string>
+    <string name="settings_change_mint_warning_body">This will disconnect from your current mint and erase all wallet data. Your miners will keep mining but earnings won\'t be tracked. This cannot be undone.</string>
+    <string name="settings_change_mint_continue">Continue</string>
+    <string name="settings_change_mint_type_confirm">Type RESET to confirm</string>
+    <string name="settings_change_mint_type_hint">Type RESET</string>
+    <string name="settings_change_mint_final_title">Final Confirmation</string>
+    <string name="settings_change_mint_final_body">All wallet data will be permanently deleted.</string>
+    <string name="settings_change_mint_final_confirm">Yes, Change Mint</string>
 
     <!-- Error States -->
     <string name="error_device_unreachable_title">%1$s unreachable</string>
