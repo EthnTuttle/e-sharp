@@ -5,6 +5,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
@@ -80,6 +81,9 @@ fun DeviceListScreen(
                         onLabelChanged = { ip, label ->
                             viewModel.updateDeviceLabel(ip, label)
                         },
+                        onRemoveDevice = { ip ->
+                            viewModel.removeDevice(ip)
+                        },
                     )
                 }
             }
@@ -104,6 +108,7 @@ private fun DeviceList(
     onSetupTranslator: () -> Unit,
     onDeviceClick: (String, Int) -> Unit,
     onLabelChanged: (String, String?) -> Unit,
+    onRemoveDevice: (String) -> Unit,
 ) {
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
@@ -132,6 +137,7 @@ private fun DeviceList(
                 device = device,
                 onDeviceClick = { onDeviceClick(device.ip, device.port) },
                 onLabelChanged = { label -> onLabelChanged(device.ip, label) },
+                onRemove = { onRemoveDevice(device.ip) },
             )
         }
     }
@@ -170,8 +176,10 @@ private fun DeviceCard(
     device: BitaxeDevice,
     onDeviceClick: () -> Unit,
     onLabelChanged: (String?) -> Unit,
+    onRemove: () -> Unit,
 ) {
     var showLabelDialog by remember { mutableStateOf(false) }
+    var showRemoveDialog by remember { mutableStateOf(false) }
 
     ElevatedCard(
         onClick = onDeviceClick,
@@ -215,6 +223,18 @@ private fun DeviceCard(
                         Icons.Default.Edit,
                         contentDescription = stringResource(R.string.device_label_edit),
                         modifier = Modifier.size(18.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.width(4.dp))
+                IconButton(
+                    onClick = { showRemoveDialog = true },
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = stringResource(R.string.device_remove),
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 Spacer(modifier = Modifier.width(4.dp))
@@ -268,6 +288,17 @@ private fun DeviceCard(
             },
         )
     }
+
+    if (showRemoveDialog) {
+        RemoveDeviceDialog(
+            deviceName = device.label ?: device.hostname,
+            onDismiss = { showRemoveDialog = false },
+            onConfirm = {
+                showRemoveDialog = false
+                onRemove()
+            },
+        )
+    }
 }
 
 @Composable
@@ -292,6 +323,34 @@ private fun LabelEditDialog(
         confirmButton = {
             TextButton(onClick = { onConfirm(labelText.trim()) }) {
                 Text(stringResource(R.string.device_label_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
+    )
+}
+
+@Composable
+private fun RemoveDeviceDialog(
+    deviceName: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.device_remove_title)) },
+        text = { Text(stringResource(R.string.device_remove_confirm, deviceName)) },
+        confirmButton = {
+            TextButton(
+                onClick = onConfirm,
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = MaterialTheme.colorScheme.error,
+                ),
+            ) {
+                Text(stringResource(R.string.device_remove))
             }
         },
         dismissButton = {

@@ -68,6 +68,7 @@ fun ConfigExportScreen(
             context.contentResolver.openOutputStream(uri)?.use { stream ->
                 stream.write(json.toByteArray(Charsets.UTF_8))
             }
+            walletStore.configBackupCompleted = true
             exportState = ExportState.Success
         } catch (e: Exception) {
             exportState = ExportState.Error(e.message ?: "Unknown error")

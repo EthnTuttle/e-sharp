@@ -108,6 +108,25 @@ class DeviceStore(private val context: Context) {
     }
 
     /**
+     * Remove a device by IP from the current network's stored list.
+     */
+    fun removeDevice(ip: String) {
+        val networkKey = getCurrentNetworkKey() ?: "unknown"
+        val raw = prefs.getString("$KEY_PREFIX_DEVICES$networkKey", null) ?: return
+        val array = JSONArray(raw)
+        val filtered = JSONArray()
+        for (i in 0 until array.length()) {
+            val obj = array.getJSONObject(i)
+            if (obj.optString("ip") != ip) {
+                filtered.put(obj)
+            }
+        }
+        prefs.edit()
+            .putString("$KEY_PREFIX_DEVICES$networkKey", filtered.toString())
+            .apply()
+    }
+
+    /**
      * Get a single device by IP from the current network.
      */
     fun getDevice(ip: String): BitaxeDevice? {

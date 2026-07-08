@@ -23,6 +23,7 @@ class WalletStore(context: Context) {
         private const val KEY_AUTO_MELT_ENABLED = "auto_melt_enabled"
         private const val KEY_BOLT12_OFFER = "bolt12_offer"
         private const val KEY_BACKUP_COMPLETED = "backup_completed"
+        private const val KEY_CONFIG_BACKUP_COMPLETED = "config_backup_completed"
     }
 
     private val prefs: SharedPreferences =
@@ -39,6 +40,10 @@ class WalletStore(context: Context) {
     var backupCompleted: Boolean
         get() = prefs.getBoolean(KEY_BACKUP_COMPLETED, false)
         set(value) { prefs.edit().putBoolean(KEY_BACKUP_COMPLETED, value).apply() }
+
+    var configBackupCompleted: Boolean
+        get() = prefs.getBoolean(KEY_CONFIG_BACKUP_COMPLETED, false)
+        set(value) { prefs.edit().putBoolean(KEY_CONFIG_BACKUP_COMPLETED, value).apply() }
 }
 
 @Composable

@@ -250,11 +250,16 @@
     <string name="config_export_button">Export to File</string>
     <string name="config_export_success">Configuration exported successfully</string>
     <string name="config_export_failed">Export failed: %1$s</string>
+    <string name="config_backup_done">Config backup complete</string>
+    <string name="config_backup_needed">Not backed up</string>
 
     <!-- Device Labels & Fleet UX -->
     <string name="device_label_edit">Edit Label</string>
     <string name="device_label_hint">e.g. Kitchen Bitaxe</string>
     <string name="device_label_save">Save</string>
+    <string name="device_remove">Remove</string>
+    <string name="device_remove_title">Remove Device</string>
+    <string name="device_remove_confirm">Remove %1$s from your device list? It will reappear on the next network scan if still reachable.</string>
     <string name="device_restart">Restart Miner</string>
     <string name="device_restart_success">Restart command sent</string>
     <string name="device_restart_failed">Failed to restart: %1$s</string>

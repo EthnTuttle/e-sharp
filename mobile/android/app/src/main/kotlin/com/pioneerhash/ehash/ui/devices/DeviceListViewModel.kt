@@ -139,6 +139,14 @@ class DeviceListViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun removeDevice(ip: String) {
+        deviceStore.removeDevice(ip)
+        // Update in-memory state
+        _uiState.update { state ->
+            state.copy(devices = state.devices.filter { it.ip != ip })
+        }
+    }
+
     /**
      * Capture the initial sats balance and schedule a check after 5 minutes.
      */

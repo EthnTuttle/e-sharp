@@ -45,6 +45,7 @@ data class SettingsUiState(
     val themeMode: ThemeMode = ThemeMode.System,
     val deviceCount: Int = 0,
     val appVersion: String = "",
+    val configBackupCompleted: Boolean = false,
     val showResetDialog: Boolean = false,
     val showUnpairDialog: Boolean = false,
     val resetStep: ResetStep = ResetStep.None,
@@ -111,6 +112,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     themeMode = settingsStore.themeMode,
                     deviceCount = devices.size,
                     appVersion = appVersion,
+                    configBackupCompleted = walletStore.configBackupCompleted,
                 )
             }
         }
@@ -178,6 +180,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             walletStore.autoMeltEnabled = false
             walletStore.bolt12Offer = ""
             walletStore.backupCompleted = false
+            walletStore.configBackupCompleted = false
             settingsStore.workerNameTemplate = "{hostname}"
             settingsStore.themeMode = ThemeMode.System
             _uiState.update {
