@@ -113,6 +113,9 @@ fun EhashApp() {
                     onNavigateBack = {
                         navController.popBackStack()
                     },
+                    onNavigateToDevice = { ip, port ->
+                        navController.navigate("bitaxe-detail/$ip/$port")
+                    },
                 )
             }
 
@@ -129,6 +132,9 @@ fun EhashApp() {
                     },
                     onNavigateBack = {
                         navController.popBackStack()
+                    },
+                    onNavigateToDevice = { ip, port ->
+                        navController.navigate("bitaxe-detail/$ip/$port")
                     },
                 )
             }

@@ -220,6 +220,15 @@
     <string name="settings_reset_title">Reset App</string>
     <string name="settings_reset_confirm">This will erase all app data including mint pairing, wallet settings, and preferences. This cannot be undone.</string>
 
+    <!-- Device Labels & Fleet UX -->
+    <string name="device_label_edit">Edit Label</string>
+    <string name="device_label_hint">e.g. Kitchen Bitaxe</string>
+    <string name="device_label_save">Save</string>
+    <string name="device_restart">Restart Miner</string>
+    <string name="device_restart_success">Restart command sent</string>
+    <string name="device_restart_failed">Failed to restart: %1$s</string>
+    <string name="earning_silence_warning">No earnings detected in 5 minutes. Check that your miner is configured correctly.</string>
+
     <!-- Error States -->
     <string name="error_device_unreachable_title">%1$s unreachable</string>
     <string name="error_device_unreachable_hint">Check that the device is powered on and connected to WiFi.</string>
