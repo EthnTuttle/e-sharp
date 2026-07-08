@@ -5,9 +5,14 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.pioneerhash.ehash.core.KeysetStateInfo
 import com.pioneerhash.ehash.core.TokenBalance
+import com.pioneerhash.ehash.crypto.HpubKeyManager
 import com.pioneerhash.ehash.daemon.DaemonConnection
 import com.pioneerhash.ehash.daemon.DaemonStore
+import com.pioneerhash.ehash.daemon.EhashRustBridge
 import com.pioneerhash.ehash.daemon.MiningStatus
+import com.pioneerhash.ehash.daemon.MintStore
+import com.pioneerhash.ehash.discovery.DeviceStore
+import com.pioneerhash.ehash.network.BitaxeApiClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -40,6 +45,20 @@ data class DashboardUiState(
     val workers: List<WorkerInfo> = emptyList(),
     /** Estimated current Bitcoin block height (derived from keyset lifecycle data). */
     val currentHeight: ULong? = null,
+    /** Whether a daemon is paired (used to show setup-required vs dashboard). */
+    val isPaired: Boolean = false,
+    /** Discovered Bitaxe devices on the local network. */
+    val localMiners: List<com.pioneerhash.ehash.model.BitaxeDevice> = emptyList(),
+    /** This app's hpub for classifying miners. */
+    val myHpub: String? = null,
+    /** True while miners are being refreshed in background. */
+    val isRefreshingMiners: Boolean = false,
+    /** True when the current network differs from the network miners were saved on. */
+    val networkMismatch: Boolean = false,
+    /** The network key where miners were originally saved (for the mismatch banner). */
+    val savedNetworkName: String? = null,
+    /** Set of miner IPs that failed to respond during the last refresh. */
+    val unreachableMiners: Set<String> = emptySet(),
 )
 
 /**
@@ -61,6 +80,10 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private val daemonStore = DaemonStore(application)
+    private val mintStore = MintStore(application)
+    private val keyManager = HpubKeyManager(application)
+    private val deviceStore = DeviceStore(application.applicationContext)
+    private val apiClient = BitaxeApiClient()
 
     private val _uiState = MutableStateFlow(DashboardUiState())
     val uiState: StateFlow<DashboardUiState> = _uiState.asStateFlow()
@@ -72,6 +95,81 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
 
     init {
         connectToDaemon()
+        loadLocalMiners()
+    }
+
+    fun refreshLocalMiners() {
+        loadLocalMiners()
+    }
+
+    private fun loadLocalMiners() {
+        _uiState.update { it.copy(isRefreshingMiners = true) }
+
+        // Check for network mismatch: get devices from best available network
+        val currentNetworkKey = deviceStore.getCurrentNetworkKey()
+        val bestNetwork = deviceStore.getDevicesFromBestNetwork()
+        val saved: List<com.pioneerhash.ehash.model.BitaxeDevice>
+        val mismatch: Boolean
+        val savedNetwork: String?
+
+        if (bestNetwork != null) {
+            saved = bestNetwork.second
+            mismatch = currentNetworkKey != null && currentNetworkKey != bestNetwork.first
+            savedNetwork = if (mismatch) bestNetwork.first else null
+        } else {
+            saved = emptyList()
+            mismatch = false
+            savedNetwork = null
+        }
+
+        if (saved.isNotEmpty()) {
+            _uiState.update {
+                it.copy(
+                    localMiners = saved,
+                    networkMismatch = mismatch,
+                    savedNetworkName = savedNetwork,
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(networkMismatch = mismatch, savedNetworkName = savedNetwork)
+            }
+        }
+
+        // Load hpub for classification: prefer daemon, fall back to local key
+        viewModelScope.launch {
+            val info = daemonStore.getDaemonInfo()
+            val hpub = info?.hpub ?: keyManager.getOrCreateHpub()
+            _uiState.update { it.copy(myHpub = hpub) }
+        }
+        // Refresh device info in background and track unreachable miners
+        viewModelScope.launch(Dispatchers.IO) {
+            val refreshed = mutableListOf<com.pioneerhash.ehash.model.BitaxeDevice>()
+            val unreachable = mutableSetOf<String>()
+
+            for (device in saved) {
+                val result = apiClient.getSystemInfo(device.ip, device.port)
+                val info = result.getOrNull()
+                if (info != null) {
+                    refreshed.add(info.toDevice(device.ip, device.port))
+                } else {
+                    unreachable.add(device.ip)
+                }
+            }
+
+            if (refreshed.isNotEmpty()) {
+                deviceStore.saveDevices(refreshed)
+            }
+            // Update UI: show refreshed devices first, then unreachable ones with stale data
+            val allDevices = refreshed + saved.filter { it.ip in unreachable }
+            _uiState.update {
+                it.copy(
+                    localMiners = allDevices,
+                    unreachableMiners = unreachable,
+                    isRefreshingMiners = false,
+                )
+            }
+        }
     }
 
     /**
@@ -82,11 +180,11 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         connectJob = viewModelScope.launch {
             val info = daemonStore.getDaemonInfo()
             if (info == null) {
-                _uiState.update { it.copy(connectionState = ConnectionState.Error("No paired daemon found")) }
+                _uiState.update { it.copy(isPaired = false) }
                 return@launch
             }
 
-            _uiState.update { it.copy(connectionState = ConnectionState.Connecting) }
+            _uiState.update { it.copy(isPaired = true, connectionState = ConnectionState.Connecting) }
 
             val conn = DaemonConnection(info.nodeId)
             val result = conn.connect()
@@ -124,36 +222,42 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     /**
-     * Fetch mining status and token balance from the daemon.
+     * Fetch mining status from the daemon stub, and token balance from the real mint.
      * On failure, trigger reconnect with exponential backoff.
      */
     private suspend fun fetchStatus() {
         val conn = connection ?: return
 
         val statusResult = conn.getMiningStatus()
-        val tokenResult = conn.getTokenBalance()
 
-        if (statusResult.isSuccess && tokenResult.isSuccess) {
+        // Token balance: use real mint RPC if mintNodeId is available
+        val mintNodeId = mintStore.mintNodeId
+        val tokenResult = if (mintNodeId != null) {
+            EhashRustBridge.mintGetBalance(mintNodeId)
+        } else {
+            Result.failure(IllegalStateException("No mint configured"))
+        }
+
+        if (statusResult.isSuccess) {
             val status = statusResult.getOrThrow()
-            val tokens = tokenResult.getOrThrow()
             val workers = deriveWorkers(status)
+            val tokens = tokenResult.getOrNull()
 
-            // Estimate current height from keyset lifecycle data
-            val estimatedHeight = tokens.tranches
-                .mapNotNull { tranche ->
+            val estimatedHeight = tokens?.tranches
+                ?.mapNotNull { tranche ->
                     when (val state = tranche.keysetState) {
                         is KeysetStateInfo.Melting -> state.expiresAtHeight
                         is KeysetStateInfo.Calculating -> state.startedAtHeight
                         else -> null
                     }
                 }
-                .maxOrNull()
+                ?.maxOrNull()
 
             _uiState.update {
                 it.copy(
                     connectionState = ConnectionState.Connected,
                     miningStatus = status,
-                    tokenBalance = tokens,
+                    tokenBalance = tokens ?: it.tokenBalance,
                     workers = workers,
                     currentHeight = estimatedHeight ?: it.currentHeight,
                 )
