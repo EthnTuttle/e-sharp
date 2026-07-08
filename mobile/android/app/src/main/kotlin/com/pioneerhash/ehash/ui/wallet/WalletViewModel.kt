@@ -7,6 +7,8 @@ import com.pioneerhash.ehash.core.KeysetStateInfo
 import com.pioneerhash.ehash.core.TokenBalance
 import com.pioneerhash.ehash.daemon.DaemonConnection
 import com.pioneerhash.ehash.daemon.DaemonStore
+import com.pioneerhash.ehash.daemon.EhashRustBridge
+import com.pioneerhash.ehash.daemon.MintStore
 import com.pioneerhash.ehash.daemon.TokenEvent
 import com.pioneerhash.ehash.notifications.EhashNotificationManager
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +23,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
 /**
+ * How the wallet is connected to its mint.
+ */
+enum class ConnectionMode {
+    /** No mint connection configured. */
+    NotConnected,
+    /** Connected directly to a mint via EhashRustBridge. */
+    DirectMint,
+    /** Connected through a paired daemon. */
+    DaemonProxied,
+}
+
+/**
  * UI state for the wallet screen.
  */
 data class WalletUiState(
@@ -31,6 +45,12 @@ data class WalletUiState(
     val error: String? = null,
     /** Estimated current Bitcoin block height (derived from keyset lifecycle data). */
     val currentHeight: ULong? = null,
+    /** Current connection mode for the wallet. */
+    val connectionMode: ConnectionMode = ConnectionMode.NotConnected,
+    /** Display name for the connected mint/daemon (e.g. daemon name or node ID prefix). */
+    val connectedName: String? = null,
+    /** Epoch millis of the last successful token mint/receive event. */
+    val lastMintedAt: Long? = null,
 )
 
 class WalletViewModel(application: Application) : AndroidViewModel(application) {
@@ -41,6 +61,7 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private val daemonStore = DaemonStore(application)
+    private val mintStore = MintStore(application)
     private val walletStore = WalletStore(application)
     private val notificationManager = EhashNotificationManager(application)
     private val offlineCache = com.pioneerhash.ehash.daemon.OfflineCache(application)
@@ -64,27 +85,90 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun connectAndSubscribe() {
         viewModelScope.launch {
+            // Try daemon-proxied path first
             val info = daemonStore.getDaemonInfo()
-            if (info == null) {
-                _uiState.update { it.copy(isLoading = false, error = "No paired daemon") }
-                return@launch
+            if (info != null) {
+                // Migrate mint node ID to MintStore if available
+                info.mintNodeId?.let { mintStore.migrateFromDaemon(it) }
+
+                val conn = DaemonConnection(info.nodeId)
+                val result = conn.connect()
+                if (result.isSuccess) {
+                    connection = conn
+                    _uiState.update {
+                        it.copy(
+                            connectionMode = ConnectionMode.DaemonProxied,
+                            connectedName = info.daemonName,
+                        )
+                    }
+                    startRefreshLoop()
+                    startTokenEventListener()
+                    return@launch
+                }
+                // Daemon connection failed — fall through to direct mint
             }
 
-            val conn = DaemonConnection(info.nodeId)
-            val result = conn.connect()
-            if (result.isFailure) {
+            // Try direct mint connection via MintStore
+            val mintNodeId = mintStore.mintNodeId
+            if (mintNodeId != null) {
                 _uiState.update {
                     it.copy(
-                        isLoading = false,
-                        error = result.exceptionOrNull()?.message ?: "Connection failed",
+                        connectionMode = ConnectionMode.DirectMint,
+                        connectedName = mintNodeId.take(8) + "…",
                     )
                 }
+                startDirectMintRefreshLoop(mintNodeId)
                 return@launch
             }
 
-            connection = conn
-            startRefreshLoop()
-            startTokenEventListener()
+            // Neither available — show NotConnected state (not an error)
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    connectionMode = ConnectionMode.NotConnected,
+                )
+            }
+        }
+    }
+
+    /**
+     * Refresh loop for direct mint connection (no daemon).
+     * Uses EhashRustBridge to query the mint directly.
+     */
+    private fun startDirectMintRefreshLoop(mintNodeId: String) {
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
+            while (true) {
+                fetchDirectMintBalance(mintNodeId)
+                delay(REFRESH_INTERVAL_MS)
+            }
+        }
+    }
+
+    private suspend fun fetchDirectMintBalance(mintNodeId: String) {
+        val result = EhashRustBridge.mintGetBalance(mintNodeId)
+        if (result.isSuccess) {
+            val balance = result.getOrThrow()
+            val estimatedHeight = estimateCurrentHeight(balance)
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    balance = balance,
+                    error = null,
+                    currentHeight = estimatedHeight ?: it.currentHeight,
+                )
+            }
+            offlineCache.cacheTokenBalance(balance)
+            checkMeltDeadlineNotifications(balance, estimatedHeight)
+        } else {
+            val cached = offlineCache.getCachedTokenBalance()
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    balance = cached ?: it.balance,
+                    error = result.exceptionOrNull()?.message ?: "Failed to fetch balance",
+                )
+            }
         }
     }
 
@@ -176,7 +260,10 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
                     _uiState.update { state ->
                         val events = (listOf(event) + state.recentEvents)
                             .take(MAX_RECENT_EVENTS)
-                        state.copy(recentEvents = events)
+                        state.copy(
+                            recentEvents = events,
+                            lastMintedAt = System.currentTimeMillis(),
+                        )
                     }
                     notificationManager.notifyTokenReceived(
                         amount = event.ehashAmount,

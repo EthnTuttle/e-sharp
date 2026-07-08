@@ -16,6 +16,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -29,6 +30,8 @@ fun WalletScreen(
     viewModel: WalletViewModel = viewModel(),
     onNavigateToMelt: (keysetId: String) -> Unit = {},
     onNavigateToBackup: () -> Unit = {},
+    onConnectMint: () -> Unit = {},
+    onEnterMintManually: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
@@ -37,11 +40,13 @@ fun WalletScreen(
             CenterAlignedTopAppBar(
                 title = { Text(stringResource(R.string.wallet_title)) },
                 actions = {
-                    IconButton(onClick = { viewModel.refresh() }) {
-                        Icon(
-                            Icons.Default.Refresh,
-                            contentDescription = stringResource(R.string.refresh),
-                        )
+                    if (state.connectionMode != ConnectionMode.NotConnected) {
+                        IconButton(onClick = { viewModel.refresh() }) {
+                            Icon(
+                                Icons.Default.Refresh,
+                                contentDescription = stringResource(R.string.refresh),
+                            )
+                        }
                     }
                 },
             )
@@ -56,6 +61,18 @@ fun WalletScreen(
             ) {
                 CircularProgressIndicator()
             }
+            return@Scaffold
+        }
+
+        // Show connect prompt when not connected to any mint
+        if (state.connectionMode == ConnectionMode.NotConnected) {
+            MintConnectPrompt(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+                onConnectMint = onConnectMint,
+                onEnterManually = onEnterMintManually,
+            )
             return@Scaffold
         }
 
@@ -84,6 +101,16 @@ fun WalletScreen(
                 }
             }
 
+            // Connection status
+            state.connectedName?.let { name ->
+                item {
+                    ConnectionStatusRow(
+                        mode = state.connectionMode,
+                        name = name,
+                    )
+                }
+            }
+
             // Total balance card
             state.balance?.let { balance ->
                 item {
@@ -91,6 +118,13 @@ fun WalletScreen(
                         estimatedSats = balance.estimatedSats.toLong(),
                         btcPriceUsd = state.btcPriceUsd,
                     )
+                }
+
+                // Subtle "last minted" indicator
+                state.lastMintedAt?.let { mintedAt ->
+                    item {
+                        LastMintedLabel(mintedAtMillis = mintedAt)
+                    }
                 }
 
                 // Melting deadline alerts — show before tranche cards for visibility
@@ -143,6 +177,33 @@ fun WalletScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ConnectionStatusRow(
+    mode: ConnectionMode,
+    name: String,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primary),
+        )
+        Text(
+            text = when (mode) {
+                ConnectionMode.DaemonProxied -> name
+                ConnectionMode.DirectMint -> "Mint $name"
+                ConnectionMode.NotConnected -> "Not connected"
+            },
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -214,12 +275,12 @@ private fun TrancheCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = stringResource(R.string.wallet_token_count, tranche.ehash),
+                    text = stringResource(R.string.wallet_token_count, tranche.ehash.toLong()),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    text = stringResource(R.string.sats_value, tranche.estimatedSats),
+                    text = stringResource(R.string.sats_value, tranche.estimatedSats.toLong()),
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
                 )
@@ -341,5 +402,67 @@ private fun RowScope.TimelineConnector() {
             .weight(1f)
             .padding(horizontal = 2.dp)
             .background(MaterialTheme.colorScheme.outlineVariant),
+    )
+}
+
+@Composable
+private fun MintConnectPrompt(
+    modifier: Modifier = Modifier,
+    onConnectMint: () -> Unit,
+    onEnterManually: () -> Unit,
+) {
+    Column(
+        modifier = modifier.padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = stringResource(R.string.mint_connect_title),
+            style = MaterialTheme.typography.headlineMedium,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = stringResource(R.string.mint_connect_hint),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(32.dp))
+
+        FilledTonalButton(
+            onClick = onConnectMint,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.mint_connect_scan))
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+        OutlinedButton(
+            onClick = onEnterManually,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.mint_connect_manual))
+        }
+    }
+}
+
+@Composable
+private fun LastMintedLabel(mintedAtMillis: Long) {
+    val elapsedMs = System.currentTimeMillis() - mintedAtMillis
+    val elapsedSecs = elapsedMs / 1000L
+
+    val relativeText = when {
+        elapsedSecs < 60 -> stringResource(R.string.wallet_last_minted_just_now)
+        elapsedSecs < 3600 -> stringResource(R.string.wallet_last_minted_minutes, (elapsedSecs / 60).toInt())
+        elapsedSecs < 86400 -> stringResource(R.string.wallet_last_minted_hours, (elapsedSecs / 3600).toInt())
+        else -> stringResource(R.string.wallet_last_minted_days, (elapsedSecs / 86400).toInt())
+    }
+
+    Text(
+        text = stringResource(R.string.wallet_last_minted, relativeText),
+        modifier = Modifier.fillMaxWidth(),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
     )
 }

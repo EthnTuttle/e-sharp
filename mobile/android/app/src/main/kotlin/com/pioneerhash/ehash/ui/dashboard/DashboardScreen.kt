@@ -8,10 +8,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
@@ -22,6 +24,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pioneerhash.ehash.R
 import com.pioneerhash.ehash.core.KeysetStateInfo
+import com.pioneerhash.ehash.model.BitaxeDevice
 import com.pioneerhash.ehash.ui.wallet.MeltingDeadlineBanner
 import com.pioneerhash.ehash.ui.wallet.computeMeltingAlerts
 
@@ -32,27 +35,25 @@ fun DashboardScreen(
     onNavigateBack: () -> Unit,
     onNavigateToLogs: () -> Unit = {},
     onNavigateToMelt: (keysetId: String) -> Unit = {},
+    onNavigateToMinerSetup: () -> Unit = {},
+    onNavigateToDevice: (ip: String, port: Int) -> Unit = { _, _ -> },
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshLocalMiners()
+    }
 
     Scaffold(
         topBar = {
             CenterAlignedTopAppBar(
                 title = { Text(stringResource(R.string.dashboard_title)) },
                 actions = {
-                    IconButton(onClick = onNavigateToLogs) {
-                        Icon(
-                            Icons.Default.List,
-                            contentDescription = stringResource(R.string.logs_button),
-                        )
-                    }
-                    if (state.connectionState is ConnectionState.Error ||
-                        state.connectionState is ConnectionState.Disconnected
-                    ) {
-                        IconButton(onClick = { viewModel.reconnect() }) {
+                    if (state.isPaired) {
+                        IconButton(onClick = onNavigateToLogs) {
                             Icon(
-                                Icons.Default.Refresh,
-                                contentDescription = stringResource(R.string.reconnect),
+                                Icons.Default.List,
+                                contentDescription = stringResource(R.string.logs_button),
                             )
                         }
                     }
@@ -60,6 +61,17 @@ fun DashboardScreen(
             )
         }
     ) { padding ->
+        // Show full-screen setup prompt only when no daemon paired AND no miners discovered
+        if (!state.isPaired && state.localMiners.isEmpty()) {
+            MiningSetupRequired(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+                onSetup = onNavigateToMinerSetup,
+            )
+            return@Scaffold
+        }
+
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -68,27 +80,76 @@ fun DashboardScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             contentPadding = PaddingValues(vertical = 16.dp),
         ) {
-            // Connection badge
-            item {
-                ConnectionBadge(connectionState = state.connectionState)
-            }
-
-            // Mining stats card
-            item {
-                MiningStatsCard(state = state)
-            }
-
-            // Workers breakdown
-            if (state.workers.isNotEmpty()) {
+            // Local miners section — always show discovered miners
+            if (state.localMiners.isNotEmpty()) {
                 item {
-                    Text(
-                        text = stringResource(R.string.workers_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.padding(top = 8.dp),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.local_miners_title),
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        if (state.isRefreshingMiners) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            IconButton(onClick = { viewModel.refreshLocalMiners() }) {
+                                Icon(
+                                    Icons.Default.Refresh,
+                                    contentDescription = stringResource(R.string.local_miners_refresh),
+                                )
+                            }
+                        }
+                    }
+                }
+                // Network mismatch warning banner
+                if (state.networkMismatch) {
+                    item {
+                        NetworkMismatchBanner()
+                    }
+                }
+                items(state.localMiners, key = { it.ip }) { device ->
+                    val isUnreachable = device.ip in state.unreachableMiners
+                    LocalMinerCard(
+                        device = device,
+                        myHpub = state.myHpub,
+                        isUnreachable = isUnreachable,
+                        onClick = { onNavigateToDevice(device.ip, device.port) },
                     )
                 }
-                items(state.workers) { worker ->
-                    WorkerCard(worker = worker)
+            }
+
+            // Daemon connection section (only when paired)
+            if (state.isPaired) {
+                item {
+                    ConnectionBadge(connectionState = state.connectionState)
+                }
+
+                item {
+                    MiningStatsCard(state = state)
+                }
+
+                if (state.workers.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = stringResource(R.string.workers_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                    items(state.workers) { worker ->
+                        WorkerCard(worker = worker)
+                    }
+                }
+            } else {
+                // Not paired — show a compact setup card instead of blocking the whole screen
+                item {
+                    DaemonSetupCard(onSetup = onNavigateToMinerSetup)
                 }
             }
 
@@ -291,7 +352,7 @@ private fun TokenBalanceCard(state: DashboardUiState) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    text = stringResource(R.string.sats_value, balance.estimatedSats),
+                    text = stringResource(R.string.sats_value, balance.estimatedSats.toLong()),
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Bold,
                 )
@@ -310,7 +371,7 @@ private fun TokenBalanceCard(state: DashboardUiState) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    text = stringResource(R.string.ehash_value, balance.totalEhash),
+                    text = stringResource(R.string.ehash_value, balance.totalEhash.toLong()),
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -335,7 +396,7 @@ private fun TokenBalanceCard(state: DashboardUiState) {
                         Text(
                             text = stringResource(
                                 R.string.tranche_entry,
-                                tranche.trancheIndex,
+                                tranche.trancheIndex.toInt(),
                                 tranche.keysetState.displayName(),
                             ),
                             style = MaterialTheme.typography.bodySmall,
@@ -374,4 +435,159 @@ private fun KeysetStateInfo.displayName(): String = when (this) {
     is KeysetStateInfo.Calculating -> "Calculating"
     is KeysetStateInfo.Melting -> "Melting"
     is KeysetStateInfo.Expired -> "Expired"
+}
+
+@Composable
+private fun DaemonSetupCard(onSetup: () -> Unit) {
+    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = stringResource(R.string.daemon_setup_card_title),
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = stringResource(R.string.daemon_setup_card_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            FilledTonalButton(onClick = onSetup) {
+                Text(stringResource(R.string.mining_setup_button))
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocalMinerCard(
+    device: BitaxeDevice,
+    myHpub: String?,
+    isUnreachable: Boolean = false,
+    onClick: () -> Unit = {},
+) {
+    val status = when {
+        myHpub != null && device.stratumUser.startsWith(myHpub) -> "mine"
+        device.stratumUser.startsWith("hpub") -> "other_hpub"
+        device.stratumUser.isNotBlank() -> "external"
+        else -> "unconfigured"
+    }
+    val statusText = if (isUnreachable) {
+        stringResource(R.string.local_miner_unreachable)
+    } else {
+        when (status) {
+            "other_hpub" -> stringResource(R.string.config_status_other_hpub)
+            "external" -> stringResource(R.string.config_status_external)
+            else -> stringResource(R.string.config_status_unconfigured)
+        }
+    }
+    val statusColor = if (isUnreachable) {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    } else {
+        when (status) {
+            "other_hpub" -> MaterialTheme.colorScheme.tertiary
+            "external" -> MaterialTheme.colorScheme.onSurfaceVariant
+            else -> MaterialTheme.colorScheme.error
+        }
+    }
+
+    OutlinedCard(
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (isUnreachable) Modifier.alpha(0.5f) else Modifier),
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(device.hostname, style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "${device.model} · ${device.ip}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = statusColor.copy(alpha = 0.12f),
+                ) {
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = statusColor,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            if (device.stratumUrl.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = stringResource(R.string.local_miner_current_pool, device.stratumUrl),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NetworkMismatchBanner() {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer,
+        ),
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Default.Warning,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = stringResource(R.string.network_mismatch_warning),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MiningSetupRequired(
+    modifier: Modifier = Modifier,
+    onSetup: () -> Unit,
+) {
+    Column(
+        modifier = modifier.padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = stringResource(R.string.dashboard_title),
+            style = MaterialTheme.typography.headlineMedium,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = stringResource(R.string.mining_setup_required),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(32.dp))
+        FilledTonalButton(onClick = onSetup) {
+            Text(stringResource(R.string.mining_setup_button))
+        }
+    }
 }
