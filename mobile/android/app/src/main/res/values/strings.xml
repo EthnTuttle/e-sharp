@@ -253,6 +253,17 @@
     <string name="translator_disconnected_title">Translator Disconnected</string>
     <string name="translator_disconnected_message">Lost connection to the ehash Translator. Mining may have stopped.</string>
 
+    <!-- Wallet Carousel / Block Info -->
+    <string name="wallet_block_height">Block #%1$d</string>
+    <string name="wallet_blocks_remaining">%1$d blocks remaining</string>
+    <string name="wallet_expires_at_block">Expires at block #%1$d</string>
+    <string name="wallet_started_at_block">Started at block #%1$d</string>
+    <string name="wallet_melt_all">Melt All</string>
+    <string name="wallet_expired_forfeited">Forfeited: %1$d sats</string>
+    <string name="wallet_expired_thank_you">Thank you for your contribution to the mint</string>
+    <string name="wallet_expired_remove">Remove</string>
+    <string name="melt_scan_invoice">Scan Invoice</string>
+
     <!-- Bitaxe Detail -->
     <string name="bitaxe_detail_title">Bitaxe Settings</string>
     <string name="stratum_url_label">Stratum URL</string>
