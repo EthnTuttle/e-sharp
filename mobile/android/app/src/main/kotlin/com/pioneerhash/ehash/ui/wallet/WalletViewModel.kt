@@ -41,6 +41,7 @@ data class WalletUiState(
     val connectionMode: ConnectionMode = ConnectionMode.NotConnected,
     val connectedName: String? = null,
     val lastMintedAt: Long? = null,
+    val backupCompleted: Boolean = false,
 )
 
 class WalletViewModel(application: Application) : AndroidViewModel(application) {
@@ -67,7 +68,12 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
     private val notifiedKeysetStates = mutableMapOf<UInt, KeysetStateInfo>()
 
     init {
+        loadBackupState()
         connectAndSubscribe()
+    }
+
+    private fun loadBackupState() {
+        _uiState.update { it.copy(backupCompleted = walletStore.backupCompleted) }
     }
 
     private fun connectAndSubscribe() {
@@ -189,6 +195,7 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun refresh() {
+        loadBackupState()
         val mintNodeId = mintStore.mintNodeId ?: return
         viewModelScope.launch { fetchDirectMintBalance(mintNodeId) }
     }

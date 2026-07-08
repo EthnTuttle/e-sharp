@@ -24,6 +24,16 @@ enum class ThemeMode {
 }
 
 /**
+ * Multi-step confirmation flow for "Change Mint" (reset).
+ */
+enum class ResetStep {
+    None,
+    Warning,
+    TypeConfirm,
+    FinalConfirm,
+}
+
+/**
  * UI state for the settings screen.
  */
 data class SettingsUiState(
@@ -36,6 +46,7 @@ data class SettingsUiState(
     val appVersion: String = "",
     val showResetDialog: Boolean = false,
     val showUnpairDialog: Boolean = false,
+    val resetStep: ResetStep = ResetStep.None,
 )
 
 /**
@@ -116,11 +127,23 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun showResetDialog() {
-        _uiState.update { it.copy(showResetDialog = true) }
+        _uiState.update { it.copy(showResetDialog = true, resetStep = ResetStep.Warning) }
     }
 
     fun dismissResetDialog() {
-        _uiState.update { it.copy(showResetDialog = false) }
+        _uiState.update { it.copy(showResetDialog = false, resetStep = ResetStep.None) }
+    }
+
+    fun advanceResetStep() {
+        _uiState.update { state ->
+            val nextStep = when (state.resetStep) {
+                ResetStep.None -> ResetStep.Warning
+                ResetStep.Warning -> ResetStep.TypeConfirm
+                ResetStep.TypeConfirm -> ResetStep.FinalConfirm
+                ResetStep.FinalConfirm -> ResetStep.FinalConfirm
+            }
+            state.copy(resetStep = nextStep)
+        }
     }
 
     fun showUnpairDialog() {
@@ -150,6 +173,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             daemonStore.clearDaemonInfo()
             walletStore.autoMeltEnabled = false
             walletStore.bolt12Offer = ""
+            walletStore.backupCompleted = false
             settingsStore.workerNameTemplate = "{hostname}"
             settingsStore.themeMode = ThemeMode.System
             _uiState.update {

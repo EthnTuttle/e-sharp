@@ -6,6 +6,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -192,7 +193,7 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Reset App button
+            // Change Mint button
             Button(
                 onClick = { viewModel.showResetDialog() },
                 modifier = Modifier.fillMaxWidth(),
@@ -202,12 +203,12 @@ fun SettingsScreen(
                 ),
             ) {
                 Icon(
-                    Icons.Default.Delete,
+                    Icons.Default.SwapHoriz,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(stringResource(R.string.settings_reset_app))
+                Text(stringResource(R.string.settings_change_mint))
             }
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -239,29 +240,81 @@ fun SettingsScreen(
         )
     }
 
-    // Reset App confirmation dialog
-    if (state.showResetDialog) {
-        AlertDialog(
-            onDismissRequest = { viewModel.dismissResetDialog() },
-            icon = { Icon(Icons.Default.Delete, contentDescription = null) },
-            title = { Text(stringResource(R.string.settings_reset_title)) },
-            text = { Text(stringResource(R.string.settings_reset_confirm)) },
-            confirmButton = {
-                TextButton(
-                    onClick = { viewModel.resetApp(onReset) },
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error,
-                    ),
-                ) {
-                    Text(stringResource(R.string.settings_reset_app))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { viewModel.dismissResetDialog() }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
-        )
+    // Change Mint multi-step confirmation dialog
+    when (state.resetStep) {
+        ResetStep.Warning -> {
+            AlertDialog(
+                onDismissRequest = { viewModel.dismissResetDialog() },
+                icon = { Icon(Icons.Default.SwapHoriz, contentDescription = null) },
+                title = { Text(stringResource(R.string.settings_change_mint_warning_title)) },
+                text = { Text(stringResource(R.string.settings_change_mint_warning_body)) },
+                confirmButton = {
+                    TextButton(
+                        onClick = { viewModel.advanceResetStep() },
+                    ) {
+                        Text(stringResource(R.string.settings_change_mint_continue))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { viewModel.dismissResetDialog() }) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                },
+            )
+        }
+        ResetStep.TypeConfirm -> {
+            var confirmText by remember { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = { viewModel.dismissResetDialog() },
+                title = { Text(stringResource(R.string.settings_change_mint_type_confirm)) },
+                text = {
+                    OutlinedTextField(
+                        value = confirmText,
+                        onValueChange = { confirmText = it },
+                        label = { Text(stringResource(R.string.settings_change_mint_type_hint)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = { viewModel.advanceResetStep() },
+                        enabled = confirmText == "RESET",
+                    ) {
+                        Text(stringResource(R.string.settings_change_mint_continue))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { viewModel.dismissResetDialog() }) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                },
+            )
+        }
+        ResetStep.FinalConfirm -> {
+            AlertDialog(
+                onDismissRequest = { viewModel.dismissResetDialog() },
+                icon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                title = { Text(stringResource(R.string.settings_change_mint_final_title)) },
+                text = { Text(stringResource(R.string.settings_change_mint_final_body)) },
+                confirmButton = {
+                    TextButton(
+                        onClick = { viewModel.resetApp(onReset) },
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error,
+                        ),
+                    ) {
+                        Text(stringResource(R.string.settings_change_mint_final_confirm))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { viewModel.dismissResetDialog() }) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                },
+            )
+        }
+        ResetStep.None -> { /* No dialog shown */ }
     }
 }
 
