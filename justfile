@@ -186,6 +186,42 @@ logs-timeline:
     ./scripts/analyze-timeline.sh
 
 # ============================================================================
+# Android Commands
+# ============================================================================
+
+# Build Android debug APK
+apk:
+    nix-shell -p jdk17 --run "cd mobile/android && JAVA_HOME=\$(dirname \$(dirname \$(readlink -f \$(which java)))) ANDROID_HOME=/home/radio/Android/Sdk ./gradlew assembleDebug"
+
+# Install APK to connected device via ADB
+apk-install: apk
+    nix-shell -p android-tools --run "adb install -r mobile/android/app/build/outputs/apk/debug/app-debug.apk"
+
+# Pull logcat from connected device (filtered to ehash)
+logcat:
+    nix-shell -p android-tools --run "adb logcat -s 'EhashApp:*' 'AndroidRuntime:*' '*:E' | grep -i ehash"
+
+# Full logcat (unfiltered)
+logcat-all:
+    nix-shell -p android-tools --run "adb logcat"
+
+# List connected ADB devices
+adb-devices:
+    nix-shell -p android-tools --run "adb devices -l"
+
+# Take a screenshot from connected device
+screenshot:
+    nix-shell -p android-tools --run "adb exec-out screencap -p > /tmp/ehash-screenshot.png && echo 'Saved to /tmp/ehash-screenshot.png'"
+
+# Clear app data on device
+apk-clear:
+    nix-shell -p android-tools --run "adb shell pm clear com.pioneerhash.ehash"
+
+# Uninstall app from device
+apk-uninstall:
+    nix-shell -p android-tools --run "adb uninstall com.pioneerhash.ehash"
+
+# ============================================================================
 # Code Quality Commands
 # ============================================================================
 
