@@ -184,7 +184,6 @@ fun WalletScreen(
                 item {
                     TotalBalanceCard(
                         estimatedSats = balance.estimatedSats.toLong(),
-                        btcPriceUsd = state.btcPriceUsd,
                     )
                 }
 
@@ -376,11 +375,7 @@ private fun ConnectionStatusRow(
 @Composable
 private fun TotalBalanceCard(
     estimatedSats: Long,
-    btcPriceUsd: Double,
 ) {
-    // Convert sats to fiat: sats / 100_000_000 * btcPriceUsd
-    val fiatValue = estimatedSats.toDouble() / 100_000_000.0 * btcPriceUsd
-
     ElevatedCard(
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -398,12 +393,6 @@ private fun TotalBalanceCard(
                 text = stringResource(R.string.sats_value, estimatedSats),
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = stringResource(R.string.wallet_fiat_value, fiatValue),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }

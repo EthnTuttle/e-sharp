@@ -229,7 +229,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     /**
-     * Fetch mining status from the daemon stub, and token balance from the real mint.
+     * Fetch mining status from the forge via Iroh RPC, and token balance from the mint.
      * On failure, trigger reconnect with exponential backoff.
      */
     private suspend fun fetchStatus() {

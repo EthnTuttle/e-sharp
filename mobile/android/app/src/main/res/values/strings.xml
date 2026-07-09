@@ -119,7 +119,6 @@
     <!-- Wallet -->
     <string name="wallet_title">Wallet</string>
     <string name="wallet_total_balance">Total Balance</string>
-    <string name="wallet_fiat_value">~ $%.2f USD</string>
     <string name="wallet_token_count">%1$d e#</string>
     <string name="wallet_last_minted">Last minted: %1$s</string>
     <string name="wallet_last_minted_just_now">just now</string>

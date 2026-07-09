@@ -39,7 +39,6 @@ enum class ConnectionMode {
 data class WalletUiState(
     val isLoading: Boolean = true,
     val balance: TokenBalance? = null,
-    val btcPriceUsd: Double = 105_000.0,
     val error: String? = null,
     val currentHeight: ULong? = null,
     val connectionMode: ConnectionMode = ConnectionMode.NotConnected,
