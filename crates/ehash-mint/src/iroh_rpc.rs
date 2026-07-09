@@ -46,6 +46,27 @@ use crate::sv2::listener::{BlockFoundEvent, ChainTipUpdateEvent, ShareReportEven
 /// Validity period for Noise certificates generated for Iroh SV2 connections.
 const CERT_VALIDITY_SECS: u64 = 86400;
 
+
+/// Custom error codes for ehash-specific RPC errors (40xxx range).
+const EHASH_ERR_KEYSET_MGR: u16 = 40001;
+const EHASH_ERR_QUOTE_MGR: u16 = 40002;
+const EHASH_ERR_CDK_MINT: u16 = 40003;
+const EHASH_ERR_LDK_NODE: u16 = 40004;
+const EHASH_ERR_INVALID_PARAMS: u16 = 40005;
+const EHASH_ERR_INVALID_JSON: u16 = 40006;
+const EHASH_ERR_UNKNOWN_METHOD: u16 = 40007;
+const EHASH_ERR_SERIALIZATION: u16 = 40008;
+
+/// Build a NUT-00 compliant error JSON response.
+fn rpc_error(code: u16, detail: impl Into<String>) -> serde_json::Value {
+    serde_json::json!({"detail": detail.into(), "code": code})
+}
+
+/// Convert a CDK Error into a NUT-00 compliant error response.
+fn cdk_error(err: cdk_common::Error) -> serde_json::Value {
+    let resp: cdk_common::error::ErrorResponse = err.into();
+    serde_json::json!({"detail": resp.detail, "code": resp.code})
+}
 /// Handler context for processing SV2 connections received over Iroh.
 ///
 /// Holds the authority keys and event channels needed to run the Noise
@@ -343,7 +364,7 @@ async fn handle_rpc_connection(conn: Connection, handler: Arc<MintRpcHandler>) -
 ///
 /// Protocol: client sends a single JSON line, server responds with a single JSON line.
 /// Format: `{"method": "<name>", "params": <value>}\n`
-/// Response: the result fields directly as JSON, or `{"error": "<message>"}\n`
+/// Response: `{"result": <value>}\n` on success, or `{"detail": "<message>", "code": <int>}\n` on error (NUT-00)
 async fn handle_rpc_stream(
     mut send: SendStream,
     recv: RecvStream,
@@ -379,14 +400,14 @@ async fn dispatch_rpc_request(
     let envelope: serde_json::Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(err) => {
-            return serde_json::json!({"error": format!("invalid JSON: {err}")});
+            return rpc_error(EHASH_ERR_INVALID_JSON, format!("invalid JSON: {err}"));
         }
     };
 
     let method = match envelope.get("method").and_then(|m| m.as_str()) {
         Some(m) => m,
         None => {
-            return serde_json::json!({"error": "missing or invalid 'method' field"});
+            return rpc_error(EHASH_ERR_INVALID_PARAMS, "missing or invalid 'method' field");
         }
     };
 
@@ -397,57 +418,57 @@ async fn dispatch_rpc_request(
             match serde_json::from_value::<GenerateBolt11Request>(params) {
                 Ok(req) => match handler.generate_bolt11(req).await {
                     Ok(resp) => serde_json::to_value(resp).unwrap_or_else(|e| {
-                        serde_json::json!({"error": format!("serialization error: {e}")})
+                        rpc_error(EHASH_ERR_SERIALIZATION, format!("serialization error: {e}"))
                     }),
-                    Err(err) => serde_json::json!({"error": format!("{err:#}")}),
+                    Err(err) => rpc_error(EHASH_ERR_LDK_NODE, format!("{err:#}")),
                 },
-                Err(err) => serde_json::json!({"error": format!("invalid params: {err}")}),
+                Err(err) => rpc_error(EHASH_ERR_INVALID_PARAMS, format!("invalid params: {err}")),
             }
         }
         "check_payment" => {
             match serde_json::from_value::<CheckPaymentRequest>(params) {
                 Ok(req) => match handler.check_payment(req).await {
                     Ok(resp) => serde_json::to_value(resp).unwrap_or_else(|e| {
-                        serde_json::json!({"error": format!("serialization error: {e}")})
+                        rpc_error(EHASH_ERR_SERIALIZATION, format!("serialization error: {e}"))
                     }),
-                    Err(err) => serde_json::json!({"error": format!("{err:#}")}),
+                    Err(err) => rpc_error(EHASH_ERR_LDK_NODE, format!("{err:#}")),
                 },
-                Err(err) => serde_json::json!({"error": format!("invalid params: {err}")}),
+                Err(err) => rpc_error(EHASH_ERR_INVALID_PARAMS, format!("invalid params: {err}")),
             }
         }
         "health_check" => {
             match handler.health_check().await {
                 Ok(resp) => serde_json::to_value(resp).unwrap_or_else(|e| {
-                    serde_json::json!({"error": format!("serialization error: {e}")})
+                    rpc_error(EHASH_ERR_SERIALIZATION, format!("serialization error: {e}"))
                 }),
-                Err(err) => serde_json::json!({"error": format!("{err:#}")}),
+                Err(err) => rpc_error(EHASH_ERR_CDK_MINT, format!("{err:#}")),
             }
         }
         "get_balance" => {
             match handler.get_balance().await {
                 Ok(resp) => serde_json::to_value(resp).unwrap_or_else(|e| {
-                    serde_json::json!({"error": format!("serialization error: {e}")})
+                    rpc_error(EHASH_ERR_SERIALIZATION, format!("serialization error: {e}"))
                 }),
-                Err(err) => serde_json::json!({"error": format!("{err:#}")}),
+                Err(err) => rpc_error(EHASH_ERR_KEYSET_MGR, format!("{err:#}")),
             }
         }
         "get_keyset_states" => {
             match handler.get_keyset_states().await {
                 Ok(resp) => serde_json::to_value(resp).unwrap_or_else(|e| {
-                    serde_json::json!({"error": format!("serialization error: {e}")})
+                    rpc_error(EHASH_ERR_SERIALIZATION, format!("serialization error: {e}"))
                 }),
-                Err(err) => serde_json::json!({"error": format!("{err:#}")}),
+                Err(err) => rpc_error(EHASH_ERR_KEYSET_MGR, format!("{err:#}")),
             }
         }
         "pair" => {
             match serde_json::from_value::<PairRequest>(params) {
                 Ok(req) => match handler.pair(req).await {
                     Ok(resp) => serde_json::to_value(resp).unwrap_or_else(|e| {
-                        serde_json::json!({"error": format!("serialization error: {e}")})
+                        rpc_error(EHASH_ERR_SERIALIZATION, format!("serialization error: {e}"))
                     }),
-                    Err(err) => serde_json::json!({"error": format!("{err:#}")}),
+                    Err(err) => rpc_error(EHASH_ERR_CDK_MINT, format!("{err:#}")),
                 },
-                Err(err) => serde_json::json!({"error": format!("invalid params: {err}")}),
+                Err(err) => rpc_error(EHASH_ERR_INVALID_PARAMS, format!("invalid params: {err}")),
             }
         }
         "get_keysets_lifecycle" => {
@@ -498,7 +519,7 @@ async fn dispatch_rpc_request(
                         .collect();
                     serde_json::json!({"result": keysets})
                 }
-                None => serde_json::json!({"error": "keyset manager not available"}),
+                None => rpc_error(EHASH_ERR_KEYSET_MGR, "keyset manager not available"),
             }
         }
         "get_tranches" => {
@@ -549,7 +570,7 @@ async fn dispatch_rpc_request(
 
                     serde_json::json!({"result": {"tranches": entries, "global": global}})
                 }
-                None => serde_json::json!({"error": "keyset manager not available"}),
+                None => rpc_error(EHASH_ERR_KEYSET_MGR, "keyset manager not available"),
             }
         }
         "query_quotes_by_pubkey" => {
@@ -559,7 +580,7 @@ async fn dispatch_rpc_request(
                     let state_filter = params.get("state").and_then(|v| v.as_str());
 
                     if pubkey.is_empty() {
-                        serde_json::json!({"error": "missing required param: pubkey"})
+                        rpc_error(EHASH_ERR_INVALID_PARAMS, "missing required param: pubkey")
                     } else {
                         let quotes = qm.get_quotes_for_pubkey(pubkey).await;
                         // Apply state filter if provided
@@ -586,7 +607,7 @@ async fn dispatch_rpc_request(
                         serde_json::json!({"result": filtered})
                     }
                 }
-                None => serde_json::json!({"error": "quote manager not available"}),
+                None => rpc_error(EHASH_ERR_QUOTE_MGR, "quote manager not available"),
             }
         }
         "create_melt_quote" => {
@@ -597,7 +618,7 @@ async fn dispatch_rpc_request(
                     let request = params.get("request").and_then(|v| v.as_str()).unwrap_or("");
 
                     if keyset_id.is_empty() || amount == 0 || request.is_empty() {
-                        serde_json::json!({"error": "missing required params: keyset_id, amount, request"})
+                        rpc_error(EHASH_ERR_INVALID_PARAMS, "missing required params: keyset_id, amount, request")
                     } else {
                         let keyset_id_owned = keyset_id.to_string();
                         // Validate the keyset is in melting state and get melt info
@@ -605,15 +626,15 @@ async fn dispatch_rpc_request(
                             Ok(Some(melt_info)) => {
                                 let sat_amount = (amount as f64 * melt_info.ehash_to_sat_ratio) as u64;
                                 if sat_amount < melt_info.min_melt_sats {
-                                    serde_json::json!({"error": format!(
+                                    rpc_error(EHASH_ERR_INVALID_PARAMS, format!(
                                         "output {} sats below minimum {} sats",
                                         sat_amount, melt_info.min_melt_sats
-                                    )})
+                                    ))
                                 } else if sat_amount > melt_info.remaining_sats {
-                                    serde_json::json!({"error": format!(
+                                    rpc_error(EHASH_ERR_INVALID_PARAMS, format!(
                                         "output {} sats exceeds remaining {} sats",
                                         sat_amount, melt_info.remaining_sats
-                                    )})
+                                    ))
                                 } else {
                                     // Return a quote stub — full CDK melt quote integration pending
                                     let quote_id = format!("mq_{}", hex::encode(&keyset_id.as_bytes()[..8.min(keyset_id.len())]));
@@ -629,12 +650,12 @@ async fn dispatch_rpc_request(
                                     }})
                                 }
                             }
-                            Ok(None) => serde_json::json!({"error": "keyset not in Melting state"}),
-                            Err(e) => serde_json::json!({"error": format!("{e:#}")}),
+                            Ok(None) => rpc_error(EHASH_ERR_KEYSET_MGR, "keyset not in Melting state"),
+                            Err(e) => rpc_error(EHASH_ERR_KEYSET_MGR, format!("{e:#}")),
                         }
                     }
                 }
-                None => serde_json::json!({"error": "keyset manager not available"}),
+                None => rpc_error(EHASH_ERR_KEYSET_MGR, "keyset manager not available"),
             }
         }
         "execute_melt" => {
@@ -651,21 +672,21 @@ async fn dispatch_rpc_request(
                                             match pending.await {
                                                 Ok(resp) => match serde_json::to_value(resp) {
                                                     Ok(v) => serde_json::json!({"result": v}),
-                                                    Err(e) => serde_json::json!({"error": format!("serialization error: {e}")}),
+                                                    Err(e) => rpc_error(EHASH_ERR_SERIALIZATION, format!("serialization error: {e}")),
                                                 },
-                                                Err(err) => serde_json::json!({"error": format!("{err:#}")}),
+                                                Err(err) => cdk_error(err),
                                             }
                                         }
-                                        Err(err) => serde_json::json!({"error": format!("{err:#}")}),
+                                        Err(err) => cdk_error(err),
                                     }
                                 }
-                                Err(err) => serde_json::json!({"error": format!("invalid quote: {err}")}),
+                                Err(err) => rpc_error(EHASH_ERR_INVALID_PARAMS, format!("invalid quote: {err}")),
                             }
                         }
-                        Err(err) => serde_json::json!({"error": format!("invalid params: {err}")}),
+                        Err(err) => rpc_error(EHASH_ERR_INVALID_PARAMS, format!("invalid params: {err}")),
                     }
                 }
-                None => serde_json::json!({"error": "CDK mint not available"}),
+                None => rpc_error(EHASH_ERR_CDK_MINT, "CDK mint not available"),
             }
         }
         "melt_preview" => {
@@ -675,7 +696,7 @@ async fn dispatch_rpc_request(
                     let amount = params.get("amount").and_then(|v| v.as_u64()).unwrap_or(0);
 
                     if keyset_id.is_empty() || amount == 0 {
-                        serde_json::json!({"error": "missing required params: keyset_id, amount"})
+                        rpc_error(EHASH_ERR_INVALID_PARAMS, "missing required params: keyset_id, amount")
                     } else {
                         let keyset_id_owned = keyset_id.to_string();
                         match km.get_melt_info(&keyset_id_owned).await {
@@ -713,11 +734,11 @@ async fn dispatch_rpc_request(
                                     "reason": "keyset not in Melting state",
                                 }})
                             }
-                            Err(e) => serde_json::json!({"error": format!("{e:#}")}),
+                            Err(e) => rpc_error(EHASH_ERR_KEYSET_MGR, format!("{e:#}")),
                         }
                     }
                 }
-                None => serde_json::json!({"error": "keyset manager not available"}),
+                None => rpc_error(EHASH_ERR_KEYSET_MGR, "keyset manager not available"),
             }
         }
         "get_keysets" => {
@@ -726,10 +747,10 @@ async fn dispatch_rpc_request(
                     let resp = mint.keysets();
                     match serde_json::to_value(resp) {
                         Ok(v) => serde_json::json!({"result": v}),
-                        Err(e) => serde_json::json!({"error": format!("serialization error: {e}")}),
+                        Err(e) => rpc_error(EHASH_ERR_SERIALIZATION, format!("serialization error: {e}")),
                     }
                 }
-                None => serde_json::json!({"error": "CDK mint not available"}),
+                None => rpc_error(EHASH_ERR_CDK_MINT, "CDK mint not available"),
             }
         }
         "get_keys" => {
@@ -738,10 +759,10 @@ async fn dispatch_rpc_request(
                     let resp = mint.pubkeys();
                     match serde_json::to_value(resp) {
                         Ok(v) => serde_json::json!({"result": v}),
-                        Err(e) => serde_json::json!({"error": format!("serialization error: {e}")}),
+                        Err(e) => rpc_error(EHASH_ERR_SERIALIZATION, format!("serialization error: {e}")),
                     }
                 }
-                None => serde_json::json!({"error": "CDK mint not available"}),
+                None => rpc_error(EHASH_ERR_CDK_MINT, "CDK mint not available"),
             }
         }
         "get_keyset_keys" => {
@@ -749,21 +770,21 @@ async fn dispatch_rpc_request(
                 Some(mint) => {
                     let keyset_id_str = match params.get("keyset_id").and_then(|v| v.as_str()) {
                         Some(s) => s,
-                        None => return serde_json::json!({"error": "missing required param: keyset_id"}),
+                        None => return rpc_error(EHASH_ERR_INVALID_PARAMS, "missing required param: keyset_id"),
                     };
                     let keyset_id = match keyset_id_str.parse::<cdk_common::nuts::Id>() {
                         Ok(id) => id,
-                        Err(e) => return serde_json::json!({"error": format!("invalid keyset_id: {e}")}),
+                        Err(e) => return rpc_error(EHASH_ERR_INVALID_PARAMS, format!("invalid keyset_id: {e}")),
                     };
                     match mint.keyset_pubkeys(&keyset_id) {
                         Ok(resp) => match serde_json::to_value(resp) {
                             Ok(v) => serde_json::json!({"result": v}),
-                            Err(e) => serde_json::json!({"error": format!("serialization error: {e}")}),
+                            Err(e) => rpc_error(EHASH_ERR_SERIALIZATION, format!("serialization error: {e}")),
                         },
-                        Err(err) => serde_json::json!({"error": format!("{err:#}")}),
+                        Err(err) => cdk_error(err),
                     }
                 }
-                None => serde_json::json!({"error": "CDK mint not available"}),
+                None => rpc_error(EHASH_ERR_CDK_MINT, "CDK mint not available"),
             }
         }
         "mint_tokens" => {
@@ -777,18 +798,18 @@ async fn dispatch_rpc_request(
                                     match mint.process_mint_request(cdk::mint::MintInput::Single(req)).await {
                                         Ok(resp) => match serde_json::to_value(resp) {
                                             Ok(v) => serde_json::json!({"result": v}),
-                                            Err(e) => serde_json::json!({"error": format!("serialization error: {e}")}),
+                                            Err(e) => rpc_error(EHASH_ERR_SERIALIZATION, format!("serialization error: {e}")),
                                         },
-                                        Err(err) => serde_json::json!({"error": format!("{err:#}")}),
+                                        Err(err) => cdk_error(err),
                                     }
                                 }
-                                Err(err) => serde_json::json!({"error": format!("invalid quote_id: {err}")}),
+                                Err(err) => rpc_error(EHASH_ERR_INVALID_PARAMS, format!("invalid quote_id: {err}")),
                             }
                         }
-                        Err(err) => serde_json::json!({"error": format!("invalid params: {err}")}),
+                        Err(err) => rpc_error(EHASH_ERR_INVALID_PARAMS, format!("invalid params: {err}")),
                     }
                 }
-                None => serde_json::json!({"error": "CDK mint not available"}),
+                None => rpc_error(EHASH_ERR_CDK_MINT, "CDK mint not available"),
             }
         }
         "swap" => {
@@ -799,15 +820,15 @@ async fn dispatch_rpc_request(
                             match mint.process_swap_request(req).await {
                                 Ok(resp) => match serde_json::to_value(resp) {
                                     Ok(v) => serde_json::json!({"result": v}),
-                                    Err(e) => serde_json::json!({"error": format!("serialization error: {e}")}),
+                                    Err(e) => rpc_error(EHASH_ERR_SERIALIZATION, format!("serialization error: {e}")),
                                 },
-                                Err(err) => serde_json::json!({"error": format!("{err:#}")}),
+                                Err(err) => cdk_error(err),
                             }
                         }
-                        Err(err) => serde_json::json!({"error": format!("invalid params: {err}")}),
+                        Err(err) => rpc_error(EHASH_ERR_INVALID_PARAMS, format!("invalid params: {err}")),
                     }
                 }
-                None => serde_json::json!({"error": "CDK mint not available"}),
+                None => rpc_error(EHASH_ERR_CDK_MINT, "CDK mint not available"),
             }
         }
         "get_mint_quote" => {
@@ -815,25 +836,61 @@ async fn dispatch_rpc_request(
                 Some(mint) => {
                     let quote_id_str = match params.get("quote_id").and_then(|v| v.as_str()) {
                         Some(s) => s,
-                        None => return serde_json::json!({"error": "missing required param: quote_id"}),
+                        None => return rpc_error(EHASH_ERR_INVALID_PARAMS, "missing required param: quote_id"),
                     };
                     let quote_id = match cdk::mint::QuoteId::from_str(quote_id_str) {
                         Ok(id) => id,
-                        Err(e) => return serde_json::json!({"error": format!("invalid quote_id: {e}")}),
+                        Err(e) => return rpc_error(EHASH_ERR_INVALID_PARAMS, format!("invalid quote_id: {e}")),
                     };
                     match mint.check_mint_quote(&quote_id).await {
                         Ok(resp) => match serde_json::to_value(resp) {
                             Ok(v) => serde_json::json!({"result": v}),
-                            Err(e) => serde_json::json!({"error": format!("serialization error: {e}")}),
+                            Err(e) => rpc_error(EHASH_ERR_SERIALIZATION, format!("serialization error: {e}")),
                         },
-                        Err(err) => serde_json::json!({"error": format!("{err:#}")}),
+                        Err(err) => cdk_error(err),
                     }
                 }
-                None => serde_json::json!({"error": "CDK mint not available"}),
+                None => rpc_error(EHASH_ERR_CDK_MINT, "CDK mint not available"),
+            }
+        }
+        "get_info" => {
+            match &handler.cdk_mint {
+                Some(mint) => match mint.mint_info().await {
+                    Ok(info) => {
+                        let now = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs();
+                        let info = info.time(now);
+                        match serde_json::to_value(info) {
+                            Ok(v) => serde_json::json!({"result": v}),
+                            Err(e) => rpc_error(EHASH_ERR_SERIALIZATION, format!("serialization error: {e}")),
+                        }
+                    }
+                    Err(err) => cdk_error(err),
+                },
+                None => rpc_error(EHASH_ERR_CDK_MINT, "CDK mint not available"),
+            }
+        }
+        "mint_tokens_batch" => {
+            match &handler.cdk_mint {
+                Some(mint) => {
+                    match serde_json::from_value::<cdk_common::BatchMintRequest<cdk::mint::QuoteId>>(params) {
+                        Ok(req) => match mint.process_mint_request(cdk::mint::MintInput::Batch(req)).await {
+                            Ok(resp) => match serde_json::to_value(resp) {
+                                Ok(v) => serde_json::json!({"result": v}),
+                                Err(e) => rpc_error(EHASH_ERR_SERIALIZATION, format!("serialization error: {e}")),
+                            },
+                            Err(err) => cdk_error(err),
+                        },
+                        Err(err) => rpc_error(EHASH_ERR_INVALID_PARAMS, format!("invalid params: {err}")),
+                    }
+                }
+                None => rpc_error(EHASH_ERR_CDK_MINT, "CDK mint not available"),
             }
         }
         other => {
-            serde_json::json!({"error": format!("unknown method: {other}")})
+            rpc_error(EHASH_ERR_UNKNOWN_METHOD, format!("unknown method: {other}"))
         }
     }
 }

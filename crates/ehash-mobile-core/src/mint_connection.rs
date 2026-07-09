@@ -111,6 +111,12 @@ impl MintConnection {
 
         let response: serde_json::Value = serde_json::from_str(line.trim())?;
 
+        // NUT-00 compliant error format
+        if let Some(detail) = response.get("detail") {
+            let code = response.get("code").and_then(|c| c.as_u64()).unwrap_or(0);
+            return Err(Error::Daemon(format!("Mint error ({}): {}", code, detail)));
+        }
+        // Legacy error format fallback
         if let Some(err) = response.get("error") {
             return Err(Error::Daemon(format!("Mint RPC error: {}", err)));
         }

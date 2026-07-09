@@ -1,5 +1,7 @@
 # Wiki Activity Log
 
+## [2026-07-08] output | report on "SV2 & Cashu Spec Compliance Delta" → output/report-sv2-cashu-spec-compliance-delta-2026-07-08.md (4 wiki sources, code verification of 12 existing + 6 new deviations)
+
 ## [2026-07-08] plan | "dynamic tranche UI for forge + mobile with abstracted multi-mint wallet" → output/plan-dynamic-tranche-ui-multi-mint-2026-07-08.md (10 articles consulted, 4 decisions, 7 phases)
 
 ## [2026-07-07] research | "stylizing egui projects with themes and modern UI patterns" → 5 agents (academic, technical, applied, news, contrarian), 7 sources ingested, 5 concept articles compiled

@@ -160,7 +160,12 @@ impl IrohMintTransport {
         let response: Value = serde_json::from_str(response_line.trim())
             .map_err(|e| format!("Failed to parse response JSON: {}", e))?;
 
-        // Check for error field in response
+        // NUT-00 compliant error format
+        if let Some(detail) = response.get("detail") {
+            let code = response.get("code").and_then(|c| c.as_u64()).unwrap_or(0);
+            return Err(format!("Mint error ({}): {}", code, detail));
+        }
+        // Legacy error format fallback
         if let Some(err) = response.get("error") {
             return Err(format!("Mint RPC error: {}", err));
         }
