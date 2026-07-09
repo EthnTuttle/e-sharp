@@ -5,15 +5,14 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.pioneerhash.ehash.core.KeysetStateInfo
 import com.pioneerhash.ehash.core.TokenBalance
-import com.pioneerhash.sluicebox.daemon.DaemonConnection
 import com.pioneerhash.sluicebox.daemon.DaemonStore
-import kotlinx.coroutines.Dispatchers
+import com.pioneerhash.sluicebox.daemon.EhashRustBridge
+import com.pioneerhash.sluicebox.daemon.MintStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -43,22 +42,17 @@ data class MeltUiState(
 class MeltViewModel(application: Application) : AndroidViewModel(application) {
 
     private val meltInProgress = AtomicBoolean(false)
-    private val daemonStore = DaemonStore(application)
+    private val mintStore = MintStore(application)
 
     private val _uiState = MutableStateFlow(MeltUiState())
     val uiState: StateFlow<MeltUiState> = _uiState.asStateFlow()
 
-    private var connection: DaemonConnection? = null
-
     fun initialize(keysetId: String) {
         _uiState.update { it.copy(keysetId = keysetId) }
         viewModelScope.launch {
-            val info = daemonStore.getDaemonInfo() ?: return@launch
-            val conn = DaemonConnection(info.nodeId)
-            conn.connect()
-            connection = conn
+            val mintNodeId = mintStore.mintNodeId ?: return@launch
 
-            val result = conn.getTokenBalance()
+            val result = EhashRustBridge.mintGetBalance(mintNodeId)
             if (result.isSuccess) {
                 val balance = result.getOrThrow()
                 // Calculate max meltable: tokens in Melting state for this keyset
@@ -120,17 +114,18 @@ class MeltViewModel(application: Application) : AndroidViewModel(application) {
         if (!meltInProgress.compareAndSet(false, true)) return
         _uiState.update { it.copy(meltState = MeltState.Processing) }
         viewModelScope.launch {
-            val conn = connection
-            if (conn == null) {
+            val mintNodeId = mintStore.mintNodeId
+            if (mintNodeId == null) {
                 meltInProgress.set(false)
-                _uiState.update { it.copy(meltState = MeltState.Failed("No connection")) }
+                _uiState.update { it.copy(meltState = MeltState.Failed("No mint configured")) }
                 return@launch
             }
 
             val current = _uiState.value
-            val result = conn.melt(
-                amount = current.selectedAmount.toULong(),
+            val result = EhashRustBridge.mintCreateMeltQuote(
+                mintNodeId = mintNodeId,
                 keysetId = current.keysetId ?: "",
+                amount = current.selectedAmount,
                 bolt11 = current.destination,
             )
 
@@ -146,13 +141,13 @@ class MeltViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            val meltResult = result.getOrThrow()
+            val meltQuote = result.getOrThrow()
             meltInProgress.set(false)
             _uiState.update {
                 it.copy(
                     meltState = MeltState.Success(
-                        satAmount = meltResult.satAmount.toLong(),
-                        preimage = meltResult.paymentPreimage ?: "",
+                        satAmount = meltQuote.amount.toLong(),
+                        preimage = meltQuote.quoteId,
                     )
                 )
             }
@@ -179,13 +174,6 @@ class MeltViewModel(application: Application) : AndroidViewModel(application) {
                 selectedAmount = it.maxMeltable,
                 destination = "",
             )
-        }
-    }
-
-    override fun onCleared() {
-        super.onCleared()
-        runBlocking(Dispatchers.IO) {
-            connection?.disconnect()
         }
     }
 }

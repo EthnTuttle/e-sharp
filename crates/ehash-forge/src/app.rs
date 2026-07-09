@@ -1,4 +1,4 @@
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 
 use eframe::egui;
 use tokio::sync::mpsc as tokio_mpsc;
@@ -226,6 +226,19 @@ impl ForgeApp {
                     self.wallet_state = state;
                 }
                 WalletEvent::TranslatorStatus(status) => {
+                    // Forward translator status to pair service for mobile queries
+                    if let Some(ref ps) = self.pair_service {
+                        let ps = Arc::clone(ps);
+                        let s = status.clone();
+                        // Fire-and-forget async update (non-blocking from UI thread)
+                        std::thread::spawn(move || {
+                            let rt = tokio::runtime::Builder::new_current_thread()
+                                .enable_all()
+                                .build()
+                                .unwrap();
+                            rt.block_on(ps.update_translator_status(s));
+                        });
+                    }
                     self.translator_status = status;
                 }
                 WalletEvent::Error(msg) => {

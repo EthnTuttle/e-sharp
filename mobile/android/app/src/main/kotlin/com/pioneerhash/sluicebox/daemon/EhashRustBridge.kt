@@ -5,18 +5,22 @@ import com.pioneerhash.ehash.core.DecodedTicket
 import com.pioneerhash.ehash.core.HarvestResult
 import com.pioneerhash.ehash.core.ImportResult
 import com.pioneerhash.ehash.core.MeltQuoteResponse
+import com.pioneerhash.ehash.core.MiningStatusResult
+import com.pioneerhash.ehash.core.PairResult
 import com.pioneerhash.ehash.core.ServiceHealth
 import com.pioneerhash.ehash.core.Sv1Address
 import com.pioneerhash.ehash.core.SwapResult
 import com.pioneerhash.ehash.core.TokenBalance
 import com.pioneerhash.ehash.core.TranslatorInfo
 import com.pioneerhash.ehash.core.discoverTranslator
+import com.pioneerhash.ehash.core.getMiningStatus
 import com.pioneerhash.ehash.core.getTranslatorSv1Address
 import com.pioneerhash.ehash.core.harvestFromForge
 import com.pioneerhash.ehash.core.importToken
 import com.pioneerhash.ehash.core.mintCreateMeltQuote
 import com.pioneerhash.ehash.core.mintGetBalance
 import com.pioneerhash.ehash.core.mintHealthCheck
+import com.pioneerhash.ehash.core.pairWithForge
 import com.pioneerhash.ehash.core.parseConnectQr
 import com.pioneerhash.ehash.core.decodeNodeTicket
 import com.pioneerhash.ehash.core.generateHpub
@@ -120,6 +124,34 @@ object EhashRustBridge {
             Result.success(
                 com.pioneerhash.ehash.core.mintCreateMeltQuote(mintNodeId, keysetId, amount.toULong(), bolt11)
             )
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    // --- Pairing ---
+
+    /**
+     * Pair with a forge using a one-time pair token.
+     * Returns node_id, daemon_name, and mint_node_id from the forge's PairAck.
+     */
+    suspend fun pairWithForge(forgeNodeId: String, pairToken: String, hpub: String): Result<PairResult> {
+        return try {
+            Result.success(com.pioneerhash.ehash.core.pairWithForge(forgeNodeId, pairToken, hpub))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    // --- Mining status ---
+
+    /**
+     * Get the current mining status from the forge (paired daemon).
+     * Returns a [MiningStatusResult] with real-time mining statistics.
+     */
+    suspend fun getMiningStatus(forgeNodeId: String): Result<MiningStatusResult> {
+        return try {
+            Result.success(com.pioneerhash.ehash.core.getMiningStatus(forgeNodeId))
         } catch (e: Exception) {
             Result.failure(e)
         }

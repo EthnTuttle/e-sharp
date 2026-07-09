@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::Instant;
 
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -27,6 +28,8 @@ use ehash_iroh::conn::{Connection, Endpoint};
 use ehash_iroh::endpoint::IrohEndpoint;
 use ehash_iroh::types::{PairAck, PairRequest, ServiceHealth};
 
+use crate::translator::TranslatorStatus;
+
 /// Shared state for the pair service, accessible from the UI thread.
 pub struct PairServiceState {
     pub admission: Mutex<AdmissionPolicy>,
@@ -34,6 +37,10 @@ pub struct PairServiceState {
     pub mint_node_id: String,
     pub token_store_path: PathBuf,
     pub harvest_reserve: u64,
+    /// Translator status, updated by the translator monitor task.
+    pub translator_status: Mutex<TranslatorStatus>,
+    /// When the pair service was started (for uptime calculation).
+    pub started_at: Instant,
 }
 
 impl PairServiceState {
@@ -62,6 +69,8 @@ pub async fn start_pair_service(
         mint_node_id: mint_node_id.to_string(),
         token_store_path: token_store_path.clone(),
         harvest_reserve,
+        translator_status: Mutex::new(TranslatorStatus::default()),
+        started_at: Instant::now(),
     });
 
     let state_clone = Arc::clone(&state);
@@ -141,6 +150,7 @@ async fn handle_connection(
             handle_pair(params, peer_id, state).await
         }
         "harvest" => handle_harvest(state, peer_id).await,
+        "get_mining_status" => handle_get_mining_status(state, peer_id).await,
         _ => {
             json!({ "error": format!("unknown method: {}", method) })
         }
@@ -278,6 +288,47 @@ async fn handle_harvest(state: &PairServiceState, peer_id: &str) -> serde_json::
 
     tracing::info!(peer = %peer_id, amount = selected_total, "Harvest: tokens sent to mobile");
     json!({"result": {"token": token_str, "amount": selected_total}})
+}
+
+/// Handle a get_mining_status request: return current translator/mining state.
+async fn handle_get_mining_status(state: &PairServiceState, peer_id: &str) -> serde_json::Value {
+    // Check allowlist — only paired devices may query status
+    {
+        let admission = state.admission.lock().await;
+        if !admission.allows(peer_id) {
+            return json!({"error": "not paired"});
+        }
+    }
+
+    let translator = state.translator_status.lock().await;
+    let uptime_secs = state.started_at.elapsed().as_secs();
+
+    let is_mining = translator.active;
+    let shares_submitted = translator.share_count.unwrap_or(0);
+    // We report shares_accepted = shares_submitted since the translator
+    // does not separately track rejections in logs.
+    let shares_accepted = shares_submitted;
+    let mode = if translator.state == "active" { "pool" } else { "solo" };
+
+    json!({"result": {
+        "is_mining": is_mining,
+        "hashrate": 0.0,
+        "shares_submitted": shares_submitted,
+        "shares_accepted": shares_accepted,
+        "uptime_secs": uptime_secs,
+        "upstream": null,
+        "mode": mode,
+        "active_channels": 0u32,
+    }})
+}
+
+/// Update the translator status held by the pair service.
+///
+/// Called from the app event loop when a new `TranslatorStatus` arrives.
+impl PairServiceState {
+    pub async fn update_translator_status(&self, status: TranslatorStatus) {
+        *self.translator_status.lock().await = status;
+    }
 }
 
 /// Convert a StoredProof to a cashu Proof.

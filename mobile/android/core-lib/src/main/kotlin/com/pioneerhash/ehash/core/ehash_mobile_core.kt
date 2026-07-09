@@ -746,6 +746,10 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -769,6 +773,8 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_ehash_mobile_core_fn_func_get_local_balance(`storePath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    fun uniffi_ehash_mobile_core_fn_func_get_mining_status(`forgeNodeId`: RustBuffer.ByValue,
+    ): Long
     fun uniffi_ehash_mobile_core_fn_func_get_stored_proofs(`storePath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_ehash_mobile_core_fn_func_get_translator_sv1_address(`nodeId`: RustBuffer.ByValue,
@@ -784,6 +790,8 @@ internal interface UniffiLib : Library {
     fun uniffi_ehash_mobile_core_fn_func_mint_get_balance(`mintNodeId`: RustBuffer.ByValue,
     ): Long
     fun uniffi_ehash_mobile_core_fn_func_mint_health_check(`mintNodeId`: RustBuffer.ByValue,
+    ): Long
+    fun uniffi_ehash_mobile_core_fn_func_pair_with_forge(`forgeNodeId`: RustBuffer.ByValue,`pairToken`: RustBuffer.ByValue,`hpub`: RustBuffer.ByValue,
     ): Long
     fun uniffi_ehash_mobile_core_fn_func_parse_connect_qr(`qrString`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -909,6 +917,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_ehash_mobile_core_checksum_func_get_local_balance(
     ): Short
+    fun uniffi_ehash_mobile_core_checksum_func_get_mining_status(
+    ): Short
     fun uniffi_ehash_mobile_core_checksum_func_get_stored_proofs(
     ): Short
     fun uniffi_ehash_mobile_core_checksum_func_get_translator_sv1_address(
@@ -924,6 +934,8 @@ internal interface UniffiLib : Library {
     fun uniffi_ehash_mobile_core_checksum_func_mint_get_balance(
     ): Short
     fun uniffi_ehash_mobile_core_checksum_func_mint_health_check(
+    ): Short
+    fun uniffi_ehash_mobile_core_checksum_func_pair_with_forge(
     ): Short
     fun uniffi_ehash_mobile_core_checksum_func_parse_connect_qr(
     ): Short
@@ -958,6 +970,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ehash_mobile_core_checksum_func_get_local_balance() != 25558.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_ehash_mobile_core_checksum_func_get_mining_status() != 32623.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_ehash_mobile_core_checksum_func_get_stored_proofs() != 38886.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -980,6 +995,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ehash_mobile_core_checksum_func_mint_health_check() != 38754.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ehash_mobile_core_checksum_func_pair_with_forge() != 54435.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ehash_mobile_core_checksum_func_parse_connect_qr() != 55202.toShort()) {
@@ -1788,6 +1806,104 @@ public object FfiConverterTypeMeltResult: FfiConverterRustBuffer<MeltResult> {
     override fun write(value: MeltResult, buf: ByteBuffer) {
             FfiConverterULong.write(value.`satAmount`, buf)
             FfiConverterOptionalString.write(value.`paymentPreimage`, buf)
+    }
+}
+
+
+
+/**
+ * Mining status result exported to mobile via UniFFI.
+ */
+data class MiningStatusResult (
+    var `isMining`: kotlin.Boolean, 
+    var `hashrate`: kotlin.Double, 
+    var `sharesSubmitted`: kotlin.ULong, 
+    var `sharesAccepted`: kotlin.ULong, 
+    var `uptimeSecs`: kotlin.ULong, 
+    var `upstream`: kotlin.String, 
+    var `mode`: kotlin.String, 
+    var `activeChannels`: kotlin.UInt
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMiningStatusResult: FfiConverterRustBuffer<MiningStatusResult> {
+    override fun read(buf: ByteBuffer): MiningStatusResult {
+        return MiningStatusResult(
+            FfiConverterBoolean.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MiningStatusResult) = (
+            FfiConverterBoolean.allocationSize(value.`isMining`) +
+            FfiConverterDouble.allocationSize(value.`hashrate`) +
+            FfiConverterULong.allocationSize(value.`sharesSubmitted`) +
+            FfiConverterULong.allocationSize(value.`sharesAccepted`) +
+            FfiConverterULong.allocationSize(value.`uptimeSecs`) +
+            FfiConverterString.allocationSize(value.`upstream`) +
+            FfiConverterString.allocationSize(value.`mode`) +
+            FfiConverterUInt.allocationSize(value.`activeChannels`)
+    )
+
+    override fun write(value: MiningStatusResult, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`isMining`, buf)
+            FfiConverterDouble.write(value.`hashrate`, buf)
+            FfiConverterULong.write(value.`sharesSubmitted`, buf)
+            FfiConverterULong.write(value.`sharesAccepted`, buf)
+            FfiConverterULong.write(value.`uptimeSecs`, buf)
+            FfiConverterString.write(value.`upstream`, buf)
+            FfiConverterString.write(value.`mode`, buf)
+            FfiConverterUInt.write(value.`activeChannels`, buf)
+    }
+}
+
+
+
+/**
+ * Result of pairing with a forge.
+ */
+data class PairResult (
+    var `nodeId`: kotlin.String, 
+    var `daemonName`: kotlin.String, 
+    var `mintNodeId`: kotlin.String?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePairResult: FfiConverterRustBuffer<PairResult> {
+    override fun read(buf: ByteBuffer): PairResult {
+        return PairResult(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: PairResult) = (
+            FfiConverterString.allocationSize(value.`nodeId`) +
+            FfiConverterString.allocationSize(value.`daemonName`) +
+            FfiConverterOptionalString.allocationSize(value.`mintNodeId`)
+    )
+
+    override fun write(value: PairResult, buf: ByteBuffer) {
+            FfiConverterString.write(value.`nodeId`, buf)
+            FfiConverterString.write(value.`daemonName`, buf)
+            FfiConverterOptionalString.write(value.`mintNodeId`, buf)
     }
 }
 
@@ -2675,6 +2791,27 @@ public object FfiConverterSequenceTypeTrancheBalance: FfiConverterRustBuffer<Lis
     
 
         /**
+         * Get the current mining status from the forge.
+         *
+         * Connects to the forge's pair service using JSON-newline RPC and sends
+         * a `get_mining_status` request. Returns real mining statistics.
+         */
+    @Throws(Exception::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+     suspend fun `getMiningStatus`(`forgeNodeId`: kotlin.String) : MiningStatusResult {
+        return uniffiRustCallAsync(
+        UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_get_mining_status(FfiConverterString.lower(`forgeNodeId`),),
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeMiningStatusResult.lift(it) },
+        // Error FFI converter
+        Exception.ErrorHandler,
+    )
+    }
+
+        /**
          * Get all stored proofs from the proof store.
          */
     @Throws(Exception::class) fun `getStoredProofs`(`storePath`: kotlin.String): List<StoredProof> {
@@ -2803,6 +2940,27 @@ public object FfiConverterSequenceTypeTrancheBalance: FfiConverterRustBuffer<Lis
         { future -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_free_rust_buffer(future) },
         // lift function
         { FfiConverterTypeServiceHealth.lift(it) },
+        // Error FFI converter
+        Exception.ErrorHandler,
+    )
+    }
+
+        /**
+         * Pair with a forge using a one-time pair token.
+         *
+         * Sends a JSON-newline `pair` RPC to the forge's pair service.
+         * Returns the forge's node_id, daemon_name, and mint_node_id.
+         */
+    @Throws(Exception::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+     suspend fun `pairWithForge`(`forgeNodeId`: kotlin.String, `pairToken`: kotlin.String, `hpub`: kotlin.String) : PairResult {
+        return uniffiRustCallAsync(
+        UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_pair_with_forge(FfiConverterString.lower(`forgeNodeId`),FfiConverterString.lower(`pairToken`),FfiConverterString.lower(`hpub`),),
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypePairResult.lift(it) },
         // Error FFI converter
         Exception.ErrorHandler,
     )

@@ -5,9 +5,39 @@ pub struct MiningStatus {
     pub is_mining: bool,
     pub hashrate: f64,
     pub shares_submitted: u64,
+    pub shares_accepted: u64,
     pub uptime_secs: u64,
     pub upstream: Option<String>,
     pub mode: String,
+    pub active_channels: u32,
+}
+
+/// Mining status result exported to mobile via UniFFI.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct MiningStatusResult {
+    pub is_mining: bool,
+    pub hashrate: f64,
+    pub shares_submitted: u64,
+    pub shares_accepted: u64,
+    pub uptime_secs: u64,
+    pub upstream: String,
+    pub mode: String,
+    pub active_channels: u32,
+}
+
+impl From<MiningStatus> for MiningStatusResult {
+    fn from(s: MiningStatus) -> Self {
+        Self {
+            is_mining: s.is_mining,
+            hashrate: s.hashrate,
+            shares_submitted: s.shares_submitted,
+            shares_accepted: s.shares_accepted,
+            uptime_secs: s.uptime_secs,
+            upstream: s.upstream.unwrap_or_default(),
+            mode: s.mode,
+            active_channels: s.active_channels,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
@@ -74,12 +104,14 @@ impl From<ehash_iroh::MiningStatus> for MiningStatus {
             is_mining: s.is_mining,
             hashrate: s.hashrate_hps,
             shares_submitted: s.shares_submitted,
+            shares_accepted: s.shares_accepted,
             uptime_secs: s.uptime_secs,
             upstream: s.upstream,
             mode: match s.mode {
                 ehash_iroh::MiningMode::Pool => "pool".to_string(),
                 ehash_iroh::MiningMode::Solo => "solo".to_string(),
             },
+            active_channels: s.active_channels,
         }
     }
 }
@@ -130,9 +162,11 @@ impl From<ehash_iroh::PairAck> for PairAck {
                 is_mining: a.status.healthy,
                 hashrate: 0.0,
                 shares_submitted: 0,
+                shares_accepted: 0,
                 uptime_secs: a.status.uptime_secs,
                 upstream: None,
                 mode: "pool".to_string(),
+                active_channels: 0,
             },
         }
     }

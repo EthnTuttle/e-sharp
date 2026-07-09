@@ -18,7 +18,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pioneerhash.sluicebox.R
-import com.pioneerhash.sluicebox.daemon.DaemonConnection
 import com.pioneerhash.sluicebox.daemon.DaemonInfo
 import com.pioneerhash.sluicebox.daemon.DaemonStore
 import com.pioneerhash.sluicebox.daemon.EhashRustBridge
@@ -93,28 +92,19 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
         _state.value = PairingState.Connecting
 
         viewModelScope.launch {
-            val connection = DaemonConnection(nodeId)
-            val connectResult = connection.connect()
-
-            if (connectResult.isFailure) {
-                _state.value = PairingState.Error(
-                    connectResult.exceptionOrNull()?.message ?: "Failed to connect"
-                )
-                return@launch
-            }
-
             val hpub = EhashRustBridge.generateHpub()
-            val pairResult = connection.pair(pairToken, hpub)
+            val pairResult = EhashRustBridge.pairWithForge(nodeId, pairToken, hpub)
 
             if (pairResult.isSuccess) {
                 val ack = pairResult.getOrThrow()
+                val resolvedMintNodeId = ack.mintNodeId ?: mintNodeId
                 daemonStore.saveDaemonInfo(
                     DaemonInfo(
-                        nodeId = ack.nodeId,
+                        nodeId = ack.nodeId.ifEmpty { nodeId },
                         daemonName = ack.daemonName,
                         pairedAt = System.currentTimeMillis(),
                         hpub = hpub,
-                        mintNodeId = mintNodeId,
+                        mintNodeId = resolvedMintNodeId,
                     )
                 )
                 _state.value = PairingState.Paired(ack.daemonName)
@@ -123,8 +113,6 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
                     pairResult.exceptionOrNull()?.message ?: "Pairing failed"
                 )
             }
-
-            connection.disconnect()
         }
     }
 

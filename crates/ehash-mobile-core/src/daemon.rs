@@ -1,5 +1,5 @@
 use crate::error::Error;
-use crate::types::{MiningStatus, PairAck};
+use crate::types::{MiningStatus, MiningStatusResult, PairAck};
 
 use ehash_iroh::IrohClient;
 use iroh::EndpointId;
@@ -126,7 +126,7 @@ impl DaemonConnection {
         Ok(PairAck::from(iroh_ack))
     }
 
-    /// Query current mining status from the daemon.
+    /// Query current mining status from the daemon using JSON-newline RPC.
     pub async fn get_mining_status(&self) -> Result<MiningStatus, Error> {
         if !self.connected {
             return Err(Error::Connection("Not connected".to_string()));
@@ -149,28 +149,52 @@ impl DaemonConnection {
             .await
             .map_err(|e| Error::Daemon(format!("Failed to connect for status: {e}")))?;
 
-        // Send a status request (simple request type indicator).
-        let (mut send, mut recv) = conn
+        let (mut send, recv) = conn
             .open_bi()
             .await
             .map_err(|e| Error::Daemon(format!("Failed to open bi stream: {e}")))?;
 
-        send.write_all(b"get_mining_status")
+        // Build JSON-newline RPC request
+        let request = serde_json::json!({
+            "method": "get_mining_status",
+            "params": null,
+        });
+        let mut bytes = serde_json::to_vec(&request)
+            .map_err(|e| Error::Serialization(e.to_string()))?;
+        bytes.push(b'\n');
+
+        send.write_all(&bytes)
             .await
             .map_err(|e| Error::Daemon(format!("Failed to send status request: {e}")))?;
-
         send.finish()
             .map_err(|e| Error::Daemon(format!("Failed to finish send: {e}")))?;
 
-        let response_bytes = recv
-            .read_to_end(64 * 1024)
+        // Read JSON-newline response
+        let mut reader = BufReader::new(recv);
+        let mut line = String::new();
+        reader
+            .read_line(&mut line)
             .await
             .map_err(|e| Error::Daemon(format!("Failed to read status response: {e}")))?;
 
-        let iroh_status: ehash_iroh::MiningStatus = serde_json::from_slice(&response_bytes)
-            .map_err(|e| Error::Daemon(format!("Failed to deserialize mining status: {e}")))?;
+        if line.is_empty() {
+            return Err(Error::Daemon("Empty response from forge".to_string()));
+        }
 
-        Ok(MiningStatus::from(iroh_status))
+        let response: serde_json::Value = serde_json::from_str(line.trim())?;
+
+        if let Some(err) = response.get("error") {
+            return Err(Error::Daemon(format!("Mining status error: {}", err)));
+        }
+
+        let result = response
+            .get("result")
+            .ok_or_else(|| Error::Daemon("Missing 'result' in mining status response".to_string()))?;
+
+        let status: MiningStatus = serde_json::from_value(result.clone())
+            .map_err(|e| Error::Daemon(format!("Failed to parse mining status: {e}")))?;
+
+        Ok(status)
     }
 
     /// Disconnect from the daemon and release the IrohClient.
@@ -182,6 +206,82 @@ impl DaemonConnection {
 }
 
 // --- UniFFI exported free functions ---
+
+/// Result of pairing with a forge.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PairResult {
+    pub node_id: String,
+    pub daemon_name: String,
+    pub mint_node_id: Option<String>,
+}
+
+/// Pair with a forge using a one-time pair token.
+///
+/// Sends a JSON-newline `pair` RPC to the forge's pair service.
+/// Returns the forge's node_id, daemon_name, and mint_node_id.
+#[uniffi::export]
+pub async fn pair_with_forge(
+    forge_node_id: String,
+    pair_token: String,
+    hpub: String,
+) -> Result<PairResult, Error> {
+    tracing::info!(forge = %forge_node_id, "Pairing with forge");
+
+    let client = IrohClient::new()
+        .await
+        .map_err(|e| Error::Connection(format!("Failed to create IrohClient: {e}")))?;
+
+    let endpoint_id: EndpointId = forge_node_id
+        .parse()
+        .map_err(|e| Error::Connection(format!("Invalid forge node_id: {e}")))?;
+
+    let conn = client
+        .connect(endpoint_id)
+        .await
+        .map_err(|e| Error::Pairing(format!("Failed to connect to forge: {e}")))?;
+
+    let (mut send, recv) = conn
+        .open_bi()
+        .await
+        .map_err(|e| Error::Pairing(format!("Failed to open bidi stream: {e}")))?;
+
+    let request = serde_json::json!({
+        "method": "pair",
+        "params": {
+            "pair_token": pair_token,
+            "client_node_id": client.id().to_string(),
+            "hpub": hpub,
+        }
+    });
+    let mut bytes = serde_json::to_vec(&request)
+        .map_err(|e| Error::Serialization(e.to_string()))?;
+    bytes.push(b'\n');
+
+    send.write_all(&bytes)
+        .await
+        .map_err(|e| Error::Pairing(format!("Failed to send pair request: {e}")))?;
+    send.finish()
+        .map_err(|e| Error::Pairing(format!("Failed to finish send: {e}")))?;
+
+    let mut reader = tokio::io::BufReader::new(recv);
+    let mut line = String::new();
+    tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line)
+        .await
+        .map_err(|e| Error::Pairing(format!("Failed to read pair response: {e}")))?;
+
+    let response: serde_json::Value = serde_json::from_str(line.trim())
+        .map_err(|e| Error::Pairing(format!("Invalid response JSON: {e}")))?;
+
+    if let Some(err) = response.get("error") {
+        return Err(Error::Pairing(format!("Forge rejected pairing: {}", err)));
+    }
+
+    let node_id = response["node_id"].as_str().unwrap_or("").to_string();
+    let daemon_name = response["daemon_name"].as_str().unwrap_or("forge").to_string();
+    let mint_node_id = response["mint_node_id"].as_str().map(|s| s.to_string());
+
+    Ok(PairResult { node_id, daemon_name, mint_node_id })
+}
 
 /// Harvest available tokens from the forge.
 ///
@@ -261,4 +361,75 @@ pub async fn harvest_from_forge(forge_node_id: String) -> Result<HarvestResult, 
     tracing::info!(amount = amount, has_token = token.is_some(), "Harvest complete");
 
     Ok(HarvestResult { token, amount })
+}
+
+/// Get the current mining status from the forge.
+///
+/// Connects to the forge's pair service using JSON-newline RPC and sends
+/// a `get_mining_status` request. Returns real mining statistics.
+#[uniffi::export]
+pub async fn get_mining_status(forge_node_id: String) -> Result<MiningStatusResult, Error> {
+    tracing::info!(forge = %forge_node_id, "Requesting mining status from forge");
+
+    let client = IrohClient::new()
+        .await
+        .map_err(|e| Error::Connection(format!("Failed to create IrohClient: {e}")))?;
+
+    let endpoint_id: EndpointId = forge_node_id
+        .parse()
+        .map_err(|e| Error::Connection(format!("Invalid forge node_id '{}': {e}", forge_node_id)))?;
+
+    let conn = client
+        .connect(endpoint_id)
+        .await
+        .map_err(|e| Error::Daemon(format!("Failed to connect to forge: {e}")))?;
+
+    let (mut send, recv) = conn
+        .open_bi()
+        .await
+        .map_err(|e| Error::Daemon(format!("Failed to open bidi stream to forge: {e}")))?;
+
+    // Build JSON-newline RPC request
+    let request = serde_json::json!({
+        "method": "get_mining_status",
+        "params": null,
+    });
+    let mut bytes = serde_json::to_vec(&request)
+        .map_err(|e| Error::Serialization(e.to_string()))?;
+    bytes.push(b'\n');
+
+    send.write_all(&bytes)
+        .await
+        .map_err(|e| Error::Daemon(format!("Failed to send status request: {e}")))?;
+    send.finish()
+        .map_err(|e| Error::Daemon(format!("Failed to finish send: {e}")))?;
+
+    // Read JSON-newline response
+    let mut reader = BufReader::new(recv);
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .await
+        .map_err(|e| Error::Daemon(format!("Failed to read status response: {e}")))?;
+
+    if line.is_empty() {
+        return Err(Error::Daemon("Empty response from forge".to_string()));
+    }
+
+    let response: serde_json::Value = serde_json::from_str(line.trim())?;
+
+    if let Some(err) = response.get("error") {
+        return Err(Error::Daemon(format!("Mining status error: {}", err)));
+    }
+
+    let result = response
+        .get("result")
+        .ok_or_else(|| Error::Daemon("Missing 'result' in mining status response".to_string()))?;
+
+    let status: MiningStatus = serde_json::from_value(result.clone())
+        .map_err(|e| Error::Daemon(format!("Failed to parse mining status: {e}")))?;
+
+    tracing::info!(is_mining = status.is_mining, hashrate = status.hashrate, "Mining status received");
+
+    Ok(MiningStatusResult::from(status))
 }

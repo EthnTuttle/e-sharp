@@ -109,14 +109,6 @@
     <string name="tranches_label">Tranches</string>
     <string name="tranche_entry">#%1$d (%2$s)</string>
 
-    <!-- Log Viewer -->
-    <string name="logs_title">Mint Logs</string>
-    <string name="logs_button">Logs</string>
-    <string name="log_filter_all">All</string>
-    <string name="log_filter_info">Info</string>
-    <string name="log_filter_warn">Warn</string>
-    <string name="log_filter_error">Error</string>
-
     <!-- Bottom Navigation -->
     <string name="nav_dashboard">Dashboard</string>
     <string name="nav_mining">Mining</string>

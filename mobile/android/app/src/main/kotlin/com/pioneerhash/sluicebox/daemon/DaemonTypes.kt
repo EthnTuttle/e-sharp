@@ -1,18 +1,17 @@
 package com.pioneerhash.sluicebox.daemon
 
-import com.pioneerhash.ehash.core.KeysetStateInfo
-import com.pioneerhash.ehash.core.MeltResult
-import com.pioneerhash.ehash.core.TokenBalance
-import com.pioneerhash.ehash.core.TrancheBalance
-
 /**
  * Types for the daemon layer.
  *
- * TokenBalance, TrancheBalance, MeltResult, and KeysetStateInfo are provided by
- * the UniFFI-generated bindings in com.pioneerhash.ehash.core.
- * This file contains only daemon-specific types not in UniFFI.
+ * TokenBalance, TrancheBalance, MeltResult, KeysetStateInfo, and MiningStatusResult
+ * are provided by the UniFFI-generated bindings in com.pioneerhash.ehash.core.
+ * This file contains only Kotlin-side types used by the DashboardViewModel.
  */
 
+/**
+ * Mining status as presented to the UI layer.
+ * Mapped from the UniFFI [com.pioneerhash.ehash.core.MiningStatusResult].
+ */
 data class MiningStatus(
     val isMining: Boolean,
     val hashrate: Double,
@@ -30,11 +29,7 @@ data class PairAck(
     val version: String,
 )
 
-data class TokenEvent(
-    val ehashAmount: Long,
-    val keysetId: String,
-    val trancheIndex: Int,
-)
+// --- Legacy types kept for LogViewerScreen compilation (screen is unreachable) ---
 
 data class LogLine(
     val timestamp: Long,
