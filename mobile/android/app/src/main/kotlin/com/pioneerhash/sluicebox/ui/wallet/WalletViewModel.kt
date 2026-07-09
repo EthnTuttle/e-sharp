@@ -1,6 +1,7 @@
 package com.pioneerhash.sluicebox.ui.wallet
 
 import android.app.Application
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.pioneerhash.ehash.core.KeysetStateInfo
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 
 /**
  * How the wallet is connected to its mint.
@@ -51,6 +53,7 @@ data class WalletUiState(
 class WalletViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
+        private const val TAG = "WalletViewModel"
         private const val REFRESH_INTERVAL_MS = 10_000L
     }
 
@@ -243,7 +246,75 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
     fun refresh() {
         loadBackupState()
         val mintNodeId = mintStore.mintNodeId ?: return
-        viewModelScope.launch { fetchDirectMintBalance(mintNodeId) }
+        viewModelScope.launch {
+            // Harvest from forge if paired, then refresh mint balance
+            harvestIfPaired()
+            fetchDirectMintBalance(mintNodeId)
+        }
+    }
+
+    /**
+     * Harvest tokens from the paired forge and import them locally.
+     * If harvest returns a token, import it into the proof store and schedule a background swap.
+     */
+    private suspend fun harvestIfPaired() {
+        val info = daemonStore.getDaemonInfo() ?: return
+        val forgeNodeId = info.nodeId
+
+        val result = EhashRustBridge.harvestFromForge(forgeNodeId)
+        if (result.isFailure) {
+            Log.w(TAG, "Harvest failed: ${result.exceptionOrNull()?.message}")
+            return
+        }
+
+        val harvest = result.getOrThrow()
+        val token = harvest.token ?: return // Nothing available to harvest
+
+        Log.i(TAG, "Harvested ${harvest.amount} ehash from forge")
+
+        // Import the token into local proof store
+        val storePath = getProofStorePath()
+        val importResult = EhashRustBridge.importToken(token, storePath)
+        if (importResult.isFailure) {
+            Log.e(TAG, "Failed to import harvested token: ${importResult.exceptionOrNull()?.message}")
+            return
+        }
+
+        Log.i(TAG, "Imported ${importResult.getOrThrow().proofCount} proofs into local store")
+
+        // Schedule background swap for proof freshness
+        scheduleSwap()
+    }
+
+    /**
+     * Swap unswapped proofs at the mint in the background.
+     * This ensures harvested proofs get fresh signatures that only this wallet knows.
+     */
+    private fun scheduleSwap() {
+        val mintNodeId = mintStore.mintNodeId ?: return
+        val storePath = getProofStorePath()
+
+        viewModelScope.launch {
+            val result = EhashRustBridge.swapPendingProofs(mintNodeId, storePath)
+            if (result.isSuccess) {
+                val swap = result.getOrThrow()
+                if (swap.swappedCount > 0u) {
+                    Log.i(TAG, "Swapped ${swap.swappedCount} proofs (${swap.totalAmount} ehash)")
+                }
+            } else {
+                Log.w(TAG, "Background swap failed: ${result.exceptionOrNull()?.message}")
+            }
+        }
+    }
+
+    /**
+     * Get the file path for the local proof store.
+     */
+    private fun getProofStorePath(): String {
+        val app = getApplication<Application>()
+        val dir = File(app.filesDir, "wallet")
+        dir.mkdirs()
+        return File(dir, "proofs.json").absolutePath
     }
 
     /**

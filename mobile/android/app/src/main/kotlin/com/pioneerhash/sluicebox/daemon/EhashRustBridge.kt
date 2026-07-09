@@ -2,19 +2,25 @@ package com.pioneerhash.sluicebox.daemon
 
 import com.pioneerhash.ehash.core.ConnectPayload
 import com.pioneerhash.ehash.core.DecodedTicket
+import com.pioneerhash.ehash.core.HarvestResult
+import com.pioneerhash.ehash.core.ImportResult
 import com.pioneerhash.ehash.core.MeltQuoteResponse
 import com.pioneerhash.ehash.core.ServiceHealth
 import com.pioneerhash.ehash.core.Sv1Address
+import com.pioneerhash.ehash.core.SwapResult
 import com.pioneerhash.ehash.core.TokenBalance
 import com.pioneerhash.ehash.core.TranslatorInfo
 import com.pioneerhash.ehash.core.discoverTranslator
 import com.pioneerhash.ehash.core.getTranslatorSv1Address
+import com.pioneerhash.ehash.core.harvestFromForge
+import com.pioneerhash.ehash.core.importToken
 import com.pioneerhash.ehash.core.mintCreateMeltQuote
 import com.pioneerhash.ehash.core.mintGetBalance
 import com.pioneerhash.ehash.core.mintHealthCheck
 import com.pioneerhash.ehash.core.parseConnectQr
 import com.pioneerhash.ehash.core.decodeNodeTicket
 import com.pioneerhash.ehash.core.generateHpub
+import com.pioneerhash.ehash.core.swapPendingProofs
 
 /**
  * Bridge to the Rust ehash-mobile-core library via UniFFI.
@@ -114,6 +120,43 @@ object EhashRustBridge {
             Result.success(
                 com.pioneerhash.ehash.core.mintCreateMeltQuote(mintNodeId, keysetId, amount.toULong(), bolt11)
             )
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    // --- Harvest & swap methods ---
+
+    /**
+     * Harvest available tokens from the forge (paired daemon).
+     * Returns a [HarvestResult] with the cashuB token and amount, or null token if nothing available.
+     */
+    suspend fun harvestFromForge(forgeNodeId: String): Result<HarvestResult> {
+        return try {
+            Result.success(com.pioneerhash.ehash.core.harvestFromForge(forgeNodeId))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Import a cashuB token string into the local proof store.
+     */
+    fun importToken(tokenStr: String, storePath: String): Result<ImportResult> {
+        return try {
+            Result.success(com.pioneerhash.ehash.core.importToken(tokenStr, storePath))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Swap all unswapped proofs at the mint for fresh signatures.
+     * This should be called in the background after a successful harvest/import.
+     */
+    suspend fun swapPendingProofs(mintNodeId: String, storePath: String): Result<SwapResult> {
+        return try {
+            Result.success(com.pioneerhash.ehash.core.swapPendingProofs(mintNodeId, storePath))
         } catch (e: Exception) {
             Result.failure(e)
         }

@@ -3,6 +3,16 @@ use crate::types::{MiningStatus, PairAck};
 
 use ehash_iroh::IrohClient;
 use iroh::EndpointId;
+use tokio::io::{AsyncBufReadExt, BufReader};
+
+/// Result of a harvest request to the forge.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct HarvestResult {
+    /// The cashuB token string, if any tokens were available.
+    pub token: Option<String>,
+    /// Amount of ehash harvested (0 if nothing available).
+    pub amount: u64,
+}
 
 /// Connection to an ehash daemon over Iroh P2P.
 pub struct DaemonConnection {
@@ -169,4 +179,86 @@ impl DaemonConnection {
         self.client = None;
         self.connected = false;
     }
+}
+
+// --- UniFFI exported free functions ---
+
+/// Harvest available tokens from the forge.
+///
+/// Connects to the forge's pair service using JSON-newline RPC and sends
+/// a `harvest` request. The forge returns a cashuB token if tokens are available.
+#[uniffi::export]
+pub async fn harvest_from_forge(forge_node_id: String) -> Result<HarvestResult, Error> {
+    tracing::info!(forge = %forge_node_id, "Harvesting tokens from forge");
+
+    let client = IrohClient::new()
+        .await
+        .map_err(|e| Error::Connection(format!("Failed to create IrohClient: {e}")))?;
+
+    let endpoint_id: EndpointId = forge_node_id
+        .parse()
+        .map_err(|e| Error::Connection(format!("Invalid forge node_id '{}': {e}", forge_node_id)))?;
+
+    let conn = client
+        .connect(endpoint_id)
+        .await
+        .map_err(|e| Error::Daemon(format!("Failed to connect to forge: {e}")))?;
+
+    let (mut send, recv) = conn
+        .open_bi()
+        .await
+        .map_err(|e| Error::Daemon(format!("Failed to open bidi stream to forge: {e}")))?;
+
+    // Build JSON-newline RPC request (same protocol as pair_service expects)
+    let request = serde_json::json!({
+        "method": "harvest",
+        "params": null,
+    });
+    let mut bytes = serde_json::to_vec(&request)
+        .map_err(|e| Error::Serialization(e.to_string()))?;
+    bytes.push(b'\n');
+
+    send.write_all(&bytes)
+        .await
+        .map_err(|e| Error::Daemon(format!("Failed to send harvest request: {e}")))?;
+    send.finish()
+        .map_err(|e| Error::Daemon(format!("Failed to finish send: {e}")))?;
+
+    // Read JSON-newline response
+    let mut reader = BufReader::new(recv);
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .await
+        .map_err(|e| Error::Daemon(format!("Failed to read harvest response: {e}")))?;
+
+    if line.is_empty() {
+        return Err(Error::Daemon("Empty response from forge".to_string()));
+    }
+
+    let response: serde_json::Value = serde_json::from_str(line.trim())?;
+
+    // Check for error
+    if let Some(err) = response.get("error") {
+        return Err(Error::Daemon(format!("Forge harvest error: {}", err)));
+    }
+
+    // Parse result: {"result": {"token": "cashuB...", "amount": N}}
+    let result = response
+        .get("result")
+        .ok_or_else(|| Error::Daemon("Missing 'result' in harvest response".to_string()))?;
+
+    let token = result
+        .get("token")
+        .and_then(|t| t.as_str())
+        .map(|s| s.to_string());
+
+    let amount = result
+        .get("amount")
+        .and_then(|a| a.as_u64())
+        .unwrap_or(0);
+
+    tracing::info!(amount = amount, has_token = token.is_some(), "Harvest complete");
+
+    Ok(HarvestResult { token, amount })
 }

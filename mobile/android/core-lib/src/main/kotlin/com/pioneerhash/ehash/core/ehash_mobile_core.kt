@@ -734,6 +734,18 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -755,8 +767,18 @@ internal interface UniffiLib : Library {
     ): Long
     fun uniffi_ehash_mobile_core_fn_func_generate_hpub(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    fun uniffi_ehash_mobile_core_fn_func_get_local_balance(`storePath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    fun uniffi_ehash_mobile_core_fn_func_get_stored_proofs(`storePath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_ehash_mobile_core_fn_func_get_translator_sv1_address(`nodeId`: RustBuffer.ByValue,
     ): Long
+    fun uniffi_ehash_mobile_core_fn_func_get_unswapped_balance(`storePath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    fun uniffi_ehash_mobile_core_fn_func_harvest_from_forge(`forgeNodeId`: RustBuffer.ByValue,
+    ): Long
+    fun uniffi_ehash_mobile_core_fn_func_import_token(`tokenStr`: RustBuffer.ByValue,`storePath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_ehash_mobile_core_fn_func_mint_create_melt_quote(`mintNodeId`: RustBuffer.ByValue,`keysetId`: RustBuffer.ByValue,`amount`: Long,`bolt11`: RustBuffer.ByValue,
     ): Long
     fun uniffi_ehash_mobile_core_fn_func_mint_get_balance(`mintNodeId`: RustBuffer.ByValue,
@@ -765,6 +787,8 @@ internal interface UniffiLib : Library {
     ): Long
     fun uniffi_ehash_mobile_core_fn_func_parse_connect_qr(`qrString`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    fun uniffi_ehash_mobile_core_fn_func_swap_pending_proofs(`mintNodeId`: RustBuffer.ByValue,`storePath`: RustBuffer.ByValue,
+    ): Long
     fun ffi_ehash_mobile_core_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun ffi_ehash_mobile_core_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -883,7 +907,17 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_ehash_mobile_core_checksum_func_generate_hpub(
     ): Short
+    fun uniffi_ehash_mobile_core_checksum_func_get_local_balance(
+    ): Short
+    fun uniffi_ehash_mobile_core_checksum_func_get_stored_proofs(
+    ): Short
     fun uniffi_ehash_mobile_core_checksum_func_get_translator_sv1_address(
+    ): Short
+    fun uniffi_ehash_mobile_core_checksum_func_get_unswapped_balance(
+    ): Short
+    fun uniffi_ehash_mobile_core_checksum_func_harvest_from_forge(
+    ): Short
+    fun uniffi_ehash_mobile_core_checksum_func_import_token(
     ): Short
     fun uniffi_ehash_mobile_core_checksum_func_mint_create_melt_quote(
     ): Short
@@ -892,6 +926,8 @@ internal interface UniffiLib : Library {
     fun uniffi_ehash_mobile_core_checksum_func_mint_health_check(
     ): Short
     fun uniffi_ehash_mobile_core_checksum_func_parse_connect_qr(
+    ): Short
+    fun uniffi_ehash_mobile_core_checksum_func_swap_pending_proofs(
     ): Short
     fun ffi_ehash_mobile_core_uniffi_contract_version(
     ): Int
@@ -919,7 +955,22 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ehash_mobile_core_checksum_func_generate_hpub() != 24100.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_ehash_mobile_core_checksum_func_get_local_balance() != 25558.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ehash_mobile_core_checksum_func_get_stored_proofs() != 38886.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_ehash_mobile_core_checksum_func_get_translator_sv1_address() != 20819.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ehash_mobile_core_checksum_func_get_unswapped_balance() != 60760.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ehash_mobile_core_checksum_func_harvest_from_forge() != 11068.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ehash_mobile_core_checksum_func_import_token() != 27880.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ehash_mobile_core_checksum_func_mint_create_melt_quote() != 35246.toShort()) {
@@ -932,6 +983,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ehash_mobile_core_checksum_func_parse_connect_qr() != 55202.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ehash_mobile_core_checksum_func_swap_pending_proofs() != 23316.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -1441,7 +1495,8 @@ public object FfiConverterTypeConfigureRequest: FfiConverterRustBuffer<Configure
 data class ConnectPayload (
     var `nodeTicket`: kotlin.String, 
     var `pairToken`: kotlin.String, 
-    var `mintNodeId`: kotlin.String?
+    var `mintNodeId`: kotlin.String?, 
+    var `authorityPubkey`: kotlin.String?
 ) {
     
     companion object
@@ -1456,19 +1511,22 @@ public object FfiConverterTypeConnectPayload: FfiConverterRustBuffer<ConnectPayl
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
     override fun allocationSize(value: ConnectPayload) = (
             FfiConverterString.allocationSize(value.`nodeTicket`) +
             FfiConverterString.allocationSize(value.`pairToken`) +
-            FfiConverterOptionalString.allocationSize(value.`mintNodeId`)
+            FfiConverterOptionalString.allocationSize(value.`mintNodeId`) +
+            FfiConverterOptionalString.allocationSize(value.`authorityPubkey`)
     )
 
     override fun write(value: ConnectPayload, buf: ByteBuffer) {
             FfiConverterString.write(value.`nodeTicket`, buf)
             FfiConverterString.write(value.`pairToken`, buf)
             FfiConverterOptionalString.write(value.`mintNodeId`, buf)
+            FfiConverterOptionalString.write(value.`authorityPubkey`, buf)
     }
 }
 
@@ -1504,6 +1562,88 @@ public object FfiConverterTypeDecodedTicket: FfiConverterRustBuffer<DecodedTicke
     override fun write(value: DecodedTicket, buf: ByteBuffer) {
             FfiConverterString.write(value.`nodeId`, buf)
             FfiConverterSequenceString.write(value.`addresses`, buf)
+    }
+}
+
+
+
+/**
+ * Result of a harvest request to the forge.
+ */
+data class HarvestResult (
+    /**
+     * The cashuB token string, if any tokens were available.
+     */
+    var `token`: kotlin.String?, 
+    /**
+     * Amount of ehash harvested (0 if nothing available).
+     */
+    var `amount`: kotlin.ULong
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeHarvestResult: FfiConverterRustBuffer<HarvestResult> {
+    override fun read(buf: ByteBuffer): HarvestResult {
+        return HarvestResult(
+            FfiConverterOptionalString.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: HarvestResult) = (
+            FfiConverterOptionalString.allocationSize(value.`token`) +
+            FfiConverterULong.allocationSize(value.`amount`)
+    )
+
+    override fun write(value: HarvestResult, buf: ByteBuffer) {
+            FfiConverterOptionalString.write(value.`token`, buf)
+            FfiConverterULong.write(value.`amount`, buf)
+    }
+}
+
+
+
+/**
+ * Result of importing a cashu token.
+ */
+data class ImportResult (
+    /**
+     * Total amount imported.
+     */
+    var `amount`: kotlin.ULong, 
+    /**
+     * Number of proofs imported.
+     */
+    var `proofCount`: kotlin.UInt
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeImportResult: FfiConverterRustBuffer<ImportResult> {
+    override fun read(buf: ByteBuffer): ImportResult {
+        return ImportResult(
+            FfiConverterULong.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ImportResult) = (
+            FfiConverterULong.allocationSize(value.`amount`) +
+            FfiConverterUInt.allocationSize(value.`proofCount`)
+    )
+
+    override fun write(value: ImportResult, buf: ByteBuffer) {
+            FfiConverterULong.write(value.`amount`, buf)
+            FfiConverterUInt.write(value.`proofCount`, buf)
     }
 }
 
@@ -1694,6 +1834,77 @@ public object FfiConverterTypeServiceHealth: FfiConverterRustBuffer<ServiceHealt
 
 
 /**
+ * A stored ecash proof (token).
+ *
+ * Field names match ehash-cli's `StoredProof` for cross-device portability.
+ */
+data class StoredProof (
+    /**
+     * Amount of the proof.
+     */
+    var `amount`: kotlin.ULong, 
+    /**
+     * Keyset ID (string representation).
+     */
+    var `keysetId`: kotlin.String, 
+    /**
+     * Secret (the actual secret string).
+     */
+    var `secret`: kotlin.String, 
+    /**
+     * C value (hex encoded compressed pubkey).
+     */
+    var `c`: kotlin.String, 
+    /**
+     * Mint URL this proof is from.
+     */
+    var `mintUrl`: kotlin.String, 
+    /**
+     * Whether this proof has been swapped for freshness.
+     */
+    var `swapped`: kotlin.Boolean
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeStoredProof: FfiConverterRustBuffer<StoredProof> {
+    override fun read(buf: ByteBuffer): StoredProof {
+        return StoredProof(
+            FfiConverterULong.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: StoredProof) = (
+            FfiConverterULong.allocationSize(value.`amount`) +
+            FfiConverterString.allocationSize(value.`keysetId`) +
+            FfiConverterString.allocationSize(value.`secret`) +
+            FfiConverterString.allocationSize(value.`c`) +
+            FfiConverterString.allocationSize(value.`mintUrl`) +
+            FfiConverterBoolean.allocationSize(value.`swapped`)
+    )
+
+    override fun write(value: StoredProof, buf: ByteBuffer) {
+            FfiConverterULong.write(value.`amount`, buf)
+            FfiConverterString.write(value.`keysetId`, buf)
+            FfiConverterString.write(value.`secret`, buf)
+            FfiConverterString.write(value.`c`, buf)
+            FfiConverterString.write(value.`mintUrl`, buf)
+            FfiConverterBoolean.write(value.`swapped`, buf)
+    }
+}
+
+
+
+/**
  * Result of querying a Translator's SV1 listen address.
  */
 data class Sv1Address (
@@ -1723,6 +1934,47 @@ public object FfiConverterTypeSv1Address: FfiConverterRustBuffer<Sv1Address> {
     override fun write(value: Sv1Address, buf: ByteBuffer) {
             FfiConverterString.write(value.`host`, buf)
             FfiConverterUShort.write(value.`port`, buf)
+    }
+}
+
+
+
+/**
+ * Result of swapping pending proofs.
+ */
+data class SwapResult (
+    /**
+     * Number of proofs successfully swapped.
+     */
+    var `swappedCount`: kotlin.UInt, 
+    /**
+     * Total amount of ehash swapped.
+     */
+    var `totalAmount`: kotlin.ULong
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSwapResult: FfiConverterRustBuffer<SwapResult> {
+    override fun read(buf: ByteBuffer): SwapResult {
+        return SwapResult(
+            FfiConverterUInt.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: SwapResult) = (
+            FfiConverterUInt.allocationSize(value.`swappedCount`) +
+            FfiConverterULong.allocationSize(value.`totalAmount`)
+    )
+
+    override fun write(value: SwapResult, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`swappedCount`, buf)
+            FfiConverterULong.write(value.`totalAmount`, buf)
     }
 }
 
@@ -1903,6 +2155,22 @@ sealed class Exception: kotlin.Exception() {
             get() = "v1=${ v1 }"
     }
     
+    class InvalidToken(
+        
+        val v1: kotlin.String
+        ) : Exception() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    class Storage(
+        
+        val v1: kotlin.String
+        ) : Exception() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
 
     companion object ErrorHandler : UniffiRustCallStatusErrorHandler<Exception> {
         override fun lift(error_buf: RustBuffer.ByValue): Exception = FfiConverterTypeError.lift(error_buf)
@@ -1938,6 +2206,12 @@ public object FfiConverterTypeError : FfiConverterRustBuffer<Exception> {
                 FfiConverterString.read(buf),
                 )
             7 -> Exception.Serialization(
+                FfiConverterString.read(buf),
+                )
+            8 -> Exception.InvalidToken(
+                FfiConverterString.read(buf),
+                )
+            9 -> Exception.Storage(
                 FfiConverterString.read(buf),
                 )
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
@@ -1981,6 +2255,16 @@ public object FfiConverterTypeError : FfiConverterRustBuffer<Exception> {
                 4UL
                 + FfiConverterString.allocationSize(value.v1)
             )
+            is Exception.InvalidToken -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+            is Exception.Storage -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
         }
     }
 
@@ -2018,6 +2302,16 @@ public object FfiConverterTypeError : FfiConverterRustBuffer<Exception> {
             }
             is Exception.Serialization -> {
                 buf.putInt(7)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is Exception.InvalidToken -> {
+                buf.putInt(8)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is Exception.Storage -> {
+                buf.putInt(9)
                 FfiConverterString.write(value.v1, buf)
                 Unit
             }
@@ -2258,6 +2552,34 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeStoredProof: FfiConverterRustBuffer<List<StoredProof>> {
+    override fun read(buf: ByteBuffer): List<StoredProof> {
+        val len = buf.getInt()
+        return List<StoredProof>(len) {
+            FfiConverterTypeStoredProof.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<StoredProof>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeStoredProof.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<StoredProof>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeStoredProof.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeTrancheBalance: FfiConverterRustBuffer<List<TrancheBalance>> {
     override fun read(buf: ByteBuffer): List<TrancheBalance> {
         val len = buf.getInt()
@@ -2341,6 +2663,31 @@ public object FfiConverterSequenceTypeTrancheBalance: FfiConverterRustBuffer<Lis
     
 
         /**
+         * Get the total local balance from the proof store.
+         */ fun `getLocalBalance`(`storePath`: kotlin.String): kotlin.ULong {
+            return FfiConverterULong.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_get_local_balance(
+        FfiConverterString.lower(`storePath`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Get all stored proofs from the proof store.
+         */
+    @Throws(Exception::class) fun `getStoredProofs`(`storePath`: kotlin.String): List<StoredProof> {
+            return FfiConverterSequenceTypeStoredProof.lift(
+    uniffiRustCallWithError(Exception) { _status ->
+    UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_get_stored_proofs(
+        FfiConverterString.lower(`storePath`),_status)
+}
+    )
+    }
+    
+
+        /**
          * Query the SV1 listen address from a Translator by its Iroh NodeId.
          *
          * Connects to the Translator over Iroh RPC, requests its configuration via
@@ -2365,6 +2712,56 @@ public object FfiConverterSequenceTypeTrancheBalance: FfiConverterRustBuffer<Lis
         Exception.ErrorHandler,
     )
     }
+
+        /**
+         * Get the balance of proofs that have not been swapped.
+         */ fun `getUnswappedBalance`(`storePath`: kotlin.String): kotlin.ULong {
+            return FfiConverterULong.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_get_unswapped_balance(
+        FfiConverterString.lower(`storePath`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Harvest available tokens from the forge.
+         *
+         * Connects to the forge's pair service using JSON-newline RPC and sends
+         * a `harvest` request. The forge returns a cashuB token if tokens are available.
+         */
+    @Throws(Exception::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+     suspend fun `harvestFromForge`(`forgeNodeId`: kotlin.String) : HarvestResult {
+        return uniffiRustCallAsync(
+        UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_harvest_from_forge(FfiConverterString.lower(`forgeNodeId`),),
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeHarvestResult.lift(it) },
+        // Error FFI converter
+        Exception.ErrorHandler,
+    )
+    }
+
+        /**
+         * Import a cashuA/cashuB token string into the local proof store.
+         *
+         * Parses the token, extracts proofs, and persists them to the store file.
+         * This is a simplified import that stores proofs directly without keyset
+         * verification or swap (the mobile app can swap later if needed).
+         */
+    @Throws(Exception::class) fun `importToken`(`tokenStr`: kotlin.String, `storePath`: kotlin.String): ImportResult {
+            return FfiConverterTypeImportResult.lift(
+    uniffiRustCallWithError(Exception) { _status ->
+    UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_import_token(
+        FfiConverterString.lower(`tokenStr`),FfiConverterString.lower(`storePath`),_status)
+}
+    )
+    }
+    
 
     @Throws(Exception::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -2423,5 +2820,26 @@ public object FfiConverterSequenceTypeTrancheBalance: FfiConverterRustBuffer<Lis
     )
     }
     
+
+        /**
+         * Swap all unswapped proofs at the mint for fresh signatures.
+         *
+         * This prevents double-spend by exchanging harvested proofs for new ones
+         * that only the mobile wallet knows the secrets to.
+         */
+    @Throws(Exception::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+     suspend fun `swapPendingProofs`(`mintNodeId`: kotlin.String, `storePath`: kotlin.String) : SwapResult {
+        return uniffiRustCallAsync(
+        UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_swap_pending_proofs(FfiConverterString.lower(`mintNodeId`),FfiConverterString.lower(`storePath`),),
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeSwapResult.lift(it) },
+        // Error FFI converter
+        Exception.ErrorHandler,
+    )
+    }
 
 
