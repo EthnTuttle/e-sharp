@@ -141,18 +141,29 @@ async fn handle_connection(
     let mut line = String::new();
     reader.read_line(&mut line).await?;
 
-    let request: serde_json::Value = serde_json::from_str(line.trim())?;
-    let method = request["method"].as_str().unwrap_or("");
-
-    let response = match method {
-        "pair" => {
-            let params: PairRequest = serde_json::from_value(request["params"].clone())?;
-            handle_pair(params, peer_id, state).await
+    let response = match serde_json::from_str::<serde_json::Value>(line.trim()) {
+        Ok(request) => {
+            let method = request["method"].as_str().unwrap_or("");
+            match method {
+                "pair" => {
+                    match serde_json::from_value::<PairRequest>(request["params"].clone()) {
+                        Ok(params) => handle_pair(params, peer_id, state).await,
+                        Err(e) => {
+                            tracing::warn!(peer = %peer_id, "Invalid pair request params: {e}");
+                            json!({ "error": format!("invalid params: {}", e) })
+                        }
+                    }
+                }
+                "harvest" => handle_harvest(state, peer_id).await,
+                "get_mining_status" => handle_get_mining_status(state, peer_id).await,
+                _ => {
+                    json!({ "error": format!("unknown method: {}", method) })
+                }
+            }
         }
-        "harvest" => handle_harvest(state, peer_id).await,
-        "get_mining_status" => handle_get_mining_status(state, peer_id).await,
-        _ => {
-            json!({ "error": format!("unknown method: {}", method) })
+        Err(e) => {
+            tracing::warn!(peer = %peer_id, "Invalid JSON request: {e}");
+            json!({ "error": format!("invalid JSON: {}", e) })
         }
     };
 
@@ -160,6 +171,9 @@ async fn handle_connection(
     response_bytes.push(b'\n');
     send.write_all(&response_bytes).await?;
     send.finish()?;
+
+    // Wait for the client to receive the response before dropping the connection
+    let _ = send.stopped().await;
 
     Ok(())
 }

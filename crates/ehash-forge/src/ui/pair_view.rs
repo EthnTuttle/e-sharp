@@ -2,9 +2,13 @@
 //!
 //! The QR encodes: `ehash://connect?ticket=<endpoint_id>&pair=<hex64>[&mint=<mint_node_id>]`
 
+use std::time::Instant;
+
 use eframe::egui;
 
 use crate::ui::theme;
+
+const PAIR_TOKEN_TTL_SECS: u64 = 600;
 
 /// State for the pair mobile view.
 pub struct PairForm {
@@ -20,6 +24,8 @@ pub struct PairForm {
     texture: Option<egui::TextureHandle>,
     /// The URI that was rendered into the current texture (for cache invalidation).
     texture_uri: Option<String>,
+    /// When the current token was generated (for countdown display).
+    generated_at: Option<Instant>,
 }
 
 impl Default for PairForm {
@@ -31,6 +37,7 @@ impl Default for PairForm {
             error: None,
             texture: None,
             texture_uri: None,
+            generated_at: None,
         }
     }
 }
@@ -39,13 +46,19 @@ impl Default for PairForm {
 /// or fall back to a random token if no service is available.
 fn generate_pair_token(pair_service: Option<&std::sync::Arc<crate::pair_service::PairServiceState>>) -> String {
     if let Some(service) = pair_service {
-        // Use a blocking call since we're on the UI thread and this is fast (just RNG + insert)
-        let rt = tokio::runtime::Handle::try_current();
-        if let Ok(rt) = rt {
-            return rt.block_on(service.generate_pair_token());
+        for _ in 0..10 {
+            if let Ok(mut admission) = service.admission.try_lock() {
+                let token = admission.generate_pair_token();
+                eprintln!("[PAIR] Registered token: {}...{}", &token[..8], &token[56..]);
+                return token;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        eprintln!("[PAIR] ERROR: Failed to acquire admission lock!");
+    } else {
+        eprintln!("[PAIR] ERROR: No pair service available!");
     }
-    // Fallback: generate unregistered token (won't validate but shows the UI)
+    eprintln!("[PAIR] WARNING: Using unregistered fallback token!");
     use rand::Rng;
     let mut bytes = [0u8; 32];
     rand::thread_rng().fill(&mut bytes);
@@ -62,7 +75,7 @@ fn build_connect_uri(node_ticket: &str, pair_token: &str, mint_node_id: &str) ->
     }
 }
 
-/// Generate a QR code as an egui ColorImage.
+/// Generate a QR code as an egui ColorImage with spec-mandated quiet zone.
 fn qr_to_image(data: &str) -> Option<egui::ColorImage> {
     use qrcode::QrCode;
 
@@ -70,23 +83,28 @@ fn qr_to_image(data: &str) -> Option<egui::ColorImage> {
     let modules = code.to_colors();
     let width = code.width();
 
-    // Scale factor: each QR module becomes scale x scale pixels
-    let scale = 4usize;
-    let img_size = width * scale;
+    let scale = 8usize;
+    let quiet = 4usize; // 4-module white border per QR spec
+    let img_size = (width + 2 * quiet) * scale;
 
     let mut pixels = Vec::with_capacity(img_size * img_size);
-    for row in modules.chunks(width) {
-        for _sy in 0..scale {
-            for &module in row {
-                let color = if module == qrcode::Color::Dark {
+    for y in 0..img_size {
+        for x in 0..img_size {
+            let mx = x / scale;
+            let my = y / scale;
+            let color = if mx >= quiet && mx < quiet + width
+                && my >= quiet && my < quiet + width
+            {
+                let idx = (my - quiet) * width + (mx - quiet);
+                if modules[idx] == qrcode::Color::Dark {
                     egui::Color32::BLACK
                 } else {
                     egui::Color32::WHITE
-                };
-                for _sx in 0..scale {
-                    pixels.push(color);
                 }
-            }
+            } else {
+                egui::Color32::WHITE
+            };
+            pixels.push(color);
         }
     }
 
@@ -156,25 +174,47 @@ pub fn render(
         "Generate Pairing QR"
     };
 
-    if ui.button(label).clicked() {
-        match generate_pairing(mint_node_id, pair_service) {
-            Ok((uri, pair_token, node_ticket)) => {
-                form.qr_uri = Some(uri);
-                form.pair_token = Some(pair_token);
-                form.node_ticket = Some(node_ticket);
-                form.error = None;
-                // Invalidate cached texture
-                form.texture = None;
-                form.texture_uri = None;
-            }
-            Err(e) => {
-                form.error = Some(e);
-                form.qr_uri = None;
-                form.pair_token = None;
-                form.node_ticket = None;
+    ui.horizontal(|ui| {
+        if ui.button(label).clicked() {
+            match generate_pairing(mint_node_id, pair_service) {
+                Ok((uri, pair_token, node_ticket)) => {
+                    form.qr_uri = Some(uri);
+                    form.pair_token = Some(pair_token);
+                    form.node_ticket = Some(node_ticket);
+                    form.error = None;
+                    form.generated_at = Some(Instant::now());
+                    // Invalidate cached texture
+                    form.texture = None;
+                    form.texture_uri = None;
+                }
+                Err(e) => {
+                    form.error = Some(e);
+                    form.qr_uri = None;
+                    form.pair_token = None;
+                    form.node_ticket = None;
+                    form.generated_at = None;
+                }
             }
         }
-    }
+
+        if let Some(generated_at) = form.generated_at {
+            let elapsed = generated_at.elapsed().as_secs();
+            if elapsed >= PAIR_TOKEN_TTL_SECS {
+                ui.colored_label(egui::Color32::from_rgb(255, 80, 80), "⏱ Expired");
+            } else {
+                let remaining = PAIR_TOKEN_TTL_SECS - elapsed;
+                let mins = remaining / 60;
+                let secs = remaining % 60;
+                let color = if remaining <= 60 {
+                    egui::Color32::from_rgb(255, 150, 50)
+                } else {
+                    egui::Color32::from_rgb(100, 200, 100)
+                };
+                ui.colored_label(color, format!("⏱ {}:{:02}", mins, secs));
+            }
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+        }
+    });
 
     // Error display
     if let Some(ref err) = form.error {
@@ -206,7 +246,7 @@ pub fn render(
         }
 
         if let Some(ref texture) = form.texture {
-            let available = ui.available_width().min(ui.available_height()).min(300.0);
+            let available = ui.available_width().min(ui.available_height()).min(400.0);
             let size = egui::Vec2::splat(available);
             ui.image(egui::load::SizedTexture::new(texture.id(), size));
         }
@@ -250,6 +290,6 @@ pub fn render(
         }
 
         ui.add_space(12.0);
-        ui.weak("This token is single-use. Regenerate if pairing fails.");
+        ui.weak("This token is single-use and expires after 10 minutes.");
     }
 }

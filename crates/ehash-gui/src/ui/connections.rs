@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::Instant;
 
 use eframe::egui;
 use rand::Rng;
@@ -7,8 +8,10 @@ use crate::app::EhashGui;
 use crate::types::ServiceId;
 use crate::ui::daemon_hud::DaemonMetrics;
 
+const PAIR_TOKEN_TTL_SECS: u64 = 600;
+
 /// State for the Connections view.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ConnectionsState {
     /// The JDC's Iroh Node ID (parsed from logs/metrics).
     pub jdc_node_id: Option<String>,
@@ -24,6 +27,23 @@ pub struct ConnectionsState {
     pub status_message: Option<String>,
     /// Cached miner stratum connect address (from translator config).
     pub miner_connect_address: Option<String>,
+    /// When the current invitation token was generated.
+    pub generated_at: Option<Instant>,
+}
+
+impl Default for ConnectionsState {
+    fn default() -> Self {
+        Self {
+            jdc_node_id: None,
+            authority_pubkey: None,
+            invitation_uri: None,
+            qr_texture_name: None,
+            paired_peers: Vec::new(),
+            status_message: None,
+            miner_connect_address: None,
+            generated_at: None,
+        }
+    }
 }
 
 impl EhashGui {
@@ -219,20 +239,41 @@ impl EhashGui {
             }
 
             ui.add_enabled_ui(can_generate, |ui| {
-                if ui.button("Generate Invitation URI").clicked() {
-                    if let (Some(nid), Some(pk)) = (&node_id, &authority_pubkey) {
-                        let token = generate_pair_token();
-                        let uri = format!("ehash://connect?ticket={}&pair={}&pubkey={}", nid, token, pk);
-                        self.connections_state.invitation_uri = Some(uri);
-                        self.connections_state.status_message = Some(
-                            "Invitation generated. Note: token must be registered with the \
-                             running JDC for pairing to succeed."
-                                .to_string(),
-                        );
-                        // Clear any old QR texture so it regenerates
-                        self.connections_state.qr_texture_name = None;
+                ui.horizontal(|ui| {
+                    if ui.button("Generate Invitation URI").clicked() {
+                        if let (Some(nid), Some(pk)) = (&node_id, &authority_pubkey) {
+                            let token = generate_pair_token();
+                            let uri = format!("ehash://connect?ticket={}&pair={}&pubkey={}", nid, token, pk);
+                            self.connections_state.invitation_uri = Some(uri);
+                            self.connections_state.generated_at = Some(Instant::now());
+                            self.connections_state.status_message = Some(
+                                "Invitation generated. Note: token must be registered with the \
+                                 running JDC for pairing to succeed."
+                                    .to_string(),
+                            );
+                            // Clear any old QR texture so it regenerates
+                            self.connections_state.qr_texture_name = None;
+                        }
                     }
-                }
+
+                    if let Some(generated_at) = self.connections_state.generated_at {
+                        let elapsed = generated_at.elapsed().as_secs();
+                        if elapsed >= PAIR_TOKEN_TTL_SECS {
+                            ui.colored_label(egui::Color32::from_rgb(255, 80, 80), "⏱ Expired");
+                        } else {
+                            let remaining = PAIR_TOKEN_TTL_SECS - elapsed;
+                            let mins = remaining / 60;
+                            let secs = remaining % 60;
+                            let color = if remaining <= 60 {
+                                egui::Color32::from_rgb(255, 150, 50)
+                            } else {
+                                egui::Color32::from_rgb(100, 200, 100)
+                            };
+                            ui.colored_label(color, format!("⏱ {}:{:02}", mins, secs));
+                        }
+                        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+                    }
+                });
             });
 
             ui.add_space(8.0);
@@ -403,8 +444,8 @@ fn render_qr_code(ui: &mut egui::Ui, data: &str) {
     let module_count = code.width();
     let colors = code.to_colors();
 
-    // Add a 2-module quiet zone on each side
-    let quiet_zone = 2;
+    // 4-module quiet zone per QR spec
+    let quiet_zone = 4;
     let total_modules = module_count + quiet_zone * 2;
 
     // Scale: each module is scale x scale pixels
