@@ -1,7 +1,10 @@
 //! Trait abstraction over the mint transport layer.
 //!
-//! All communication with the mint uses Iroh (JSON-newline over QUIC).
-//! HTTP transport has been removed — Iroh is the only transport.
+//! Two implementations are provided:
+//! - `IrohMintTransport`: P2P via Iroh (JSON-newline over QUIC bidi streams)
+//! - `HttpMintTransport`: localhost HTTP fallback for same-machine mint
+//!
+//! `FallbackTransport` tries Iroh first, falling back to HTTP on failure.
 
 use async_trait::async_trait;
 
@@ -310,5 +313,407 @@ impl MintTransportClient for IrohMintTransport {
 
     fn mint_node_id(&self) -> &str {
         &self.mint_node_id
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HTTP (localhost) implementation — fallback for same-machine mint
+// ---------------------------------------------------------------------------
+
+use std::time::Duration;
+
+/// HTTP-based mint transport targeting a localhost CDK mint.
+///
+/// Used as a fallback when Iroh P2P connections fail (e.g., two Iroh
+/// endpoints on the same machine hitting iroh bug #4325).
+pub struct HttpMintTransport {
+    client: reqwest::Client,
+    base_url: String,
+    /// The mint node ID string (for building iroh:// provenance URLs).
+    pub mint_node_id: String,
+}
+
+impl HttpMintTransport {
+    /// Create a new HTTP transport targeting the given mint base URL.
+    pub fn new(base_url: String, mint_node_id: String) -> Self {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .expect("Failed to build reqwest client");
+        Self {
+            client,
+            base_url: base_url.trim_end_matches('/').to_string(),
+            mint_node_id,
+        }
+    }
+
+    /// Helper: GET request returning JSON.
+    async fn get_json(&self, path: &str) -> Result<Value, String> {
+        let url = format!("{}{}", self.base_url, path);
+        let resp = self
+            .client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| format!("HTTP GET {} failed: {}", path, e))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(format!("HTTP {} returned {}: {}", path, status, body));
+        }
+
+        resp.json::<Value>()
+            .await
+            .map_err(|e| format!("Failed to parse JSON from {}: {}", path, e))
+    }
+
+    /// Helper: POST request with JSON body returning JSON.
+    async fn post_json(&self, path: &str, body: &Value) -> Result<Value, String> {
+        let url = format!("{}{}", self.base_url, path);
+        let resp = self
+            .client
+            .post(&url)
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| format!("HTTP POST {} failed: {}", path, e))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body_text = resp.text().await.unwrap_or_default();
+            // Try to parse NUT-00 error format
+            if let Ok(err_json) = serde_json::from_str::<Value>(&body_text) {
+                if let Some(detail) = err_json.get("detail") {
+                    let code = err_json.get("code").and_then(|c| c.as_u64()).unwrap_or(0);
+                    return Err(format!("Mint error ({}): {}", code, detail));
+                }
+            }
+            return Err(format!("HTTP {} returned {}: {}", path, status, body_text));
+        }
+
+        resp.json::<Value>()
+            .await
+            .map_err(|e| format!("Failed to parse JSON from {}: {}", path, e))
+    }
+}
+
+#[async_trait]
+impl MintTransportClient for HttpMintTransport {
+    async fn get_keysets_lifecycle(&self) -> Result<Vec<KeysetLifecycleInfo>, String> {
+        // GET /v1/keysets/lifecycle -> {"keysets": [...]}
+        let resp = self.get_json("/v1/keysets/lifecycle").await?;
+        let keysets = resp
+            .get("keysets")
+            .ok_or_else(|| "Missing 'keysets' in lifecycle response".to_string())?;
+        serde_json::from_value(keysets.clone())
+            .map_err(|e| format!("Failed to deserialize keysets lifecycle: {}", e))
+    }
+
+    async fn get_tranches(&self) -> Result<TrancheConfigResponse, String> {
+        // GET /v1/tranches -> TrancheConfigResponse directly
+        let resp = self.get_json("/v1/tranches").await?;
+        serde_json::from_value(resp)
+            .map_err(|e| format!("Failed to deserialize tranche config: {}", e))
+    }
+
+    async fn query_quotes_by_pubkey(
+        &self,
+        wallet: &Wallet,
+        unit: Option<&str>,
+        state: QuoteState,
+    ) -> Result<Vec<Quote>, String> {
+        // POST /v1/mint/quote/ehash/pubkey with NUT-28 auth
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let pubkey_hex = wallet.public_key_hex();
+        let pubkey_bytes = wallet.public_key_bytes();
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| format!("System time error: {}", e))?
+            .as_secs();
+
+        // Build signature message: SHA256("quote_lookup" || pubkey || timestamp || unit || state)
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(b"quote_lookup");
+        hasher.update(&pubkey_bytes);
+        hasher.update(timestamp.to_string().as_bytes());
+        hasher.update(unit.unwrap_or(""));
+        hasher.update(state.as_str().unwrap_or(""));
+        let message: [u8; 32] = hasher.finalize().into();
+
+        let signature = wallet.sign_schnorr(&message);
+
+        let body = serde_json::json!({
+            "pubkey": pubkey_hex,
+            "timestamp": timestamp,
+            "signature": signature,
+            "unit": unit,
+            "state": state.as_str(),
+        });
+
+        let resp = self.post_json("/v1/mint/quote/ehash/pubkey", &body).await?;
+
+        // Response: {"quotes": [...]}
+        let quotes = resp
+            .get("quotes")
+            .ok_or_else(|| "Missing 'quotes' in response".to_string())?;
+        serde_json::from_value(quotes.clone())
+            .map_err(|e| format!("Failed to deserialize quotes: {}", e))
+    }
+
+    async fn create_melt_quote(
+        &self,
+        keyset_id: &str,
+        amount: u64,
+        invoice: &str,
+    ) -> Result<MeltQuoteResponse, String> {
+        // POST /v1/melt/quote/ehash
+        let request_json = serde_json::json!({
+            "keyset_id": keyset_id,
+            "ehash_amount": amount,
+            "bolt11": invoice
+        })
+        .to_string();
+
+        let body = serde_json::json!({
+            "method": "ehash",
+            "request": request_json,
+            "unit": "ehash",
+        });
+
+        let resp = self.post_json("/v1/melt/quote/ehash", &body).await?;
+        serde_json::from_value(resp)
+            .map_err(|e| format!("Failed to deserialize melt quote: {}", e))
+    }
+
+    async fn execute_melt(
+        &self,
+        quote_id: &str,
+        proofs: Vec<ProofForMelt>,
+    ) -> Result<MeltExecuteResponse, String> {
+        // POST /v1/melt/ehash
+        let body = serde_json::json!({
+            "quote": quote_id,
+            "inputs": proofs,
+        });
+
+        let resp = self.post_json("/v1/melt/ehash", &body).await?;
+        serde_json::from_value(resp)
+            .map_err(|e| format!("Failed to deserialize melt response: {}", e))
+    }
+
+    async fn melt_preview(
+        &self,
+        keyset_id: &str,
+        amount: u64,
+    ) -> Result<MeltPreviewResponse, String> {
+        // POST /v1/keysets/melt/preview
+        let body = serde_json::json!({
+            "keyset_id": keyset_id,
+            "ehash_amount": amount,
+        });
+
+        let resp = self.post_json("/v1/keysets/melt/preview", &body).await?;
+        serde_json::from_value(resp)
+            .map_err(|e| format!("Failed to deserialize melt preview: {}", e))
+    }
+
+    async fn get_keysets(&self) -> Result<serde_json::Value, String> {
+        // GET /v1/keysets -> CDK KeysetResponse directly
+        self.get_json("/v1/keysets").await
+    }
+
+    async fn get_keyset_keys(&self, keyset_id: &str) -> Result<serde_json::Value, String> {
+        // GET /v1/keys/{keyset_id} -> CDK KeysResponse directly
+        self.get_json(&format!("/v1/keys/{}", keyset_id)).await
+    }
+
+    async fn mint_tokens(&self, request: serde_json::Value) -> Result<serde_json::Value, String> {
+        // POST /v1/mint/ehash -> CDK MintResponse directly
+        self.post_json("/v1/mint/ehash", &request).await
+    }
+
+    async fn swap(&self, request: serde_json::Value) -> Result<serde_json::Value, String> {
+        // POST /v1/swap -> CDK SwapResponse directly
+        self.post_json("/v1/swap", &request).await
+    }
+
+    async fn get_mint_quote(&self, quote_id: &str) -> Result<serde_json::Value, String> {
+        // GET /v1/mint/quote/ehash/{quote_id}
+        self.get_json(&format!("/v1/mint/quote/ehash/{}", quote_id))
+            .await
+    }
+
+    fn mint_node_id(&self) -> &str {
+        &self.mint_node_id
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fallback transport: Iroh first, HTTP on failure
+// ---------------------------------------------------------------------------
+
+use tracing::warn as tracing_warn;
+
+/// Transport that tries Iroh first and falls back to HTTP on failure.
+///
+/// Designed for same-machine setups where two Iroh endpoints may fail to
+/// connect due to iroh bug #4325 (internal queue saturation).
+pub struct FallbackTransport {
+    iroh: IrohMintTransport,
+    http: HttpMintTransport,
+}
+
+impl FallbackTransport {
+    pub fn new(iroh: IrohMintTransport, http: HttpMintTransport) -> Self {
+        Self { iroh, http }
+    }
+}
+
+/// Macro to implement fallback logic for each trait method.
+/// Tries Iroh with a 5-second timeout, falls back to HTTP on any failure.
+macro_rules! fallback_method {
+    ($self:ident, $method:ident $(, $arg:expr)*) => {{
+        let iroh_result = tokio::time::timeout(
+            Duration::from_secs(5),
+            $self.iroh.$method($($arg),*),
+        ).await;
+
+        match iroh_result {
+            Ok(Ok(val)) => Ok(val),
+            Ok(Err(e)) => {
+                tracing_warn!("Iroh transport failed for {}, falling back to HTTP: {}", stringify!($method), e);
+                $self.http.$method($($arg),*).await
+            }
+            Err(_) => {
+                tracing_warn!("Iroh transport timed out for {}, falling back to HTTP", stringify!($method));
+                $self.http.$method($($arg),*).await
+            }
+        }
+    }};
+}
+
+#[async_trait]
+impl MintTransportClient for FallbackTransport {
+    async fn get_keysets_lifecycle(&self) -> Result<Vec<KeysetLifecycleInfo>, String> {
+        fallback_method!(self, get_keysets_lifecycle)
+    }
+
+    async fn get_tranches(&self) -> Result<TrancheConfigResponse, String> {
+        fallback_method!(self, get_tranches)
+    }
+
+    async fn query_quotes_by_pubkey(
+        &self,
+        wallet: &Wallet,
+        unit: Option<&str>,
+        state: QuoteState,
+    ) -> Result<Vec<Quote>, String> {
+        fallback_method!(self, query_quotes_by_pubkey, wallet, unit, state)
+    }
+
+    async fn create_melt_quote(
+        &self,
+        keyset_id: &str,
+        amount: u64,
+        invoice: &str,
+    ) -> Result<MeltQuoteResponse, String> {
+        fallback_method!(self, create_melt_quote, keyset_id, amount, invoice)
+    }
+
+    async fn execute_melt(
+        &self,
+        quote_id: &str,
+        proofs: Vec<ProofForMelt>,
+    ) -> Result<MeltExecuteResponse, String> {
+        // Can't use the macro here since proofs is Vec (not Copy)
+        let iroh_proofs = proofs.clone();
+        let iroh_result = tokio::time::timeout(
+            Duration::from_secs(5),
+            self.iroh.execute_melt(quote_id, iroh_proofs),
+        )
+        .await;
+
+        match iroh_result {
+            Ok(Ok(val)) => Ok(val),
+            Ok(Err(e)) => {
+                tracing_warn!("Iroh transport failed for execute_melt, falling back to HTTP: {}", e);
+                self.http.execute_melt(quote_id, proofs).await
+            }
+            Err(_) => {
+                tracing_warn!("Iroh transport timed out for execute_melt, falling back to HTTP");
+                self.http.execute_melt(quote_id, proofs).await
+            }
+        }
+    }
+
+    async fn melt_preview(
+        &self,
+        keyset_id: &str,
+        amount: u64,
+    ) -> Result<MeltPreviewResponse, String> {
+        fallback_method!(self, melt_preview, keyset_id, amount)
+    }
+
+    async fn get_keysets(&self) -> Result<serde_json::Value, String> {
+        fallback_method!(self, get_keysets)
+    }
+
+    async fn get_keyset_keys(&self, keyset_id: &str) -> Result<serde_json::Value, String> {
+        fallback_method!(self, get_keyset_keys, keyset_id)
+    }
+
+    async fn mint_tokens(&self, request: serde_json::Value) -> Result<serde_json::Value, String> {
+        // Can't use the macro since Value is not Copy -- clone it
+        let iroh_request = request.clone();
+        let iroh_result = tokio::time::timeout(
+            Duration::from_secs(5),
+            self.iroh.mint_tokens(iroh_request),
+        )
+        .await;
+
+        match iroh_result {
+            Ok(Ok(val)) => Ok(val),
+            Ok(Err(e)) => {
+                tracing_warn!("Iroh transport failed for mint_tokens, falling back to HTTP: {}", e);
+                self.http.mint_tokens(request).await
+            }
+            Err(_) => {
+                tracing_warn!("Iroh transport timed out for mint_tokens, falling back to HTTP");
+                self.http.mint_tokens(request).await
+            }
+        }
+    }
+
+    async fn swap(&self, request: serde_json::Value) -> Result<serde_json::Value, String> {
+        // Can't use the macro since Value is not Copy -- clone it
+        let iroh_request = request.clone();
+        let iroh_result = tokio::time::timeout(
+            Duration::from_secs(5),
+            self.iroh.swap(iroh_request),
+        )
+        .await;
+
+        match iroh_result {
+            Ok(Ok(val)) => Ok(val),
+            Ok(Err(e)) => {
+                tracing_warn!("Iroh transport failed for swap, falling back to HTTP: {}", e);
+                self.http.swap(request).await
+            }
+            Err(_) => {
+                tracing_warn!("Iroh transport timed out for swap, falling back to HTTP");
+                self.http.swap(request).await
+            }
+        }
+    }
+
+    async fn get_mint_quote(&self, quote_id: &str) -> Result<serde_json::Value, String> {
+        fallback_method!(self, get_mint_quote, quote_id)
+    }
+
+    fn mint_node_id(&self) -> &str {
+        self.iroh.mint_node_id()
     }
 }
