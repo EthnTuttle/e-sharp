@@ -25,7 +25,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import com.google.zxing.*
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.DecodeHintType
+import com.google.zxing.MultiFormatReader
+import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.pioneerhash.sluicebox.R
 import java.nio.ByteBuffer
@@ -121,7 +124,6 @@ private fun CameraPermissionDenied(onRetry: () -> Unit) {
 
 @Composable
 private fun CameraPreviewWithAnalysis(onQrScanned: (String) -> Unit) {
-    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val hasScanned = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
@@ -138,19 +140,39 @@ private fun CameraPreviewWithAnalysis(onQrScanned: (String) -> Unit) {
                     it.setSurfaceProvider(previewView.surfaceProvider)
                 }
 
+                val reader = MultiFormatReader().apply {
+                    setHints(mapOf(
+                        DecodeHintType.POSSIBLE_FORMATS to listOf(com.google.zxing.BarcodeFormat.QR_CODE),
+                    ))
+                }
+
+                var frameCount = 0
+
                 val imageAnalysis = ImageAnalysis.Builder()
-                    .setTargetResolution(Size(1280, 720))
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
+                    .setTargetResolution(Size(1280, 720))
                     .build()
                     .also {
                         it.setAnalyzer(Executors.newSingleThreadExecutor()) { imageProxy ->
-                            if (!hasScanned.get()) {
-                                val result = decodeQrFromImage(imageProxy)
-                                if (result != null && hasScanned.compareAndSet(false, true)) {
-                                    mainHandler.post { onQrScanned(result) }
-                                }
+                            if (hasScanned.get()) {
+                                imageProxy.close()
+                                return@setAnalyzer
                             }
+
+                            frameCount++
+                            if (frameCount % 60 == 1) {
+                                val plane = imageProxy.planes[0]
+                                Log.d("QrScanner", "Frame #$frameCount ${imageProxy.width}x${imageProxy.height} rowStride=${plane.rowStride} pixelStride=${plane.pixelStride}")
+                            }
+
+                            val result = decodeQrFromProxy(imageProxy, reader)
                             imageProxy.close()
+
+                            if (result != null && hasScanned.compareAndSet(false, true)) {
+                                Log.i("QrScanner", "ZXing decoded: ${result.take(60)}")
+                                mainHandler.post { onQrScanned(result) }
+                            }
                         }
                     }
 
@@ -175,42 +197,71 @@ private fun CameraPreviewWithAnalysis(onQrScanned: (String) -> Unit) {
     )
 }
 
-/**
- * Decode a QR code from a CameraX ImageProxy using ZXing.
- */
-private fun decodeQrFromImage(imageProxy: ImageProxy): String? {
+private var decodeFailCount = 0
+
+private fun decodeQrFromProxy(imageProxy: ImageProxy, reader: MultiFormatReader): String? {
     val plane = imageProxy.planes[0]
     val buffer: ByteBuffer = plane.buffer
-    val bytes = ByteArray(buffer.remaining())
-    buffer.get(bytes)
+    buffer.rewind()
     val rowStride = plane.rowStride
+    val width = imageProxy.width
+    val height = imageProxy.height
 
-    val source = PlanarYUVLuminanceSource(
-        bytes,
-        rowStride,
-        imageProxy.height,
-        0,
-        0,
-        imageProxy.width,
-        imageProxy.height,
-        false,
-    )
-
-    val binaryBitmap = BinaryBitmap(HybridBinarizer(source))
-
-    return try {
-        val reader = MultiFormatReader().apply {
-            setHints(
-                mapOf(
-                    DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
-                    DecodeHintType.TRY_HARDER to true,
-                )
-            )
+    val data: ByteArray
+    if (rowStride == width) {
+        data = ByteArray(buffer.remaining())
+        buffer.get(data)
+    } else {
+        data = ByteArray(width * height)
+        val rowBuffer = ByteArray(rowStride)
+        for (row in 0 until height) {
+            buffer.get(rowBuffer, 0, minOf(rowStride, buffer.remaining()))
+            System.arraycopy(rowBuffer, 0, data, row * width, width)
         }
-        reader.decodeWithState(binaryBitmap).text
-    } catch (e: NotFoundException) {
-        null
-    } catch (e: Exception) {
-        null
     }
+
+    // Fast pass: full frame, no TRY_HARDER
+    val source = PlanarYUVLuminanceSource(
+        data, width, height, 0, 0, width, height, false
+    )
+    try {
+        val result = reader.decodeWithState(BinaryBitmap(HybridBinarizer(source)))
+        return result.text
+    } catch (_: com.google.zxing.NotFoundException) {
+    } finally {
+        reader.reset()
+    }
+
+    // Second pass: center 50% crop with TRY_HARDER
+    val cropX = width / 4
+    val cropY = height / 4
+    val cropW = width / 2
+    val cropH = height / 2
+    val cropSource = PlanarYUVLuminanceSource(
+        data, width, height, cropX, cropY, cropW, cropH, false
+    )
+    val hardReader = MultiFormatReader().apply {
+        setHints(mapOf(
+            DecodeHintType.POSSIBLE_FORMATS to listOf(com.google.zxing.BarcodeFormat.QR_CODE),
+            DecodeHintType.TRY_HARDER to true,
+        ))
+    }
+    try {
+        val result = hardReader.decodeWithState(BinaryBitmap(HybridBinarizer(cropSource)))
+        return result.text
+    } catch (_: com.google.zxing.NotFoundException) {
+    } catch (e: Exception) {
+        decodeFailCount++
+        if (decodeFailCount <= 3) {
+            Log.w("QrScanner", "Decode error: ${e.javaClass.simpleName}: ${e.message}")
+        }
+    } finally {
+        hardReader.reset()
+    }
+
+    decodeFailCount++
+    if (decodeFailCount <= 3 || decodeFailCount % 200 == 0) {
+        Log.d("QrScanner", "No QR #$decodeFailCount ${width}x${height}")
+    }
+    return null
 }
