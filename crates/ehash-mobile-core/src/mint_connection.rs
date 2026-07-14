@@ -232,27 +232,33 @@ impl MintConnection {
 // --- UniFFI exported free functions ---
 
 #[uniffi::export]
-pub async fn mint_get_balance(mint_node_id: String) -> Result<TokenBalance, Error> {
-    let mut conn = MintConnection::new(mint_node_id);
-    conn.connect().await?;
-    conn.get_balance().await
+pub fn mint_get_balance(mint_node_id: String) -> Result<TokenBalance, Error> {
+    crate::android_init::runtime().block_on(async {
+        let mut conn = MintConnection::new(mint_node_id);
+        conn.connect().await?;
+        conn.get_balance().await
+    })
 }
 
 #[uniffi::export]
-pub async fn mint_health_check(mint_node_id: String) -> Result<ServiceHealth, Error> {
-    let mut conn = MintConnection::new(mint_node_id);
-    conn.connect().await?;
-    conn.health_check().await
+pub fn mint_health_check(mint_node_id: String) -> Result<ServiceHealth, Error> {
+    crate::android_init::runtime().block_on(async {
+        let mut conn = MintConnection::new(mint_node_id);
+        conn.connect().await?;
+        conn.health_check().await
+    })
 }
 
 #[uniffi::export]
-pub async fn mint_create_melt_quote(
+pub fn mint_create_melt_quote(
     mint_node_id: String,
     keyset_id: String,
     amount: u64,
     bolt11: String,
 ) -> Result<MeltQuoteResponse, Error> {
-    let mut conn = MintConnection::new(mint_node_id);
-    conn.connect().await?;
-    conn.create_melt_quote(&keyset_id, amount, &bolt11).await
+    crate::android_init::runtime().block_on(async {
+        let mut conn = MintConnection::new(mint_node_id);
+        conn.connect().await?;
+        conn.create_melt_quote(&keyset_id, amount, &bolt11).await
+    })
 }

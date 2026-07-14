@@ -27,6 +27,10 @@ url = "2"
 hex = "0.4"
 rand = "0.8"
 
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.21", default-features = false }
+ndk-context = "0.1"
+
 [dev-dependencies]
 ehash-iroh = { workspace = true }
 iroh = { version = "1.0.0-rc.1" }

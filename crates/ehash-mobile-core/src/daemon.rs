@@ -220,30 +220,37 @@ pub struct PairResult {
 /// Sends a JSON-newline `pair` RPC to the forge's pair service.
 /// Returns the forge's node_id, daemon_name, and mint_node_id.
 #[uniffi::export]
-pub async fn pair_with_forge(
+pub fn pair_with_forge(
     forge_node_id: String,
     pair_token: String,
     hpub: String,
 ) -> Result<PairResult, Error> {
-    tracing::info!(forge = %forge_node_id, "Pairing with forge");
+    crate::android_init::runtime().block_on(pair_with_forge_inner(forge_node_id, pair_token, hpub))
+}
 
-    let client = IrohClient::new()
+async fn pair_with_forge_inner(
+    forge_node_id: String,
+    pair_token: String,
+    hpub: String,
+) -> Result<PairResult, Error> {
+    let iroh_dir = crate::android_init::data_dir().join("iroh-client");
+    let client = IrohClient::new_persistent(&iroh_dir)
         .await
-        .map_err(|e| Error::Connection(format!("Failed to create IrohClient: {e}")))?;
+        .map_err(|e| Error::Connection(format!("v1=Failed to create IrohClient: {e}")))?;
 
     let endpoint_id: EndpointId = forge_node_id
         .parse()
-        .map_err(|e| Error::Connection(format!("Invalid forge node_id: {e}")))?;
+        .map_err(|e| Error::Connection(format!("v2=Invalid forge node_id: {e}")))?;
 
     let conn = client
         .connect(endpoint_id)
         .await
-        .map_err(|e| Error::Pairing(format!("Failed to connect to forge: {e}")))?;
+        .map_err(|e| Error::Pairing(format!("v3=Failed to connect to forge: {e}")))?;
 
     let (mut send, recv) = conn
         .open_bi()
         .await
-        .map_err(|e| Error::Pairing(format!("Failed to open bidi stream: {e}")))?;
+        .map_err(|e| Error::Pairing(format!("v4=Failed to open bidi stream: {e}")))?;
 
     let request = serde_json::json!({
         "method": "pair",
@@ -259,15 +266,15 @@ pub async fn pair_with_forge(
 
     send.write_all(&bytes)
         .await
-        .map_err(|e| Error::Pairing(format!("Failed to send pair request: {e}")))?;
+        .map_err(|e| Error::Pairing(format!("v5=Failed to send pair request: {e}")))?;
     send.finish()
-        .map_err(|e| Error::Pairing(format!("Failed to finish send: {e}")))?;
+        .map_err(|e| Error::Pairing(format!("v6=Failed to finish send: {e}")))?;
 
     let mut reader = tokio::io::BufReader::new(recv);
     let mut line = String::new();
     tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line)
         .await
-        .map_err(|e| Error::Pairing(format!("Failed to read pair response: {e}")))?;
+        .map_err(|e| Error::Pairing(format!("v7=Failed to read pair response: {e}")))?;
 
     let response: serde_json::Value = serde_json::from_str(line.trim())
         .map_err(|e| Error::Pairing(format!("Invalid response JSON: {e}")))?;
@@ -288,10 +295,15 @@ pub async fn pair_with_forge(
 /// Connects to the forge's pair service using JSON-newline RPC and sends
 /// a `harvest` request. The forge returns a cashuB token if tokens are available.
 #[uniffi::export]
-pub async fn harvest_from_forge(forge_node_id: String) -> Result<HarvestResult, Error> {
+pub fn harvest_from_forge(forge_node_id: String) -> Result<HarvestResult, Error> {
+    crate::android_init::runtime().block_on(harvest_from_forge_inner(forge_node_id))
+}
+
+async fn harvest_from_forge_inner(forge_node_id: String) -> Result<HarvestResult, Error> {
     tracing::info!(forge = %forge_node_id, "Harvesting tokens from forge");
 
-    let client = IrohClient::new()
+    let iroh_dir = crate::android_init::data_dir().join("iroh-client");
+    let client = IrohClient::new_persistent(&iroh_dir)
         .await
         .map_err(|e| Error::Connection(format!("Failed to create IrohClient: {e}")))?;
 
@@ -368,10 +380,15 @@ pub async fn harvest_from_forge(forge_node_id: String) -> Result<HarvestResult, 
 /// Connects to the forge's pair service using JSON-newline RPC and sends
 /// a `get_mining_status` request. Returns real mining statistics.
 #[uniffi::export]
-pub async fn get_mining_status(forge_node_id: String) -> Result<MiningStatusResult, Error> {
+pub fn get_mining_status(forge_node_id: String) -> Result<MiningStatusResult, Error> {
+    crate::android_init::runtime().block_on(get_mining_status_inner(forge_node_id))
+}
+
+async fn get_mining_status_inner(forge_node_id: String) -> Result<MiningStatusResult, Error> {
     tracing::info!(forge = %forge_node_id, "Requesting mining status from forge");
 
-    let client = IrohClient::new()
+    let iroh_dir = crate::android_init::data_dir().join("iroh-client");
+    let client = IrohClient::new_persistent(&iroh_dir)
         .await
         .map_err(|e| Error::Connection(format!("Failed to create IrohClient: {e}")))?;
 

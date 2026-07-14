@@ -1,5 +1,7 @@
 uniffi::setup_scaffolding!();
 
+pub(crate) mod android_init;
+
 pub mod bitaxe;
 pub mod daemon;
 pub mod mint_connection;

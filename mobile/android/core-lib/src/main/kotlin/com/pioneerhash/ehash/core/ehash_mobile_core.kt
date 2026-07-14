@@ -30,13 +30,6 @@ import java.nio.CharBuffer
 import java.nio.charset.CodingErrorAction
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.coroutines.resume
-import kotlinx.coroutines.CancellableContinuation
-import kotlinx.coroutines.DelicateCoroutinesApi
-import kotlinx.coroutines.GlobalScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 
 // This is a helper for safely working with byte buffers returned from the Rust code.
 // A rust-owned buffer is represented by its capacity, its current length, and a
@@ -767,36 +760,36 @@ internal interface UniffiLib : Library {
 
     fun uniffi_ehash_mobile_core_fn_func_decode_node_ticket(`ticket`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    fun uniffi_ehash_mobile_core_fn_func_discover_translator(`timeoutMs`: Int,
-    ): Long
+    fun uniffi_ehash_mobile_core_fn_func_discover_translator(`timeoutMs`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_ehash_mobile_core_fn_func_generate_hpub(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_ehash_mobile_core_fn_func_get_local_balance(`storePath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
-    fun uniffi_ehash_mobile_core_fn_func_get_mining_status(`forgeNodeId`: RustBuffer.ByValue,
-    ): Long
+    fun uniffi_ehash_mobile_core_fn_func_get_mining_status(`forgeNodeId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_ehash_mobile_core_fn_func_get_stored_proofs(`storePath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    fun uniffi_ehash_mobile_core_fn_func_get_translator_sv1_address(`nodeId`: RustBuffer.ByValue,
-    ): Long
+    fun uniffi_ehash_mobile_core_fn_func_get_translator_sv1_address(`nodeId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_ehash_mobile_core_fn_func_get_unswapped_balance(`storePath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
-    fun uniffi_ehash_mobile_core_fn_func_harvest_from_forge(`forgeNodeId`: RustBuffer.ByValue,
-    ): Long
+    fun uniffi_ehash_mobile_core_fn_func_harvest_from_forge(`forgeNodeId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_ehash_mobile_core_fn_func_import_token(`tokenStr`: RustBuffer.ByValue,`storePath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    fun uniffi_ehash_mobile_core_fn_func_mint_create_melt_quote(`mintNodeId`: RustBuffer.ByValue,`keysetId`: RustBuffer.ByValue,`amount`: Long,`bolt11`: RustBuffer.ByValue,
-    ): Long
-    fun uniffi_ehash_mobile_core_fn_func_mint_get_balance(`mintNodeId`: RustBuffer.ByValue,
-    ): Long
-    fun uniffi_ehash_mobile_core_fn_func_mint_health_check(`mintNodeId`: RustBuffer.ByValue,
-    ): Long
-    fun uniffi_ehash_mobile_core_fn_func_pair_with_forge(`forgeNodeId`: RustBuffer.ByValue,`pairToken`: RustBuffer.ByValue,`hpub`: RustBuffer.ByValue,
-    ): Long
+    fun uniffi_ehash_mobile_core_fn_func_mint_create_melt_quote(`mintNodeId`: RustBuffer.ByValue,`keysetId`: RustBuffer.ByValue,`amount`: Long,`bolt11`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_ehash_mobile_core_fn_func_mint_get_balance(`mintNodeId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_ehash_mobile_core_fn_func_mint_health_check(`mintNodeId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_ehash_mobile_core_fn_func_pair_with_forge(`forgeNodeId`: RustBuffer.ByValue,`pairToken`: RustBuffer.ByValue,`hpub`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_ehash_mobile_core_fn_func_parse_connect_qr(`qrString`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    fun uniffi_ehash_mobile_core_fn_func_swap_pending_proofs(`mintNodeId`: RustBuffer.ByValue,`storePath`: RustBuffer.ByValue,
-    ): Long
+    fun uniffi_ehash_mobile_core_fn_func_swap_pending_proofs(`mintNodeId`: RustBuffer.ByValue,`storePath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun ffi_ehash_mobile_core_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun ffi_ehash_mobile_core_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -961,7 +954,7 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ehash_mobile_core_checksum_func_decode_node_ticket() != 30360.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_ehash_mobile_core_checksum_func_discover_translator() != 60006.toShort()) {
+    if (lib.uniffi_ehash_mobile_core_checksum_func_discover_translator() != 43791.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ehash_mobile_core_checksum_func_generate_hpub() != 24100.toShort()) {
@@ -970,85 +963,45 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ehash_mobile_core_checksum_func_get_local_balance() != 25558.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_ehash_mobile_core_checksum_func_get_mining_status() != 32623.toShort()) {
+    if (lib.uniffi_ehash_mobile_core_checksum_func_get_mining_status() != 55760.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ehash_mobile_core_checksum_func_get_stored_proofs() != 38886.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_ehash_mobile_core_checksum_func_get_translator_sv1_address() != 20819.toShort()) {
+    if (lib.uniffi_ehash_mobile_core_checksum_func_get_translator_sv1_address() != 14420.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ehash_mobile_core_checksum_func_get_unswapped_balance() != 60760.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_ehash_mobile_core_checksum_func_harvest_from_forge() != 11068.toShort()) {
+    if (lib.uniffi_ehash_mobile_core_checksum_func_harvest_from_forge() != 1513.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ehash_mobile_core_checksum_func_import_token() != 27880.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_ehash_mobile_core_checksum_func_mint_create_melt_quote() != 35246.toShort()) {
+    if (lib.uniffi_ehash_mobile_core_checksum_func_mint_create_melt_quote() != 4015.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_ehash_mobile_core_checksum_func_mint_get_balance() != 39669.toShort()) {
+    if (lib.uniffi_ehash_mobile_core_checksum_func_mint_get_balance() != 15162.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_ehash_mobile_core_checksum_func_mint_health_check() != 38754.toShort()) {
+    if (lib.uniffi_ehash_mobile_core_checksum_func_mint_health_check() != 54617.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_ehash_mobile_core_checksum_func_pair_with_forge() != 54435.toShort()) {
+    if (lib.uniffi_ehash_mobile_core_checksum_func_pair_with_forge() != 54682.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ehash_mobile_core_checksum_func_parse_connect_qr() != 55202.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_ehash_mobile_core_checksum_func_swap_pending_proofs() != 23316.toShort()) {
+    if (lib.uniffi_ehash_mobile_core_checksum_func_swap_pending_proofs() != 59520.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
 
 // Async support
-// Async return type handlers
-
-internal const val UNIFFI_RUST_FUTURE_POLL_READY = 0.toByte()
-internal const val UNIFFI_RUST_FUTURE_POLL_MAYBE_READY = 1.toByte()
-
-internal val uniffiContinuationHandleMap = UniffiHandleMap<CancellableContinuation<Byte>>()
-
-// FFI type for Rust future continuations
-internal object uniffiRustFutureContinuationCallbackImpl: UniffiRustFutureContinuationCallback {
-    override fun callback(data: Long, pollResult: Byte) {
-        uniffiContinuationHandleMap.remove(data).resume(pollResult)
-    }
-}
-
-internal suspend fun<T, F, E: kotlin.Exception> uniffiRustCallAsync(
-    rustFuture: Long,
-    pollFunc: (Long, UniffiRustFutureContinuationCallback, Long) -> Unit,
-    completeFunc: (Long, UniffiRustCallStatus) -> F,
-    freeFunc: (Long) -> Unit,
-    liftFunc: (F) -> T,
-    errorHandler: UniffiRustCallStatusErrorHandler<E>
-): T {
-    try {
-        do {
-            val pollResult = suspendCancellableCoroutine<Byte> { continuation ->
-                pollFunc(
-                    rustFuture,
-                    uniffiRustFutureContinuationCallbackImpl,
-                    uniffiContinuationHandleMap.insert(continuation)
-                )
-            }
-        } while (pollResult != UNIFFI_RUST_FUTURE_POLL_READY);
-
-        return liftFunc(
-            uniffiRustCallWithError(errorHandler, { status -> completeFunc(rustFuture, status) })
-        )
-    } finally {
-        freeFunc(rustFuture)
-    }
-}
 
 // Public interface members begin here.
 
@@ -2717,14 +2670,6 @@ public object FfiConverterSequenceTypeTrancheBalance: FfiConverterRustBuffer<Lis
         }
     }
 }
-
-
-
-
-
-
-
-
         /**
          * Decode an Iroh ticket string into its components.
          *
@@ -2751,20 +2696,15 @@ public object FfiConverterSequenceTypeTrancheBalance: FfiConverterRustBuffer<Lis
          * a valid `TranslatorStatus` is accepted.
          *
          * Returns `None` if no Translator is found before the timeout expires.
-         */
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-     suspend fun `discoverTranslator`(`timeoutMs`: kotlin.UInt) : TranslatorInfo? {
-        return uniffiRustCallAsync(
-        UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_discover_translator(FfiConverterUInt.lower(`timeoutMs`),),
-        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterOptionalTypeTranslatorInfo.lift(it) },
-        // Error FFI converter
-        UniffiNullRustCallStatusErrorHandler,
+         */ fun `discoverTranslator`(`timeoutMs`: kotlin.UInt): TranslatorInfo? {
+            return FfiConverterOptionalTypeTranslatorInfo.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_discover_translator(
+        FfiConverterUInt.lower(`timeoutMs`),_status)
+}
     )
     }
+    
 
         /**
          * Generate a new secp256k1 keypair and return the public key as a bech32m "hpub1" string.
@@ -2796,20 +2736,15 @@ public object FfiConverterSequenceTypeTrancheBalance: FfiConverterRustBuffer<Lis
          * Connects to the forge's pair service using JSON-newline RPC and sends
          * a `get_mining_status` request. Returns real mining statistics.
          */
-    @Throws(Exception::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-     suspend fun `getMiningStatus`(`forgeNodeId`: kotlin.String) : MiningStatusResult {
-        return uniffiRustCallAsync(
-        UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_get_mining_status(FfiConverterString.lower(`forgeNodeId`),),
-        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterTypeMiningStatusResult.lift(it) },
-        // Error FFI converter
-        Exception.ErrorHandler,
+    @Throws(Exception::class) fun `getMiningStatus`(`forgeNodeId`: kotlin.String): MiningStatusResult {
+            return FfiConverterTypeMiningStatusResult.lift(
+    uniffiRustCallWithError(Exception) { _status ->
+    UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_get_mining_status(
+        FfiConverterString.lower(`forgeNodeId`),_status)
+}
     )
     }
+    
 
         /**
          * Get all stored proofs from the proof store.
@@ -2835,20 +2770,15 @@ public object FfiConverterSequenceTypeTrancheBalance: FfiConverterRustBuffer<Lis
          * It will be replaced by the typed irpc `EhashTranslatorService::GetConfig`
          * call once the Translator implements it.
          */
-    @Throws(Exception::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-     suspend fun `getTranslatorSv1Address`(`nodeId`: kotlin.String) : Sv1Address {
-        return uniffiRustCallAsync(
-        UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_get_translator_sv1_address(FfiConverterString.lower(`nodeId`),),
-        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterTypeSv1Address.lift(it) },
-        // Error FFI converter
-        Exception.ErrorHandler,
+    @Throws(Exception::class) fun `getTranslatorSv1Address`(`nodeId`: kotlin.String): Sv1Address {
+            return FfiConverterTypeSv1Address.lift(
+    uniffiRustCallWithError(Exception) { _status ->
+    UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_get_translator_sv1_address(
+        FfiConverterString.lower(`nodeId`),_status)
+}
     )
     }
+    
 
         /**
          * Get the balance of proofs that have not been swapped.
@@ -2868,20 +2798,15 @@ public object FfiConverterSequenceTypeTrancheBalance: FfiConverterRustBuffer<Lis
          * Connects to the forge's pair service using JSON-newline RPC and sends
          * a `harvest` request. The forge returns a cashuB token if tokens are available.
          */
-    @Throws(Exception::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-     suspend fun `harvestFromForge`(`forgeNodeId`: kotlin.String) : HarvestResult {
-        return uniffiRustCallAsync(
-        UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_harvest_from_forge(FfiConverterString.lower(`forgeNodeId`),),
-        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterTypeHarvestResult.lift(it) },
-        // Error FFI converter
-        Exception.ErrorHandler,
+    @Throws(Exception::class) fun `harvestFromForge`(`forgeNodeId`: kotlin.String): HarvestResult {
+            return FfiConverterTypeHarvestResult.lift(
+    uniffiRustCallWithError(Exception) { _status ->
+    UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_harvest_from_forge(
+        FfiConverterString.lower(`forgeNodeId`),_status)
+}
     )
     }
+    
 
         /**
          * Import a cashuA/cashuB token string into the local proof store.
@@ -2900,50 +2825,35 @@ public object FfiConverterSequenceTypeTrancheBalance: FfiConverterRustBuffer<Lis
     }
     
 
-    @Throws(Exception::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-     suspend fun `mintCreateMeltQuote`(`mintNodeId`: kotlin.String, `keysetId`: kotlin.String, `amount`: kotlin.ULong, `bolt11`: kotlin.String) : MeltQuoteResponse {
-        return uniffiRustCallAsync(
-        UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_mint_create_melt_quote(FfiConverterString.lower(`mintNodeId`),FfiConverterString.lower(`keysetId`),FfiConverterULong.lower(`amount`),FfiConverterString.lower(`bolt11`),),
-        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterTypeMeltQuoteResponse.lift(it) },
-        // Error FFI converter
-        Exception.ErrorHandler,
+    @Throws(Exception::class) fun `mintCreateMeltQuote`(`mintNodeId`: kotlin.String, `keysetId`: kotlin.String, `amount`: kotlin.ULong, `bolt11`: kotlin.String): MeltQuoteResponse {
+            return FfiConverterTypeMeltQuoteResponse.lift(
+    uniffiRustCallWithError(Exception) { _status ->
+    UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_mint_create_melt_quote(
+        FfiConverterString.lower(`mintNodeId`),FfiConverterString.lower(`keysetId`),FfiConverterULong.lower(`amount`),FfiConverterString.lower(`bolt11`),_status)
+}
     )
     }
+    
 
-    @Throws(Exception::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-     suspend fun `mintGetBalance`(`mintNodeId`: kotlin.String) : TokenBalance {
-        return uniffiRustCallAsync(
-        UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_mint_get_balance(FfiConverterString.lower(`mintNodeId`),),
-        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterTypeTokenBalance.lift(it) },
-        // Error FFI converter
-        Exception.ErrorHandler,
+    @Throws(Exception::class) fun `mintGetBalance`(`mintNodeId`: kotlin.String): TokenBalance {
+            return FfiConverterTypeTokenBalance.lift(
+    uniffiRustCallWithError(Exception) { _status ->
+    UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_mint_get_balance(
+        FfiConverterString.lower(`mintNodeId`),_status)
+}
     )
     }
+    
 
-    @Throws(Exception::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-     suspend fun `mintHealthCheck`(`mintNodeId`: kotlin.String) : ServiceHealth {
-        return uniffiRustCallAsync(
-        UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_mint_health_check(FfiConverterString.lower(`mintNodeId`),),
-        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterTypeServiceHealth.lift(it) },
-        // Error FFI converter
-        Exception.ErrorHandler,
+    @Throws(Exception::class) fun `mintHealthCheck`(`mintNodeId`: kotlin.String): ServiceHealth {
+            return FfiConverterTypeServiceHealth.lift(
+    uniffiRustCallWithError(Exception) { _status ->
+    UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_mint_health_check(
+        FfiConverterString.lower(`mintNodeId`),_status)
+}
     )
     }
+    
 
         /**
          * Pair with a forge using a one-time pair token.
@@ -2951,20 +2861,15 @@ public object FfiConverterSequenceTypeTrancheBalance: FfiConverterRustBuffer<Lis
          * Sends a JSON-newline `pair` RPC to the forge's pair service.
          * Returns the forge's node_id, daemon_name, and mint_node_id.
          */
-    @Throws(Exception::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-     suspend fun `pairWithForge`(`forgeNodeId`: kotlin.String, `pairToken`: kotlin.String, `hpub`: kotlin.String) : PairResult {
-        return uniffiRustCallAsync(
-        UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_pair_with_forge(FfiConverterString.lower(`forgeNodeId`),FfiConverterString.lower(`pairToken`),FfiConverterString.lower(`hpub`),),
-        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterTypePairResult.lift(it) },
-        // Error FFI converter
-        Exception.ErrorHandler,
+    @Throws(Exception::class) fun `pairWithForge`(`forgeNodeId`: kotlin.String, `pairToken`: kotlin.String, `hpub`: kotlin.String): PairResult {
+            return FfiConverterTypePairResult.lift(
+    uniffiRustCallWithError(Exception) { _status ->
+    UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_pair_with_forge(
+        FfiConverterString.lower(`forgeNodeId`),FfiConverterString.lower(`pairToken`),FfiConverterString.lower(`hpub`),_status)
+}
     )
     }
+    
 
         /**
          * Parse an ehash QR code into its connect payload.
@@ -2985,19 +2890,14 @@ public object FfiConverterSequenceTypeTrancheBalance: FfiConverterRustBuffer<Lis
          * This prevents double-spend by exchanging harvested proofs for new ones
          * that only the mobile wallet knows the secrets to.
          */
-    @Throws(Exception::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-     suspend fun `swapPendingProofs`(`mintNodeId`: kotlin.String, `storePath`: kotlin.String) : SwapResult {
-        return uniffiRustCallAsync(
-        UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_swap_pending_proofs(FfiConverterString.lower(`mintNodeId`),FfiConverterString.lower(`storePath`),),
-        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.INSTANCE.ffi_ehash_mobile_core_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterTypeSwapResult.lift(it) },
-        // Error FFI converter
-        Exception.ErrorHandler,
+    @Throws(Exception::class) fun `swapPendingProofs`(`mintNodeId`: kotlin.String, `storePath`: kotlin.String): SwapResult {
+            return FfiConverterTypeSwapResult.lift(
+    uniffiRustCallWithError(Exception) { _status ->
+    UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_swap_pending_proofs(
+        FfiConverterString.lower(`mintNodeId`),FfiConverterString.lower(`storePath`),_status)
+}
     )
     }
+    
 
 

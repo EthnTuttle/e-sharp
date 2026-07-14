@@ -35,7 +35,14 @@ pub struct SwapResult {
 /// This prevents double-spend by exchanging harvested proofs for new ones
 /// that only the mobile wallet knows the secrets to.
 #[uniffi::export]
-pub async fn swap_pending_proofs(
+pub fn swap_pending_proofs(
+    mint_node_id: String,
+    store_path: String,
+) -> Result<SwapResult, Error> {
+    crate::android_init::runtime().block_on(swap_pending_proofs_inner(mint_node_id, store_path))
+}
+
+async fn swap_pending_proofs_inner(
     mint_node_id: String,
     store_path: String,
 ) -> Result<SwapResult, Error> {

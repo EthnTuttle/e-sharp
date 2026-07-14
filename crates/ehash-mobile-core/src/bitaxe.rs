@@ -101,7 +101,11 @@ pub struct Sv1Address {
 ///
 /// Returns `None` if no Translator is found before the timeout expires.
 #[uniffi::export]
-pub async fn discover_translator(timeout_ms: u32) -> Option<TranslatorInfo> {
+pub fn discover_translator(timeout_ms: u32) -> Option<TranslatorInfo> {
+    crate::android_init::runtime().block_on(discover_translator_inner(timeout_ms))
+}
+
+async fn discover_translator_inner(timeout_ms: u32) -> Option<TranslatorInfo> {
     use ehash_iroh::services::translator::TranslatorStatus;
     use iroh::endpoint::presets::N0;
     use iroh::Endpoint;
@@ -261,7 +265,11 @@ pub async fn discover_translator(timeout_ms: u32) -> Option<TranslatorInfo> {
 /// It will be replaced by the typed irpc `EhashTranslatorService::GetConfig`
 /// call once the Translator implements it.
 #[uniffi::export]
-pub async fn get_translator_sv1_address(node_id: String) -> Result<Sv1Address, Error> {
+pub fn get_translator_sv1_address(node_id: String) -> Result<Sv1Address, Error> {
+    crate::android_init::runtime().block_on(get_translator_sv1_address_inner(node_id))
+}
+
+async fn get_translator_sv1_address_inner(node_id: String) -> Result<Sv1Address, Error> {
     use tokio::time::{timeout, Duration};
 
     let exchange = async {
