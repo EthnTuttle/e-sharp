@@ -55,6 +55,9 @@ bs58 = { version = "0.4", features = ["check"] }
 qrcode = "0.14"
 rand = { workspace = true }
 
+# SSH remote supervisor
+openssh = { version = "0.11", features = ["native-mux"] }
+
 # Utilities
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

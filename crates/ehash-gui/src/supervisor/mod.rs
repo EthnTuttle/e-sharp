@@ -3,6 +3,7 @@ pub mod log_tailer;
 pub mod metrics_poller;
 pub mod monitor;
 pub mod rpc_check;
+pub mod ssh;
 pub mod systemd;
 pub mod unit_gen;
 

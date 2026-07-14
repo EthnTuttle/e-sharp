@@ -42,6 +42,15 @@ pub struct AppConfig {
     /// Mint HTTP URL for wallet operations.
     #[serde(default)]
     pub mint_url: Option<String>,
+    /// SSH destination for remote services (e.g. "radio@192.168.1.105").
+    /// When set, services listed in `remote_services` are managed via SSH
+    /// instead of local systemctl.
+    #[serde(default)]
+    pub remote_host: Option<String>,
+    /// Unit names that should be managed on the remote host via SSH.
+    /// Example: ["ehash-mint.service", "ehash-jdc.service"]
+    #[serde(default)]
+    pub remote_services: Vec<String>,
     #[serde(default)]
     pub preferences: Preferences,
 }
@@ -53,6 +62,8 @@ impl Default for AppConfig {
             services: HashMap::new(),
             env_file: None,
             mint_url: None,
+            remote_host: None,
+            remote_services: Vec::new(),
             preferences: Preferences::default(),
         }
     }
@@ -73,6 +84,17 @@ impl AppConfig {
             .get(&service)
             .map(|s| s.enabled)
             .unwrap_or(true)
+    }
+
+    /// Check if a service should be managed on a remote host via SSH.
+    /// Returns true when `remote_host` is set and the service's unit name
+    /// appears in `remote_services`.
+    pub fn is_remote(&self, service: ServiceId) -> bool {
+        if self.remote_host.is_none() {
+            return false;
+        }
+        let unit = self.unit_name(service);
+        self.remote_services.iter().any(|s| s == &unit)
     }
 }
 
