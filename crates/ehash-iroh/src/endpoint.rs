@@ -5,6 +5,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use iroh::endpoint::presets::N0;
 use iroh::Endpoint;
+use iroh_mdns_address_lookup::MdnsAddressLookupBuilder;
 
 use crate::admission::AdmissionPolicy;
 use crate::alpn::{ALPN_EHASH_RPC_V1, ALPN_EHASH_SV2_V1};
@@ -36,6 +37,7 @@ impl IrohEndpoint {
                 ALPN_EHASH_RPC_V1.to_vec(),
                 ALPN_EHASH_SV2_V1.to_vec(),
             ])
+            .address_lookup(MdnsAddressLookupBuilder::default())
             .bind()
             .await
             .context("binding iroh endpoint")?;

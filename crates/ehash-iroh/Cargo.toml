@@ -13,6 +13,7 @@ path = "src/bin/iroh-tunnel.rs"
 
 [dependencies]
 iroh = "1.0.0"
+iroh-mdns-address-lookup = "0.4"
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }

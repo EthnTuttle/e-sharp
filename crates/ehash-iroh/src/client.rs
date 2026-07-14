@@ -1,9 +1,12 @@
 //! IrohClient wraps an iroh::Endpoint for outgoing connections.
 
+use std::path::Path;
+
 use anyhow::{Context, Result};
 use iroh::endpoint::presets::N0;
 use iroh::endpoint::Connection;
 use iroh::{EndpointId, Endpoint};
+use iroh_mdns_address_lookup::MdnsAddressLookupBuilder;
 
 use crate::alpn::ALPN_EHASH_RPC_V1;
 
@@ -13,12 +16,29 @@ pub struct IrohClient {
 }
 
 impl IrohClient {
-    /// Create a new client with an ephemeral identity.
+    /// Create a new client with an ephemeral identity and mDNS discovery.
     pub async fn new() -> Result<Self> {
         let endpoint = Endpoint::builder(N0)
+            .address_lookup(MdnsAddressLookupBuilder::default().advertise(false))
             .bind()
             .await
             .context("binding client iroh endpoint")?;
+        Ok(Self { endpoint })
+    }
+
+    /// Create a client with a persistent identity and mDNS discovery.
+    ///
+    /// The key is stored at `<config_dir>/iroh.key`. If no key exists,
+    /// a new one is generated and persisted. Subsequent calls with the
+    /// same `config_dir` will reuse the same NodeId.
+    pub async fn new_persistent(config_dir: &Path) -> Result<Self> {
+        let key = crate::identity::load_or_generate_key(config_dir)?;
+        let endpoint = Endpoint::builder(N0)
+            .secret_key(key)
+            .address_lookup(MdnsAddressLookupBuilder::default().advertise(false))
+            .bind()
+            .await
+            .context("binding client iroh endpoint with persistent key")?;
         Ok(Self { endpoint })
     }
 
