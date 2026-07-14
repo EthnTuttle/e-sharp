@@ -74,12 +74,12 @@
     <string name="retry">Retry</string>
     <string name="done">Done</string>
 
-    <!-- Mint Pairing -->
-    <string name="pairing_title">Connect to Mint</string>
+    <!-- Forge Pairing -->
+    <string name="pairing_title">Connect to Forge</string>
     <string name="pairing_prompt">Connect to your Forge</string>
     <string name="pairing_hint">Scan the QR code shown on your Forge to link this device.</string>
     <string name="scan_daemon_qr">Scan Forge QR</string>
-    <string name="pairing_connecting">Connecting to mint…</string>
+    <string name="pairing_connecting">Connecting to forge…</string>
     <string name="pairing_success">Paired successfully!</string>
     <string name="pairing_success_detail">Connected to %1$s</string>
     <string name="pairing_error">Pairing Failed</string>
@@ -203,11 +203,11 @@
     <string name="notification_melt_deadline_body">%1$d e# tokens expire in %2$s. Melt now to avoid loss.</string>
 
     <!-- Settings -->
-    <string name="settings_daemon_section">Paired Mint</string>
-    <string name="settings_no_daemon">No mint paired</string>
+    <string name="settings_daemon_section">Paired Forge</string>
+    <string name="settings_no_daemon">No forge paired</string>
     <string name="settings_unpair">Unpair</string>
-    <string name="settings_unpair_title">Unpair Mint</string>
-    <string name="settings_unpair_confirm">Are you sure you want to unpair from this mint? You will need to scan the QR code again to reconnect.</string>
+    <string name="settings_unpair_title">Unpair Forge</string>
+    <string name="settings_unpair_confirm">Are you sure you want to unpair from this forge? You will need to scan the QR code again to reconnect.</string>
     <string name="settings_auto_melt_section">Auto-Melt</string>
     <string name="settings_worker_section">Worker Name</string>
     <string name="settings_worker_template_label">Worker name template</string>
@@ -221,16 +221,16 @@
     <string name="settings_app_version">App version</string>
     <string name="settings_reset_app">Reset App</string>
     <string name="settings_reset_title">Reset App</string>
-    <string name="settings_reset_confirm">This will erase all app data including mint pairing, wallet settings, and preferences. This cannot be undone.</string>
-    <string name="settings_change_mint">Change Mint</string>
-    <string name="settings_change_mint_warning_title">Change Mint</string>
-    <string name="settings_change_mint_warning_body">This will disconnect from your current mint and erase all wallet data. Your miners will keep mining but earnings won\'t be tracked. This cannot be undone.</string>
+    <string name="settings_reset_confirm">This will erase all app data including forge pairing, wallet settings, and preferences. This cannot be undone.</string>
+    <string name="settings_change_mint">Change Forge</string>
+    <string name="settings_change_mint_warning_title">Change Forge</string>
+    <string name="settings_change_mint_warning_body">This will disconnect from your current forge and erase all wallet data. Your miners will keep mining but earnings won\'t be tracked. This cannot be undone.</string>
     <string name="settings_change_mint_continue">Continue</string>
     <string name="settings_change_mint_type_confirm">Type RESET to confirm</string>
     <string name="settings_change_mint_type_hint">Type RESET</string>
     <string name="settings_change_mint_final_title">Final Confirmation</string>
     <string name="settings_change_mint_final_body">All wallet data will be permanently deleted.</string>
-    <string name="settings_change_mint_final_confirm">Yes, Change Mint</string>
+    <string name="settings_change_mint_final_confirm">Yes, Change Forge</string>
 
     <!-- Config Export -->
     <string name="settings_backup_config">Backup Config</string>
@@ -260,7 +260,7 @@
     <string name="error_device_unreachable_title">%1$s unreachable</string>
     <string name="error_device_unreachable_hint">Check that the device is powered on and connected to WiFi.</string>
     <string name="error_wifi_disconnected">WiFi disconnected. Mining devices may not be reachable.</string>
-    <string name="error_daemon_disconnected_title">Mint Disconnected</string>
+    <string name="error_daemon_disconnected_title">Forge Disconnected</string>
     <string name="error_daemon_disconnected_hint">Attempting to reconnect...</string>
     <string name="error_offline_balance">Balance may be outdated</string>
 
@@ -297,7 +297,7 @@
     <string name="local_miner_current_pool">Currently: %1$s</string>
     <string name="local_miner_unreachable">Unreachable</string>
     <string name="network_mismatch_warning">Your miners were discovered on a different network. Connect to your home WiFi to manage them.</string>
-    <string name="daemon_setup_card_title">Connect to Mint</string>
+    <string name="daemon_setup_card_title">Connect to Forge</string>
     <string name="daemon_setup_card_hint">Pair with your Forge for pool stats and token earnings.</string>
 
     <!-- Settings: Mining Hardware -->
@@ -355,5 +355,5 @@
     <string name="uptime_value">%1$s</string>
     <string name="fan_label">Fan</string>
     <string name="wallet_repair_needed">Re-pair needed</string>
-    <string name="wallet_repair_description">Your pairing doesn\'t include mint connection info. Generate a new QR code from your forge and scan it to enable wallet features.</string>
+    <string name="wallet_repair_description">Your pairing doesn\'t include wallet connection info. Generate a new QR code from your forge and scan it to enable wallet features.</string>
 </resources>
