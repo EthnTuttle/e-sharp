@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.min
 import kotlin.random.Random
 
@@ -137,7 +138,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         // Load hpub for classification: prefer daemon, fall back to local key
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             val info = daemonStore.getDaemonInfo()
             val hpub = info?.hpub ?: keyManager.getOrCreateHpub()
             _uiState.update { it.copy(myHpub = hpub) }
@@ -177,7 +178,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
      */
     private fun connectToDaemon() {
         connectJob?.cancel()
-        connectJob = viewModelScope.launch {
+        connectJob = viewModelScope.launch(Dispatchers.IO) {
             val info = daemonStore.getDaemonInfo()
             if (info == null) {
                 _uiState.update { it.copy(isPaired = false) }
@@ -220,7 +221,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
      */
     private fun startRefreshLoop() {
         refreshJob?.cancel()
-        refreshJob = viewModelScope.launch {
+        refreshJob = viewModelScope.launch(Dispatchers.IO) {
             while (true) {
                 fetchStatus()
                 delay(REFRESH_INTERVAL_MS)
@@ -235,12 +236,16 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     private suspend fun fetchStatus() {
         val conn = connection ?: return
 
-        val statusResult = conn.getMiningStatus()
+        val statusResult = withTimeoutOrNull(15_000L) {
+            conn.getMiningStatus()
+        } ?: Result.failure(Exception("Mining status request timed out"))
 
         // Token balance: use real mint RPC if mintNodeId is available
         val mintNodeId = mintStore.mintNodeId
         val tokenResult = if (mintNodeId != null) {
-            EhashRustBridge.mintGetBalance(mintNodeId)
+            withTimeoutOrNull(15_000L) {
+                EhashRustBridge.mintGetBalance(mintNodeId)
+            } ?: Result.failure(Exception("Mint balance request timed out"))
         } else {
             Result.failure(IllegalStateException("No mint configured"))
         }
@@ -273,8 +278,17 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             // Connection lost — stop refresh and attempt reconnect
             refreshJob?.cancel()
             refreshJob = null
-            _uiState.update { it.copy(connectionState = ConnectionState.Error("Connection lost")) }
-            scheduleReconnect()
+
+            val errorMsg = statusResult.exceptionOrNull()?.message ?: "Connection lost"
+            if (errorMsg.contains("not paired", ignoreCase = true)) {
+                // Forge rejected us — re-pairing is needed; do not retry
+                _uiState.update {
+                    it.copy(connectionState = ConnectionState.Error("Re-pair with forge needed"))
+                }
+            } else {
+                _uiState.update { it.copy(connectionState = ConnectionState.Error("Connection lost")) }
+                scheduleReconnect()
+            }
         }
     }
 
@@ -304,7 +318,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
      */
     private fun scheduleReconnect() {
         connectJob?.cancel()
-        connectJob = viewModelScope.launch {
+        connectJob = viewModelScope.launch(Dispatchers.IO) {
             val jitter = Random.nextLong(0, JITTER_MAX_MS)
             delay(currentBackoff + jitter)
             currentBackoff = min(currentBackoff * 2, MAX_BACKOFF_MS)

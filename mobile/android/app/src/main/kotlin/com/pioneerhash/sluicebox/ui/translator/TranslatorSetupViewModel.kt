@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.pioneerhash.sluicebox.daemon.EhashRustBridge
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -41,7 +42,7 @@ class TranslatorSetupViewModel : ViewModel() {
     fun startDiscovery() {
         discoveryJob?.cancel()
         _state.value = TranslatorState.Searching
-        discoveryJob = viewModelScope.launch {
+        discoveryJob = viewModelScope.launch(Dispatchers.IO) {
             val info = EhashRustBridge.discoverTranslator(DISCOVERY_TIMEOUT_MS)
             if (info != null) {
                 _state.value = TranslatorState.Found(
@@ -68,15 +69,17 @@ class TranslatorSetupViewModel : ViewModel() {
      * Expected format: ehash://connect?ticket=<node_ticket>&pair=<token>
      */
     fun onQrScanned(rawValue: String) {
-        val result = parseEhashUri(rawValue)
-        if (result != null) {
-            _state.value = TranslatorState.Found(
-                translatorIp = result.first,
-                translatorPort = result.second,
-                nodeId = result.third,
-            )
-        } else {
-            _state.value = TranslatorState.Error("Invalid QR code. Expected an ehash://connect URI.")
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = parseEhashUri(rawValue)
+            if (result != null) {
+                _state.value = TranslatorState.Found(
+                    translatorIp = result.first,
+                    translatorPort = result.second,
+                    nodeId = result.third,
+                )
+            } else {
+                _state.value = TranslatorState.Error("Invalid QR code. Expected an ehash://connect URI.")
+            }
         }
     }
 

@@ -167,6 +167,7 @@ private fun DetailContent(
                 onFrequencyChange = { frequency = it },
                 coreVoltage = coreVoltage,
                 onCoreVoltageChange = { coreVoltage = it },
+                myHpub = uiState.myHpub,
             )
 
             // Save & Restart button
@@ -409,6 +410,7 @@ private fun ConfigurationSection(
     onFrequencyChange: (String) -> Unit,
     coreVoltage: String,
     onCoreVoltageChange: (String) -> Unit,
+    myHpub: String?,
 ) {
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -436,6 +438,13 @@ private fun ConfigurationSection(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (myHpub != null) {
+                TextButton(
+                    onClick = { onStratumUserChange(myHpub) },
+                ) {
+                    Text(stringResource(R.string.use_my_hpub))
+                }
+            }
             OutlinedTextField(
                 value = frequency,
                 onValueChange = onFrequencyChange,

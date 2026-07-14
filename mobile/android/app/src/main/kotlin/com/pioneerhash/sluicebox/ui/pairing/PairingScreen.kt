@@ -61,13 +61,16 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
      * Expected ADR-3 format: ehash://connect?ticket=<node_ticket>&pair=<token>[&mint=<mint_node_id>]
      */
     fun onQrScanned(rawValue: String) {
+        Log.i(TAG, "QR scanned: ${rawValue.take(80)}...")
         val parsed = parsePairingUri(rawValue)
         if (parsed == null) {
+            Log.e(TAG, "QR parse failed for: $rawValue")
             _state.value = PairingState.Error("Invalid QR code. Expected an ehash://connect URI.")
             return
         }
 
         val (nodeId, _, pairToken, mintNodeId) = parsed
+        Log.i(TAG, "Parsed QR: nodeId=${nodeId.take(8)}, mintNodeId=${mintNodeId?.take(8)}")
 
         // Proceed directly with pairing — no blocking health check
         proceedWithPairing(nodeId, pairToken, mintNodeId)
@@ -90,28 +93,39 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
 
     private fun proceedWithPairing(nodeId: String, pairToken: String, mintNodeId: String?) {
         _state.value = PairingState.Connecting
+        Log.i(TAG, "proceedWithPairing: nodeId=${nodeId.take(8)}, starting coroutine")
 
-        viewModelScope.launch {
-            val hpub = EhashRustBridge.generateHpub()
-            val pairResult = EhashRustBridge.pairWithForge(nodeId, pairToken, hpub)
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                Log.d(TAG, "Generating hpub...")
+                val hpub = EhashRustBridge.generateHpub()
+                Log.d(TAG, "hpub generated: ${hpub.take(12)}...")
 
-            if (pairResult.isSuccess) {
-                val ack = pairResult.getOrThrow()
-                val resolvedMintNodeId = ack.mintNodeId ?: mintNodeId
-                daemonStore.saveDaemonInfo(
-                    DaemonInfo(
-                        nodeId = ack.nodeId.ifEmpty { nodeId },
-                        daemonName = ack.daemonName,
-                        pairedAt = System.currentTimeMillis(),
-                        hpub = hpub,
-                        mintNodeId = resolvedMintNodeId,
+                Log.d(TAG, "Calling pairWithForge...")
+                val pairResult = EhashRustBridge.pairWithForge(nodeId, pairToken, hpub)
+                Log.d(TAG, "pairWithForge returned: success=${pairResult.isSuccess}")
+
+                if (pairResult.isSuccess) {
+                    val ack = pairResult.getOrThrow()
+                    val resolvedMintNodeId = ack.mintNodeId ?: mintNodeId
+                    daemonStore.saveDaemonInfo(
+                        DaemonInfo(
+                            nodeId = ack.nodeId.ifEmpty { nodeId },
+                            daemonName = ack.daemonName,
+                            pairedAt = System.currentTimeMillis(),
+                            hpub = hpub,
+                            mintNodeId = resolvedMintNodeId,
+                        )
                     )
-                )
-                _state.value = PairingState.Paired(ack.daemonName)
-            } else {
-                _state.value = PairingState.Error(
-                    pairResult.exceptionOrNull()?.message ?: "Pairing failed"
-                )
+                    _state.value = PairingState.Paired(ack.daemonName)
+                } else {
+                    val msg = pairResult.exceptionOrNull()?.message ?: "Pairing failed"
+                    Log.e(TAG, "Pairing failed: $msg")
+                    _state.value = PairingState.Error(msg)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Pairing exception", e)
+                _state.value = PairingState.Error(e.message ?: "Unexpected error during pairing")
             }
         }
     }
@@ -166,6 +180,7 @@ fun PairingScreen(
     onPaired: () -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+
 
     // Navigate to dashboard on successful pairing
     LaunchedEffect(state) {

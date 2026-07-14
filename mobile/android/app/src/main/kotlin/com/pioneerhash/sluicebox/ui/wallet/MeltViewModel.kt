@@ -8,6 +8,7 @@ import com.pioneerhash.ehash.core.TokenBalance
 import com.pioneerhash.sluicebox.daemon.DaemonStore
 import com.pioneerhash.sluicebox.daemon.EhashRustBridge
 import com.pioneerhash.sluicebox.daemon.MintStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,7 +50,7 @@ class MeltViewModel(application: Application) : AndroidViewModel(application) {
 
     fun initialize(keysetId: String) {
         _uiState.update { it.copy(keysetId = keysetId) }
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             val mintNodeId = mintStore.mintNodeId ?: return@launch
 
             val result = EhashRustBridge.mintGetBalance(mintNodeId)
@@ -113,7 +114,7 @@ class MeltViewModel(application: Application) : AndroidViewModel(application) {
     fun executeMelt() {
         if (!meltInProgress.compareAndSet(false, true)) return
         _uiState.update { it.copy(meltState = MeltState.Processing) }
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             val mintNodeId = mintStore.mintNodeId
             if (mintNodeId == null) {
                 meltInProgress.set(false)

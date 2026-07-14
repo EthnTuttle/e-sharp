@@ -12,6 +12,7 @@ import com.pioneerhash.sluicebox.daemon.MintStore
 import com.pioneerhash.sluicebox.notifications.EhashNotificationManager
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -86,7 +87,7 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun connectAndSubscribe() {
-        viewModelScope.launch {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             // Try daemon-proxied path first — use its mintNodeId for real balance queries.
             val info = daemonStore.getDaemonInfo()
             if (info != null) {
@@ -141,7 +142,7 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
      */
     private fun startDirectMintRefreshLoop(mintNodeId: String) {
         refreshJob?.cancel()
-        refreshJob = viewModelScope.launch {
+        refreshJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             while (true) {
                 fetchDirectMintBalance(mintNodeId)
                 delay(REFRESH_INTERVAL_MS)
@@ -150,7 +151,9 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private suspend fun fetchDirectMintBalance(mintNodeId: String) {
-        val result = EhashRustBridge.mintGetBalance(mintNodeId)
+        val result = withTimeoutOrNull(15_000L) {
+            EhashRustBridge.mintGetBalance(mintNodeId)
+        } ?: Result.failure(Exception("Request timed out"))
         if (result.isSuccess) {
             val balance = result.getOrThrow()
             val estimatedHeight = estimateCurrentHeight(balance)
@@ -167,7 +170,7 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
             // Spot-check block height against mempool.space when mint reports a change
             if (estimatedHeight != null && estimatedHeight != previousHeight) {
                 previousHeight = estimatedHeight
-                viewModelScope.launch {
+                viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                     val mempoolResult = MempoolBlockValidator.getBlockHeight()
                     mempoolResult.onSuccess { mempoolHeight ->
                         val diff = if (estimatedHeight > mempoolHeight) {
@@ -245,7 +248,7 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
     fun refresh() {
         loadBackupState()
         val mintNodeId = mintStore.mintNodeId ?: return
-        viewModelScope.launch {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             // Harvest from forge if paired, then refresh mint balance
             harvestIfPaired()
             fetchDirectMintBalance(mintNodeId)
@@ -260,9 +263,18 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
         val info = daemonStore.getDaemonInfo() ?: return
         val forgeNodeId = info.nodeId
 
-        val result = EhashRustBridge.harvestFromForge(forgeNodeId)
+        val result = withTimeoutOrNull(15_000L) {
+            EhashRustBridge.harvestFromForge(forgeNodeId)
+        } ?: Result.failure(Exception("Request timed out"))
         if (result.isFailure) {
-            Log.w(TAG, "Harvest failed: ${result.exceptionOrNull()?.message}")
+            val msg = result.exceptionOrNull()?.message ?: "unknown error"
+            Log.w(TAG, "Harvest failed: $msg")
+            val userMessage = if (msg.contains("not paired", ignoreCase = true)) {
+                "Re-pair with forge needed"
+            } else {
+                "Harvest failed: $msg"
+            }
+            _uiState.update { it.copy(error = userMessage) }
             return
         }
 
@@ -293,8 +305,10 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
         val mintNodeId = mintStore.mintNodeId ?: return
         val storePath = getProofStorePath()
 
-        viewModelScope.launch {
-            val result = EhashRustBridge.swapPendingProofs(mintNodeId, storePath)
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val result = withTimeoutOrNull(15_000L) {
+                EhashRustBridge.swapPendingProofs(mintNodeId, storePath)
+            } ?: Result.failure(Exception("Request timed out"))
             if (result.isSuccess) {
                 val swap = result.getOrThrow()
                 if (swap.swappedCount > 0u) {

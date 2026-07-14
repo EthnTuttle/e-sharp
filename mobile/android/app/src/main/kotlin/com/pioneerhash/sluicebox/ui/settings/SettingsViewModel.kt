@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.pioneerhash.sluicebox.daemon.DaemonInfo
 import com.pioneerhash.sluicebox.daemon.DaemonStore
+import com.pioneerhash.sluicebox.daemon.MintStore
 import com.pioneerhash.sluicebox.discovery.DeviceStore
 import com.pioneerhash.sluicebox.ui.wallet.WalletStore
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -80,6 +81,7 @@ class SettingsStore(context: Context) {
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
 
     private val daemonStore = DaemonStore(application)
+    private val mintStore = MintStore(application)
     private val deviceStore = DeviceStore(application)
     private val walletStore = WalletStore(application)
     private val settingsStore = SettingsStore(application)
@@ -161,22 +163,24 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     /**
-     * Unpair from the daemon. Clears stored daemon info.
+     * Unpair from the daemon. Clears stored daemon info and mint association.
      */
     fun unpair(onComplete: () -> Unit) {
         viewModelScope.launch {
             daemonStore.clearDaemonInfo()
+            mintStore.clear()
             _uiState.update { it.copy(daemonInfo = null, showUnpairDialog = false) }
             onComplete()
         }
     }
 
     /**
-     * Reset the entire app: clear daemon pairing, wallet prefs, and settings.
+     * Reset the entire app: clear daemon pairing, mint, wallet prefs, and settings.
      */
     fun resetApp(onComplete: () -> Unit) {
         viewModelScope.launch {
             daemonStore.clearDaemonInfo()
+            mintStore.clear()
             walletStore.autoMeltEnabled = false
             walletStore.bolt12Offer = ""
             walletStore.backupCompleted = false

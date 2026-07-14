@@ -7,6 +7,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -28,7 +29,9 @@ import com.pioneerhash.sluicebox.ui.devices.BitaxeDetailScreen
 import com.pioneerhash.sluicebox.ui.devices.DeviceListScreen
 import com.pioneerhash.sluicebox.ui.devices.DeviceListViewModel
 import com.pioneerhash.sluicebox.ui.pairing.PairingScreen
+import com.pioneerhash.sluicebox.ui.pairing.PairingState
 import com.pioneerhash.sluicebox.ui.pairing.PairingViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pioneerhash.sluicebox.ui.scanner.QrScannerScreen
 import com.pioneerhash.sluicebox.ui.settings.ConfigExportScreen
 import com.pioneerhash.sluicebox.ui.settings.SettingsScreen
@@ -203,8 +206,23 @@ fun EhashApp() {
                 )
             }
 
-            composable("pairing") {
+            composable(
+                route = "pairing?qr={qr}",
+                arguments = listOf(
+                    navArgument("qr") { type = NavType.StringType; defaultValue = "" },
+                ),
+            ) { backStackEntry ->
                 val pairingViewModel: PairingViewModel = viewModel()
+                val qrData = backStackEntry.arguments?.getString("qr") ?: ""
+
+                // If launched with QR data from scanner, auto-trigger pairing
+                LaunchedEffect(qrData) {
+                    if (qrData.isNotEmpty()) {
+                        val decoded = java.net.URLDecoder.decode(qrData, "UTF-8")
+                        pairingViewModel.onQrScanned(decoded)
+                    }
+                }
+
                 PairingScreen(
                     viewModel = pairingViewModel,
                     onNavigateToScanner = {
@@ -212,25 +230,20 @@ fun EhashApp() {
                     },
                     onPaired = {
                         navController.navigate("wallet") {
-                            popUpTo("pairing") { inclusive = true }
+                            popUpTo("pairing?qr={qr}") { inclusive = true }
                         }
                     },
                 )
             }
 
             composable("pairing-scanner") {
-                val backStackEntry = remember {
-                    try { navController.getBackStackEntry("pairing") } catch (_: IllegalArgumentException) { null }
-                }
-                val pairingViewModel: PairingViewModel = if (backStackEntry != null) {
-                    viewModel(viewModelStoreOwner = backStackEntry)
-                } else {
-                    viewModel()
-                }
                 QrScannerScreen(
                     onQrScanned = { rawValue ->
-                        pairingViewModel.onQrScanned(rawValue)
-                        navController.popBackStack()
+                        android.util.Log.i("SluiceApp", "Pairing scanner got QR: ${rawValue.take(60)}")
+                        // Navigate to pairing screen with the scanned QR data
+                        navController.navigate("pairing?qr=${java.net.URLEncoder.encode(rawValue, "UTF-8")}") {
+                            popUpTo("pairing-scanner") { inclusive = true }
+                        }
                     },
                     onNavigateBack = { navController.popBackStack() },
                 )
@@ -277,7 +290,6 @@ fun EhashApp() {
                         navController.navigate("backup")
                     },
                     onConnectMint = {
-                        navController.navigate("pairing")
                         navController.navigate("pairing-scanner")
                     },
                     onEnterMintManually = {

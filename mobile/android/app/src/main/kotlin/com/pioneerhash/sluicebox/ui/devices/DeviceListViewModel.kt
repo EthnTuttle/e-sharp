@@ -9,6 +9,7 @@ import com.pioneerhash.sluicebox.discovery.BitaxeDiscoveryService
 import com.pioneerhash.sluicebox.discovery.DeviceStore
 import com.pioneerhash.sluicebox.model.BitaxeDevice
 import com.pioneerhash.sluicebox.network.BitaxeApiClient
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -152,7 +153,7 @@ class DeviceListViewModel(application: Application) : AndroidViewModel(applicati
      */
     private fun captureInitialSats() {
         earningSilenceJob?.cancel()
-        earningSilenceJob = viewModelScope.launch {
+        earningSilenceJob = viewModelScope.launch(Dispatchers.IO) {
             val mintNodeId = mintStore.mintNodeId ?: return@launch
             val balanceResult = EhashRustBridge.mintGetBalance(mintNodeId)
             val balance = balanceResult.getOrNull() ?: return@launch
