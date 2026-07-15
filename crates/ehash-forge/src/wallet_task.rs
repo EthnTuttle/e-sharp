@@ -1,7 +1,7 @@
 //! Wallet background task — polls mint for balance/keysets/tranches every 5s.
 //!
 //! Handles wallet key management, token minting (NUT-20), send/receive,
-//! and melt operations via the mint transport layer (Iroh with HTTP fallback).
+//! and melt operations via the Iroh transport layer (no HTTP).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

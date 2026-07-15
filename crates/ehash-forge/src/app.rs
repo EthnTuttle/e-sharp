@@ -6,7 +6,7 @@ use tokio::sync::mpsc as tokio_mpsc;
 use refiner_fire::{ForgeEvent, ForgeView, KeysetPhase, KeysetState, Tier, TrancheInfo, WalletSnapshot};
 
 use crate::config::ForgeConfig;
-use crate::mint_transport::{FallbackTransport, HttpMintTransport, IrohMintTransport, MintTransportClient};
+use crate::mint_transport::{IrohMintTransport, MintTransportClient};
 use crate::translator::TranslatorStatus;
 use crate::ui;
 use crate::ui::cashout_view::MeltForm;
@@ -128,34 +128,31 @@ impl ForgeApp {
         let config = ForgeConfig::load();
         let settings_form = SettingsForm::from_config(&config);
 
-        // Construct transport with HTTP fallback for localhost mint.
-        //
-        // The FallbackTransport tries Iroh first; if it fails or times out
-        // (common when two Iroh endpoints run on the same machine — iroh#4325),
-        // it falls back to the mint's HTTP API at 127.0.0.1:8092.
+        // Construct IrohMintTransport from config.mint_node_id
         let transport: Box<dyn MintTransportClient> = if config.mint_node_id.is_empty() {
-            tracing::warn!("No mint_node_id configured — using HTTP-only transport");
-            // No Iroh node ID: use HTTP-only transport to localhost mint.
-            let http = HttpMintTransport::new(
-                "http://127.0.0.1:8092".to_string(),
-                String::new(),
-            );
-            Box::new(http)
+            tracing::warn!("No mint_node_id configured — wallet task will fail to connect");
+            // Still construct a transport with a dummy ID; it will error on first RPC call.
+            // This lets the UI render the settings page so the user can configure it.
+            // Use a zeroed-out node ID as placeholder.
+            let placeholder = "0000000000000000000000000000000000000000000000000000000000000000";
+            match IrohMintTransport::parse_node_id(placeholder) {
+                Ok(endpoint_id) => Box::new(IrohMintTransport::new(endpoint_id, String::new())),
+                Err(_) => {
+                    // This shouldn't happen with a valid hex string, but handle it gracefully
+                    panic!("Failed to parse placeholder node ID");
+                }
+            }
         } else {
-            let iroh = match IrohMintTransport::parse_node_id(&config.mint_node_id) {
-                Ok(endpoint_id) => IrohMintTransport::new(endpoint_id, config.mint_node_id.clone()),
+            match IrohMintTransport::parse_node_id(&config.mint_node_id) {
+                Ok(endpoint_id) => Box::new(IrohMintTransport::new(endpoint_id, config.mint_node_id.clone())),
                 Err(e) => {
                     tracing::error!("Invalid mint_node_id in config: {}", e);
+                    // Same placeholder approach
                     let placeholder = "0000000000000000000000000000000000000000000000000000000000000000";
                     let endpoint_id = IrohMintTransport::parse_node_id(placeholder).unwrap();
-                    IrohMintTransport::new(endpoint_id, String::new())
+                    Box::new(IrohMintTransport::new(endpoint_id, String::new()))
                 }
-            };
-            let http = HttpMintTransport::new(
-                "http://127.0.0.1:8092".to_string(),
-                config.mint_node_id.clone(),
-            );
-            Box::new(FallbackTransport::new(iroh, http))
+            }
         };
 
         // Spawn wallet background task
