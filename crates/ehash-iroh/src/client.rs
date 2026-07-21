@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use iroh::endpoint::presets::N0;
+use iroh::endpoint::presets::{N0, N0DisableRelay};
 use iroh::endpoint::Connection;
 use iroh::{EndpointId, Endpoint};
 use iroh_mdns_address_lookup::MdnsAddressLookupBuilder;
@@ -16,13 +16,24 @@ pub struct IrohClient {
 }
 
 impl IrohClient {
-    /// Create a new client with an ephemeral identity and mDNS discovery.
+    /// Create a new client with an ephemeral identity and full N0 discovery (includes relay).
     pub async fn new() -> Result<Self> {
         let endpoint = Endpoint::builder(N0)
             .address_lookup(MdnsAddressLookupBuilder::default().advertise(false))
             .bind()
             .await
             .context("binding client iroh endpoint")?;
+        Ok(Self { endpoint })
+    }
+
+    /// Create a client optimized for direct LAN connections (no relay traffic).
+    /// Use when a direct address hint is available and relay is unnecessary.
+    pub async fn new_direct() -> Result<Self> {
+        let endpoint = Endpoint::builder(N0DisableRelay)
+            .address_lookup(MdnsAddressLookupBuilder::default().advertise(false))
+            .bind()
+            .await
+            .context("binding direct client iroh endpoint")?;
         Ok(Self { endpoint })
     }
 
@@ -33,7 +44,7 @@ impl IrohClient {
     /// same `config_dir` will reuse the same NodeId.
     pub async fn new_persistent(config_dir: &Path) -> Result<Self> {
         let key = crate::identity::load_or_generate_key(config_dir)?;
-        let endpoint = Endpoint::builder(N0)
+        let endpoint = Endpoint::builder(N0DisableRelay)
             .secret_key(key)
             .address_lookup(MdnsAddressLookupBuilder::default().advertise(false))
             .bind()
@@ -54,6 +65,16 @@ impl IrohClient {
             .connect(endpoint_id, ALPN_EHASH_RPC_V1)
             .await
             .with_context(|| format!("connecting to {}", endpoint_id))?;
+        Ok(conn)
+    }
+
+    /// Connect using a full EndpointAddr (with optional direct address hints).
+    pub async fn connect_addr(&self, addr: iroh::EndpointAddr) -> Result<Connection> {
+        let conn = self
+            .endpoint
+            .connect(addr, ALPN_EHASH_RPC_V1)
+            .await
+            .context("connecting with address hints")?;
         Ok(conn)
     }
 

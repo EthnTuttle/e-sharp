@@ -28,5 +28,5 @@ pub use types::*;
 /// Re-export iroh connection/stream types needed by daemon accept loops.
 pub mod conn {
     pub use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
-    pub use iroh::Endpoint;
+    pub use iroh::{Endpoint, EndpointAddr};
 }
