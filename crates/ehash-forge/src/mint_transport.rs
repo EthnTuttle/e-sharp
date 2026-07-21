@@ -1,7 +1,10 @@
 //! Trait abstraction over the mint transport layer.
 //!
-//! All communication with the mint uses Iroh (JSON-newline over QUIC).
-//! HTTP transport has been removed — Iroh is the only transport.
+//! Two transports are available, selected via forge config `mint_transport`:
+//! - `IrohMintTransport`: JSON-newline over Iroh QUIC (P2P, NAT traversal)
+//! - `HttpMintTransport`: standard CDK HTTP API (reliable for LAN/co-located mints)
+
+use std::time::Duration;
 
 use async_trait::async_trait;
 
@@ -78,13 +81,17 @@ pub trait MintTransportClient: Send + Sync {
 // ---------------------------------------------------------------------------
 
 use ehash_iroh::{EndpointId, IrohClient};
+use ehash_iroh::conn::EndpointAddr;
 use serde_json::Value;
+use std::net::SocketAddr;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::OnceCell;
 
 /// Iroh-based P2P mint transport using JSON-newline over bidi streams.
 pub struct IrohMintTransport {
     endpoint_id: EndpointId,
+    /// Optional direct socket address hint (bypasses relay/mDNS discovery).
+    direct_addr: Option<SocketAddr>,
     client: OnceCell<IrohClient>,
     /// The mint node ID string (exposed for building iroh:// URLs).
     pub mint_node_id: String,
@@ -95,9 +102,16 @@ impl IrohMintTransport {
     pub fn new(endpoint_id: EndpointId, mint_node_id: String) -> Self {
         Self {
             endpoint_id,
+            direct_addr: None,
             client: OnceCell::new(),
             mint_node_id,
         }
+    }
+
+    /// Set a direct address hint for connecting without relay/discovery.
+    pub fn with_direct_addr(mut self, addr: SocketAddr) -> Self {
+        self.direct_addr = Some(addr);
+        self
     }
 
     /// Parse an EndpointId from its string representation.
@@ -107,12 +121,20 @@ impl IrohMintTransport {
     }
 
     /// Get or initialize the IrohClient (lazy, one-time setup).
+    /// Uses direct mode (no relay) when a direct address is configured.
     async fn get_client(&self) -> Result<&IrohClient, String> {
+        let has_direct = self.direct_addr.is_some();
         self.client
             .get_or_try_init(|| async {
-                IrohClient::new()
-                    .await
-                    .map_err(|e| format!("Failed to create Iroh client: {}", e))
+                if has_direct {
+                    IrohClient::new_direct()
+                        .await
+                        .map_err(|e| format!("Failed to create direct Iroh client: {}", e))
+                } else {
+                    IrohClient::new()
+                        .await
+                        .map_err(|e| format!("Failed to create Iroh client: {}", e))
+                }
             })
             .await
     }
@@ -120,8 +142,14 @@ impl IrohMintTransport {
     /// Send a JSON-newline RPC request and read the response.
     async fn rpc_call(&self, method: &str, params: Value) -> Result<Value, String> {
         let client = self.get_client().await?;
+
+        let addr = match self.direct_addr {
+            Some(socket_addr) => EndpointAddr::new(self.endpoint_id).with_ip_addr(socket_addr),
+            None => EndpointAddr::new(self.endpoint_id),
+        };
+
         let conn = client
-            .connect(self.endpoint_id)
+            .connect_addr(addr)
             .await
             .map_err(|e| format!("Iroh connection failed: {}", e))?;
 
@@ -306,6 +334,227 @@ impl MintTransportClient for IrohMintTransport {
             .get("result")
             .ok_or_else(|| "Missing 'result' in response".to_string())?;
         Ok(result.clone())
+    }
+
+    fn mint_node_id(&self) -> &str {
+        &self.mint_node_id
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HTTP transport: standard CDK Cashu mint HTTP API
+// ---------------------------------------------------------------------------
+
+/// HTTP-based mint transport targeting a CDK mint's REST API.
+///
+/// Reliable for LAN or co-located mints where Iroh QUIC discovery/handshake
+/// is unavailable (e.g., behind a VPN, or iroh bug #4325).
+pub struct HttpMintTransport {
+    client: reqwest::Client,
+    base_url: String,
+    /// The mint node ID string (for building iroh:// provenance URLs).
+    pub mint_node_id: String,
+}
+
+impl HttpMintTransport {
+    /// Create a new HTTP transport targeting the given mint base URL.
+    pub fn new(base_url: String, mint_node_id: String) -> Self {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .expect("Failed to build reqwest client");
+        Self {
+            client,
+            base_url: base_url.trim_end_matches('/').to_string(),
+            mint_node_id,
+        }
+    }
+
+    /// Helper: GET request returning JSON.
+    async fn get_json(&self, path: &str) -> Result<Value, String> {
+        let url = format!("{}{}", self.base_url, path);
+        let resp = self
+            .client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| format!("HTTP GET {} failed: {}", path, e))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(format!("HTTP {} returned {}: {}", path, status, body));
+        }
+
+        resp.json::<Value>()
+            .await
+            .map_err(|e| format!("Failed to parse JSON from {}: {}", path, e))
+    }
+
+    /// Helper: POST request with JSON body returning JSON.
+    async fn post_json(&self, path: &str, body: &Value) -> Result<Value, String> {
+        let url = format!("{}{}", self.base_url, path);
+        let resp = self
+            .client
+            .post(&url)
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| format!("HTTP POST {} failed: {}", path, e))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body_text = resp.text().await.unwrap_or_default();
+            // Try to parse NUT-00 error format
+            if let Ok(err_json) = serde_json::from_str::<Value>(&body_text) {
+                if let Some(detail) = err_json.get("detail") {
+                    let code = err_json.get("code").and_then(|c| c.as_u64()).unwrap_or(0);
+                    return Err(format!("Mint error ({}): {}", code, detail));
+                }
+            }
+            return Err(format!("HTTP {} returned {}: {}", path, status, body_text));
+        }
+
+        resp.json::<Value>()
+            .await
+            .map_err(|e| format!("Failed to parse JSON from {}: {}", path, e))
+    }
+}
+
+#[async_trait]
+impl MintTransportClient for HttpMintTransport {
+    async fn get_keysets_lifecycle(&self) -> Result<Vec<KeysetLifecycleInfo>, String> {
+        let resp = self.get_json("/v1/keysets/lifecycle").await?;
+        let keysets = resp
+            .get("keysets")
+            .ok_or_else(|| "Missing 'keysets' in lifecycle response".to_string())?;
+        serde_json::from_value(keysets.clone())
+            .map_err(|e| format!("Failed to deserialize keysets lifecycle: {}", e))
+    }
+
+    async fn get_tranches(&self) -> Result<TrancheConfigResponse, String> {
+        let resp = self.get_json("/v1/tranches").await?;
+        serde_json::from_value(resp)
+            .map_err(|e| format!("Failed to deserialize tranche config: {}", e))
+    }
+
+    async fn query_quotes_by_pubkey(
+        &self,
+        wallet: &Wallet,
+        unit: Option<&str>,
+        state: QuoteState,
+    ) -> Result<Vec<Quote>, String> {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let pubkey_hex = wallet.public_key_hex();
+        let pubkey_bytes = wallet.public_key_bytes();
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| format!("System time error: {}", e))?
+            .as_secs();
+
+        // Build signature message: SHA256("quote_lookup" || pubkey || timestamp || unit || state)
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(b"quote_lookup");
+        hasher.update(&pubkey_bytes);
+        hasher.update(timestamp.to_string().as_bytes());
+        hasher.update(unit.unwrap_or(""));
+        hasher.update(state.as_str().unwrap_or(""));
+        let message: [u8; 32] = hasher.finalize().into();
+
+        let signature = wallet.sign_schnorr(&message);
+
+        let body = serde_json::json!({
+            "pubkey": pubkey_hex,
+            "timestamp": timestamp,
+            "signature": signature,
+            "unit": unit,
+            "state": state.as_str(),
+        });
+
+        let resp = self.post_json("/v1/mint/quote/ehash/pubkey", &body).await?;
+
+        let quotes = resp
+            .get("quotes")
+            .ok_or_else(|| "Missing 'quotes' in response".to_string())?;
+        serde_json::from_value(quotes.clone())
+            .map_err(|e| format!("Failed to deserialize quotes: {}", e))
+    }
+
+    async fn create_melt_quote(
+        &self,
+        keyset_id: &str,
+        amount: u64,
+        invoice: &str,
+    ) -> Result<MeltQuoteResponse, String> {
+        let request_json = serde_json::json!({
+            "keyset_id": keyset_id,
+            "ehash_amount": amount,
+            "bolt11": invoice
+        })
+        .to_string();
+
+        let body = serde_json::json!({
+            "method": "ehash",
+            "request": request_json,
+            "unit": "ehash",
+        });
+
+        let resp = self.post_json("/v1/melt/quote/ehash", &body).await?;
+        serde_json::from_value(resp)
+            .map_err(|e| format!("Failed to deserialize melt quote: {}", e))
+    }
+
+    async fn execute_melt(
+        &self,
+        quote_id: &str,
+        proofs: Vec<ProofForMelt>,
+    ) -> Result<MeltExecuteResponse, String> {
+        let body = serde_json::json!({
+            "quote": quote_id,
+            "inputs": proofs,
+        });
+
+        let resp = self.post_json("/v1/melt/ehash", &body).await?;
+        serde_json::from_value(resp)
+            .map_err(|e| format!("Failed to deserialize melt response: {}", e))
+    }
+
+    async fn melt_preview(
+        &self,
+        keyset_id: &str,
+        amount: u64,
+    ) -> Result<MeltPreviewResponse, String> {
+        let body = serde_json::json!({
+            "keyset_id": keyset_id,
+            "ehash_amount": amount,
+        });
+
+        let resp = self.post_json("/v1/keysets/melt/preview", &body).await?;
+        serde_json::from_value(resp)
+            .map_err(|e| format!("Failed to deserialize melt preview: {}", e))
+    }
+
+    async fn get_keysets(&self) -> Result<serde_json::Value, String> {
+        self.get_json("/v1/keysets").await
+    }
+
+    async fn get_keyset_keys(&self, keyset_id: &str) -> Result<serde_json::Value, String> {
+        self.get_json(&format!("/v1/keys/{}", keyset_id)).await
+    }
+
+    async fn mint_tokens(&self, request: serde_json::Value) -> Result<serde_json::Value, String> {
+        self.post_json("/v1/mint/ehash", &request).await
+    }
+
+    async fn swap(&self, request: serde_json::Value) -> Result<serde_json::Value, String> {
+        self.post_json("/v1/swap", &request).await
+    }
+
+    async fn get_mint_quote(&self, quote_id: &str) -> Result<serde_json::Value, String> {
+        self.get_json(&format!("/v1/mint/quote/ehash/{}", quote_id))
+            .await
     }
 
     fn mint_node_id(&self) -> &str {

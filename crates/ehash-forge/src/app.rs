@@ -6,7 +6,7 @@ use tokio::sync::mpsc as tokio_mpsc;
 use refiner_fire::{ForgeEvent, ForgeView, KeysetPhase, KeysetState, Tier, TrancheInfo, WalletSnapshot};
 
 use crate::config::ForgeConfig;
-use crate::mint_transport::{IrohMintTransport, MintTransportClient};
+use crate::mint_transport::{HttpMintTransport, IrohMintTransport, MintTransportClient};
 use crate::translator::TranslatorStatus;
 use crate::ui;
 use crate::ui::cashout_view::MeltForm;
@@ -128,26 +128,40 @@ impl ForgeApp {
         let config = ForgeConfig::load();
         let settings_form = SettingsForm::from_config(&config);
 
-        // Construct IrohMintTransport from config.mint_node_id
-        let transport: Box<dyn MintTransportClient> = if config.mint_node_id.is_empty() {
-            tracing::warn!("No mint_node_id configured — wallet task will fail to connect");
-            // Still construct a transport with a dummy ID; it will error on first RPC call.
-            // This lets the UI render the settings page so the user can configure it.
-            // Use a zeroed-out node ID as placeholder.
-            let placeholder = "0000000000000000000000000000000000000000000000000000000000000000";
-            match IrohMintTransport::parse_node_id(placeholder) {
-                Ok(endpoint_id) => Box::new(IrohMintTransport::new(endpoint_id, String::new())),
-                Err(_) => {
-                    // This shouldn't happen with a valid hex string, but handle it gracefully
-                    panic!("Failed to parse placeholder node ID");
-                }
+        // Select mint transport based on config (iroh default, or http).
+        let transport: Box<dyn MintTransportClient> = if config.mint_transport == "http" {
+            if config.mint_http_url.is_empty() {
+                tracing::warn!("HTTP transport selected but mint_http_url is empty — wallet task will fail to connect");
+            } else {
+                tracing::info!(mint_http_url = %config.mint_http_url, "Using HTTP transport for mint");
             }
+            Box::new(HttpMintTransport::new(
+                config.mint_http_url.clone(),
+                config.mint_node_id.clone(),
+            ))
+        } else if config.mint_node_id.is_empty() {
+            tracing::warn!("No mint_node_id configured — wallet task will fail to connect");
+            // Placeholder so the UI can still render the settings page.
+            let placeholder = "0000000000000000000000000000000000000000000000000000000000000000";
+            let endpoint_id = IrohMintTransport::parse_node_id(placeholder)
+                .expect("placeholder node ID must parse");
+            Box::new(IrohMintTransport::new(endpoint_id, String::new()))
         } else {
             match IrohMintTransport::parse_node_id(&config.mint_node_id) {
-                Ok(endpoint_id) => Box::new(IrohMintTransport::new(endpoint_id, config.mint_node_id.clone())),
+                Ok(endpoint_id) => {
+                    let mut transport = IrohMintTransport::new(endpoint_id, config.mint_node_id.clone());
+                    if !config.mint_host.is_empty() {
+                        if let Ok(addr) = config.mint_host.parse::<std::net::SocketAddr>() {
+                            tracing::info!(mint_host = %addr, "Using direct address hint for mint");
+                            transport = transport.with_direct_addr(addr);
+                        } else {
+                            tracing::warn!(mint_host = %config.mint_host, "Invalid mint_host address, ignoring");
+                        }
+                    }
+                    Box::new(transport)
+                }
                 Err(e) => {
                     tracing::error!("Invalid mint_node_id in config: {}", e);
-                    // Same placeholder approach
                     let placeholder = "0000000000000000000000000000000000000000000000000000000000000000";
                     let endpoint_id = IrohMintTransport::parse_node_id(placeholder).unwrap();
                     Box::new(IrohMintTransport::new(endpoint_id, String::new()))

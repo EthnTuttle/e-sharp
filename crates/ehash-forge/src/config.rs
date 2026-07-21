@@ -13,9 +13,25 @@ pub struct ForgeConfig {
     /// Iroh NodeId of the mint (required for connecting to the mint).
     #[serde(default)]
     pub mint_node_id: String,
+    /// Direct socket address of the mint (e.g., "192.168.1.105:44560").
+    /// Used as an Iroh connection hint when relay/mDNS discovery is unavailable (e.g., behind VPN).
+    #[serde(default)]
+    pub mint_host: String,
+    /// Transport to use for the mint connection: "iroh" (default) or "http".
+    #[serde(default = "default_mint_transport")]
+    pub mint_transport: String,
+    /// Base URL of the mint's HTTP API (e.g., "http://192.168.1.105:8092").
+    /// Only used when `mint_transport` is "http".
+    #[serde(default)]
+    pub mint_http_url: String,
     /// Minimum balance (in ehash) to keep in reserve and not harvest.
     #[serde(default)]
     pub harvest_reserve: u64,
+}
+
+/// Default transport when unspecified in the config file.
+fn default_mint_transport() -> String {
+    "iroh".to_string()
 }
 
 impl Default for ForgeConfig {
@@ -23,6 +39,9 @@ impl Default for ForgeConfig {
         Self {
             hpub: String::new(),
             mint_node_id: String::new(),
+            mint_host: String::new(),
+            mint_transport: default_mint_transport(),
+            mint_http_url: String::new(),
             harvest_reserve: 0,
         }
     }
