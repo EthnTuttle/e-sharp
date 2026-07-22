@@ -31,6 +31,7 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/PioneerHash/e-sharp"
 
 [workspace.dependencies]
+byteorder = "1.2.7"
 # Internal crates
 ehash-core = { path = "crates/ehash-core" }
 ehash-cli = { path = "crates/ehash-cli" }
@@ -104,9 +105,11 @@ cdk-signatory = { path = "forks/cdk/crates/cdk-signatory" }
 cdk-sqlite = { path = "forks/cdk/crates/cdk-sqlite" }
 cdk-ldk-node = { path = "forks/cdk/crates/cdk-ldk-node" }
 
-# Patch stratum-core's git dependencies to use our local forks
-# This ensures all crates use the same version of stratum components
-[patch."https://github.com/stratum-mining/stratum"]
+# Patch stratum crates to use our local forks.
+# sv2-apps depends on these by version from crates.io (e.g. stratum-core = "0.5.0"),
+# not via the stratum git URL, so the patch MUST be keyed under crates-io to apply.
+# (See LL 2026-06-20: cargo [patch] is keyed by source URL, not crate name.)
+[patch.crates-io]
 binary_sv2 = { path = "forks/stratum/sv2/binary-sv2" }
 derive_codec_sv2 = { path = "forks/stratum/sv2/binary-sv2/derive_codec" }
 framing_sv2 = { path = "forks/stratum/sv2/framing-sv2" }

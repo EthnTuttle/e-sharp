@@ -623,6 +623,7 @@ mod tests {
             timeout_secs: None,
             melt_options: None,
             extra_json: None,
+            quote_id: cdk_common::QuoteId::new(),
         }))
     }
 

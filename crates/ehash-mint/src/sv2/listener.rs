@@ -77,8 +77,8 @@ impl ShareReportData {
     /// Create from ShareReport message.
     pub fn from_share_report(report: &ShareReport<'_>) -> Self {
         Self {
-            pubkey: report.pubkey.inner_as_ref().to_vec(),
-            share_hash: report.share_hash.inner_as_ref().to_vec(),
+            pubkey: report.pubkey.as_bytes().to_vec(),
+            share_hash: report.share_hash.as_bytes().to_vec(),
             difficulty_ratio: report.difficulty_ratio(),
             block_found: false,
         }
@@ -87,8 +87,8 @@ impl ShareReportData {
     /// Create from BlockFoundReport message.
     pub fn from_block_found_report(report: &crate::sv2::BlockFoundReport<'_>) -> Self {
         Self {
-            pubkey: report.pubkey.inner_as_ref().to_vec(),
-            share_hash: report.share_hash.inner_as_ref().to_vec(),
+            pubkey: report.pubkey.as_bytes().to_vec(),
+            share_hash: report.share_hash.as_bytes().to_vec(),
             difficulty_ratio: report.difficulty_ratio(),
             block_found: true,
         }

@@ -59,6 +59,7 @@ developer_mode_warning_interval_mins = 5
 
 # Connect directly to bitcoin-node via IPC (no sv2-tp needed)
 [template_provider_type.BitcoinCoreIpc]
+version = 30
 network = "regtest"
 data_dir = "{bitcoin_data_dir}"
 fee_threshold = 0

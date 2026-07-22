@@ -651,7 +651,7 @@ async fn process_frame(
 
             // Send block found event to trigger keyset rotation
             if let Some(bf_tx) = block_found_tx {
-                let share_hash_bytes = report.share_hash.inner_as_ref();
+                let share_hash_bytes = report.share_hash.as_bytes();
                 let mut share_hash = [0u8; 32];
                 share_hash.copy_from_slice(share_hash_bytes);
 
@@ -659,7 +659,7 @@ async fn process_frame(
                     connection_id,
                     share_hash,
                     difficulty_ratio: report.difficulty_ratio(),
-                    pubkey: report.pubkey.inner_as_ref().to_vec(),
+                    pubkey: report.pubkey.as_bytes().to_vec(),
                 };
 
                 if let Err(e) = bf_tx.send(block_event).await {

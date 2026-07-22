@@ -31,8 +31,9 @@ use crate::messages::{
 pub enum EhashParserError {
     /// Unknown message type.
     UnexpectedMessage(u8),
-    /// Binary deserialization error.
-    BinarySv2(binary_sv2::Error),
+    /// Binary deserialization error (rendered to a string because
+    /// `binary_sv2::Error` is not `Clone`).
+    BinarySv2(String),
     /// Frame too small for payload.
     BadPayloadSize,
     /// Wrong extension type (expected ehash extension).
@@ -56,7 +57,7 @@ impl std::error::Error for EhashParserError {}
 
 impl From<binary_sv2::Error> for EhashParserError {
     fn from(e: binary_sv2::Error) -> Self {
-        Self::BinarySv2(e)
+        Self::BinarySv2(format!("{e:?}"))
     }
 }
 

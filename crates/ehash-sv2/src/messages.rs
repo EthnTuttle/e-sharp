@@ -114,18 +114,18 @@ impl<'a> ShareReport<'a> {
 
     /// Get the pubkey bytes as a slice.
     pub fn pubkey_bytes(&self) -> &[u8] {
-        self.pubkey.inner_as_ref()
+        self.pubkey.as_ref()
     }
 
     /// Get the share hash bytes as a slice.
     pub fn share_hash_bytes(&self) -> &[u8] {
-        self.share_hash.inner_as_ref()
+        self.share_hash.as_ref()
     }
 
     /// Get the share hash as a hex string (big-endian for display).
     pub fn share_hash_hex(&self) -> String {
         self.share_hash
-            .inner_as_ref()
+            .as_ref()
             .iter()
             .rev()
             .map(|b| format!("{b:02x}"))
@@ -135,7 +135,7 @@ impl<'a> ShareReport<'a> {
     /// Get the pubkey as a hex string.
     pub fn pubkey_hex(&self) -> String {
         self.pubkey
-            .inner_as_ref()
+            .as_ref()
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect()
@@ -146,14 +146,14 @@ impl fmt::Display for ShareReport<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let pubkey_hex: String = self
             .pubkey
-            .inner_as_ref()
+            .as_ref()
             .iter()
             .take(8)
             .map(|b| format!("{b:02x}"))
             .collect();
         let share_hash_hex: String = self
             .share_hash
-            .inner_as_ref()
+            .as_ref()
             .iter()
             .rev()
             .take(8)
@@ -204,18 +204,18 @@ impl<'a> BlockFoundReport<'a> {
 
     /// Get the pubkey bytes as a slice.
     pub fn pubkey_bytes(&self) -> &[u8] {
-        self.pubkey.inner_as_ref()
+        self.pubkey.as_ref()
     }
 
     /// Get the share hash bytes as a slice.
     pub fn share_hash_bytes(&self) -> &[u8] {
-        self.share_hash.inner_as_ref()
+        self.share_hash.as_ref()
     }
 
     /// Get the share hash as a hex string (big-endian for display).
     pub fn share_hash_hex(&self) -> String {
         self.share_hash
-            .inner_as_ref()
+            .as_ref()
             .iter()
             .rev()
             .map(|b| format!("{b:02x}"))
@@ -225,7 +225,7 @@ impl<'a> BlockFoundReport<'a> {
     /// Get the pubkey as a hex string.
     pub fn pubkey_hex(&self) -> String {
         self.pubkey
-            .inner_as_ref()
+            .as_ref()
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect()
@@ -236,14 +236,14 @@ impl fmt::Display for BlockFoundReport<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let pubkey_hex: String = self
             .pubkey
-            .inner_as_ref()
+            .as_ref()
             .iter()
             .take(8)
             .map(|b| format!("{b:02x}"))
             .collect();
         let share_hash_hex: String = self
             .share_hash
-            .inner_as_ref()
+            .as_ref()
             .iter()
             .rev()
             .take(8)
@@ -306,13 +306,13 @@ impl<'a> RegisterChannelPubkey<'a> {
 
     /// Get the pubkey bytes as a slice.
     pub fn pubkey_bytes(&self) -> &[u8] {
-        self.pubkey.inner_as_ref()
+        self.pubkey.as_ref()
     }
 
     /// Get the pubkey as a hex string.
     pub fn pubkey_hex(&self) -> String {
         self.pubkey
-            .inner_as_ref()
+            .as_ref()
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect()
@@ -323,7 +323,7 @@ impl fmt::Display for RegisterChannelPubkey<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let pubkey_hex: String = self
             .pubkey
-            .inner_as_ref()
+            .as_ref()
             .iter()
             .take(8)
             .map(|b| format!("{b:02x}"))
@@ -380,13 +380,13 @@ impl<'a> ChainTipUpdate<'a> {
 
     /// Get the prev_hash bytes as a slice.
     pub fn prev_hash_bytes(&self) -> &[u8] {
-        self.prev_hash.inner_as_ref()
+        self.prev_hash.as_ref()
     }
 
     /// Get the prev_hash as a hex string (big-endian for display).
     pub fn prev_hash_hex(&self) -> String {
         self.prev_hash
-            .inner_as_ref()
+            .as_ref()
             .iter()
             .rev()
             .map(|b| format!("{b:02x}"))
@@ -395,7 +395,7 @@ impl<'a> ChainTipUpdate<'a> {
 
     /// Get the prev_hash as a fixed-size array.
     pub fn prev_hash_array(&self) -> [u8; 32] {
-        let bytes = self.prev_hash.inner_as_ref();
+        let bytes = self.prev_hash.as_ref();
         let mut arr = [0u8; 32];
         arr.copy_from_slice(bytes);
         arr
@@ -406,7 +406,7 @@ impl fmt::Display for ChainTipUpdate<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let hash_hex: String = self
             .prev_hash
-            .inner_as_ref()
+            .as_ref()
             .iter()
             .rev()
             .take(8)
@@ -454,7 +454,7 @@ impl<'a> MintConnectionSetup<'a> {
 
     /// Get the coinbase scriptPubKey bytes as a slice.
     pub fn coinbase_script_bytes(&self) -> &[u8] {
-        self.coinbase_script.inner_as_ref()
+        self.coinbase_script.as_ref()
     }
 }
 
@@ -463,7 +463,7 @@ impl fmt::Display for MintConnectionSetup<'_> {
         write!(
             f,
             "MintConnectionSetup(script_len={})",
-            self.coinbase_script.inner_as_ref().len()
+            self.coinbase_script.as_ref().len()
         )
     }
 }

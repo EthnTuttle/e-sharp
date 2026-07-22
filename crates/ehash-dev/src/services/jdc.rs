@@ -148,6 +148,7 @@ developer_mode_warning_interval_mins = 5
 
 {upstreams_section}# Bitcoin Core IPC config (connects directly to bitcoin-node)
 [template_provider_type.BitcoinCoreIpc]
+version = 30
 network = "regtest"
 data_dir = "{bitcoin_data_dir}"
 fee_threshold = 100
