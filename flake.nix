@@ -9,7 +9,9 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     mujina = {
-      url = "github:PioneerHash/mujina";
+      # Relative path to the in-tree submodule so the lock is machine-independent
+      # (avoids baking an absolute /home/<user>/... path into flake.lock).
+      url = "path:./forks/mujina";
       flake = false;
     };
   };
@@ -106,15 +108,13 @@
         # Supports CPU mining for testing and Bitaxe hardware via USB
         # https://github.com/PioneerHash/mujina (fork of 256foundation/mujina)
         #
-        # The source comes from the 'mujina' flake input. By default, flake.lock
-        # points to forks/mujina (local submodule) for development.
+        # The source comes from the 'mujina' flake input, declared as the
+        # relative path ./forks/mujina (the in-tree submodule) so flake.lock
+        # stays machine-independent.
         #
-        # To update after making changes to forks/mujina:
-        #   nix flake lock --override-input mujina path:./forks/mujina
-        #
-        # To switch back to remote (for CI/releases):
+        # After changing forks/mujina, refresh the lock hash:
         #   nix flake lock --update-input mujina
-        # 
+        #
         # Note: mujina doesn't have Cargo.lock in repo, so we provide one
         # utoipa-swagger-ui (pulled in by the mujina workspace) downloads swagger-ui
         # at build time. Pre-fetch it so the nix sandbox build succeeds.

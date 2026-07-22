@@ -21,16 +21,14 @@
     "mujina": {
       "flake": false,
       "locked": {
-        "lastModified": 1780882268,
-        "narHash": "sha256-PpCBqenWa2+sTdjhjWoUQ7MNjJFuvMYMe1GIc8G0Idk=",
-        "path": "/home/ethan/code/e-sharp/forks/mujina",
+        "path": "./forks/mujina",
         "type": "path"
       },
       "original": {
-        "owner": "PioneerHash",
-        "repo": "mujina",
-        "type": "github"
-      }
+        "path": "./forks/mujina",
+        "type": "path"
+      },
+      "parent": []
     },
     "nixpkgs": {
       "locked": {
