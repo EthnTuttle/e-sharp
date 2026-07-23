@@ -2,9 +2,19 @@
 
 > Bounded ideas, each explainable in 1-3 pages.
 
-Last updated: 2026-06-21
+Last updated: 2026-07-23
 
 ## Contents
+
+### LN node key backup — LDK & Core Lightning (2026-07-23)
+
+| File | Summary | Tags | Updated |
+|------|---------|------|---------|
+| [ldk-key-and-seed-management](ldk-key-and-seed-management.md) | ldk-node 64-byte seed sourcing (BIP39/raw/keys_seed/auto), derivation to BDK BIP84 wallet + KeysManager; auto-generated seeds are not BIP39-recoverable | ldk, seed, bip39, keys_seed, keysmanager | 2026-07-23 |
+| [cln-hsm-secret-and-recovery](cln-hsm-secret-and-recovery.md) | CLN 32-byte hsm_secret = first 32 bytes of the BIP39 seed; round-trips to a 12/24-word mnemonic via hsmtool; recovers on-chain funds only | core-lightning, hsm_secret, hsmtool, bip39, codex32 | 2026-07-23 |
+| [ldk-channel-state-persistence](ldk-channel-state-persistence.md) | LDK Persist/KVStore monitor persistence; SqliteStore/FS/VSS backends; monitor is source of truth, stale monitor = penalty loss | ldk, channel-monitor, persist, kvstore, vss | 2026-07-23 |
+| [cln-channel-state-backup](cln-channel-state-backup.md) | CLN DB replication tiers (sqlite dual-file, backup plugin, postgres) + emergencyrecover/staticbackup last resort | core-lightning, backup, db-replication, emergency-recover | 2026-07-23 |
+| [seed-backup-is-not-enough](seed-backup-is-not-enough.md) | Why the seed recovers on-chain only and stale channel state is toxic (penalty tx); SCB limits; seed-splitting is orthogonal | lightning, backup, stale-state, penalty, scb, contrarian | 2026-07-23 |
 
 ### Boltz.exchange — LN liquidity swaps & channel management (2026-07-07)
 

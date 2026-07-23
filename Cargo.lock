@@ -3446,6 +3446,7 @@ dependencies = [
  "async-trait",
  "axum",
  "binary_sv2",
+ "bip39",
  "bitcoin",
  "bitcoincore-rpc",
  "boltz-client",

@@ -78,6 +78,9 @@ minreq = { version = "2", features = ["https"] }
 
 # Lightning (LDK)
 ldk-node = "0.7.0"
+# BIP39 mnemonic support for LDK node seed backup. Kept at the same version the
+# cdk fork resolves to so `bip39::Mnemonic` unifies to a single type across crates.
+bip39 = { version = "2.0", features = ["rand"] }
 
 [features]
 default = ["iroh-transport"]

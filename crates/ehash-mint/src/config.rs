@@ -40,6 +40,22 @@ pub struct LdkConfig {
     /// Minimum fee reserve in sats.
     #[serde(default = "default_min_fee")]
     pub min_fee: u64,
+
+    /// Optional BIP39 mnemonic (space-separated words) backing the LDK node's
+    /// wallet seed. When set, the node's on-chain wallet and node identity are
+    /// deterministically derived from these words, so the mnemonic is a complete
+    /// backup of the *on-chain* funds and node key (NOT channel state — that
+    /// still requires backing up `storage_dir`).
+    ///
+    /// When unset, ldk-node auto-generates a random `keys_seed` file under
+    /// `storage_dir` on first run; that seed is raw entropy and can never be
+    /// exported as a mnemonic. Prefer setting this on a *fresh* node.
+    ///
+    /// Safety: changing this on a node that already has a `keys_seed` would
+    /// silently switch to a different wallet/node identity and orphan funds —
+    /// `create_ldk_node` refuses to start when the two disagree.
+    #[serde(default)]
+    pub mnemonic: Option<String>,
 }
 
 fn default_ldk_storage_dir() -> PathBuf {
@@ -77,6 +93,7 @@ impl Default for LdkConfig {
             network: default_ldk_network(),
             fee_percent: default_fee_percent(),
             min_fee: default_min_fee(),
+            mnemonic: None,
         }
     }
 }

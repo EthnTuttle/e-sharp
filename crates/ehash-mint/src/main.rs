@@ -17,6 +17,9 @@ async fn main() -> anyhow::Result<()> {
             Command::Keygen { json } => {
                 return run_keygen(*json);
             }
+            Command::Mnemonic { json } => {
+                return run_mnemonic(*json);
+            }
         }
     }
 
@@ -83,6 +86,28 @@ fn run_keygen(json: bool) -> anyhow::Result<()> {
         println!();
         println!("authority_secret_key = \"{}\"", secret_hex);
         println!("authority_public_key = \"{}\"", public_hex);
+    }
+
+    Ok(())
+}
+
+/// Generate a fresh 24-word BIP39 mnemonic for the LDK node wallet and print it.
+fn run_mnemonic(json: bool) -> anyhow::Result<()> {
+    // 24 words = 256-bit entropy, matching ldk-node's default.
+    let mnemonic = bip39::Mnemonic::generate(24)
+        .map_err(|e| anyhow::anyhow!("Failed to generate mnemonic: {}", e))?;
+    let phrase = mnemonic.to_string();
+
+    if json {
+        let output = serde_json::json!({ "mnemonic": phrase });
+        println!("{}", serde_json::to_string_pretty(&output)?);
+    } else {
+        println!("# LDK Lightning node wallet mnemonic (24 words, BIP39)");
+        println!("# Back this up offline. Set it as the [ldk] mnemonic config field");
+        println!("# or export EHASH_MINT__LDK__MNEMONIC. Recovers on-chain funds +");
+        println!("# node identity only — channel state still needs storage_dir backup.");
+        println!();
+        println!("mnemonic = \"{}\"", phrase);
     }
 
     Ok(())

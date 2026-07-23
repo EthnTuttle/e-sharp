@@ -103,6 +103,10 @@ MINT_SEED=$(secret-tool lookup service "$KEYRING_SERVICE" attribute "mint_seed" 
     exit 1
 }
 
+# LDK node mnemonic is optional: older keyrings predate it, and the node will
+# fall back to its auto-generated keys_seed file if unset.
+LDK_MNEMONIC=$(secret-tool lookup service "$KEYRING_SERVICE" attribute "ldk_mnemonic" 2>/dev/null) || LDK_MNEMONIC=""
+
 echo "✓ secrets loaded from keyring"
 
 # --- Export environment and start ---
@@ -110,6 +114,9 @@ echo "✓ secrets loaded from keyring"
 export EHASH_MINT__SV2__AUTHORITY_SECRET_KEY="$AUTHORITY_SECRET_KEY"
 export EHASH_MINT__SV2__AUTHORITY_PUBLIC_KEY="$AUTHORITY_PUBLIC_KEY"
 export EHASH_MINT__MINT__MINT_SEED="$MINT_SEED"
+if [ -n "$LDK_MNEMONIC" ]; then
+    export EHASH_MINT__LDK__MNEMONIC="$LDK_MNEMONIC"
+fi
 export EHASH_MINT__BITCOIN_RPC__SCHEME="$BITCOIND_RPC_SCHEME"
 export EHASH_MINT__BITCOIN_RPC__HOST="$BITCOIND_RPC_HOST"
 export EHASH_MINT__BITCOIN_RPC__PORT="$BITCOIND_RPC_PORT"

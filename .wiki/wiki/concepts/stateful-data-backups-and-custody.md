@@ -52,6 +52,8 @@ Losing the `mint_seed`, the Noise authority key, or LDK keys is itself a loss ev
 
 ## See Also
 
+- [[ln-node-key-backup|Backing Up Lightning Node Keys]] ([Backing Up Lightning Node Keys](../topics/ln-node-key-backup.md)) — LDK vs CLN seed/key backup mechanisms & BIP39 recoverability
+- [[seed-backup-is-not-enough|Why a Seed Backup Is Not Enough]] ([Why a Seed Backup Is Not Enough](../concepts/seed-backup-is-not-enough.md)) — stale channel state is toxic
 - [[bitcoin-lightning-mint-operations|Bitcoin/Lightning/Mint Operations]] ([Bitcoin/Lightning/Mint Operations](../concepts/bitcoin-lightning-mint-operations.md)) — running the services whose data this protects
 - [[secrets-management|Secrets Management]] ([Secrets Management](../concepts/secrets-management.md)) — seed/key custody as a loss domain
 - [[ehash-deployment-playbook|e# Deployment Playbook]] ([e# Deployment Playbook](../topics/ehash-deployment-playbook.md))

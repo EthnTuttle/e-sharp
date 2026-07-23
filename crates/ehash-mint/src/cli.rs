@@ -41,6 +41,18 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+
+    /// Generate a fresh BIP39 mnemonic for the LDK Lightning node wallet.
+    ///
+    /// The 24-word phrase deterministically derives the node's on-chain wallet
+    /// and node identity. Save it as a backup and set it as the [ldk] mnemonic
+    /// config field (or the EHASH_MINT__LDK__MNEMONIC env var). It backs up
+    /// on-chain funds only — channel state still requires backing up storage_dir.
+    Mnemonic {
+        /// Output as JSON instead of human-readable text.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 impl CliArgs {

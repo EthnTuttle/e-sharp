@@ -4,6 +4,7 @@
 # Generates:
 #   1. Sv2 Noise authority keypair (32-byte secret → derive public via x25519)
 #   2. CDK mint seed (32 random bytes, independent of authority key)
+#   3. LDK node BIP39 mnemonic (24 words backing the Lightning wallet seed)
 #
 # Stores in: secret-tool (freedesktop Secret Service / GNOME Keyring)
 # Retrieve with: secret-tool lookup service ehash-mint-mainnet attribute <name>
@@ -55,10 +56,25 @@ fi
 # Generate CDK mint seed (independent 32 random bytes)
 MINT_SEED=$(openssl rand -hex 32)
 
+# Generate LDK node BIP39 mnemonic (24 words). This needs a valid wordlist +
+# checksum, so we use the ehash-mint binary rather than openssl.
+MINT_BIN="$HOME/code/e-sharp/target/release/ehash-mint"
+if [ ! -x "$MINT_BIN" ]; then
+    echo "ERROR: ehash-mint binary not found at $MINT_BIN"
+    echo "  Build it first: cargo build --release -p ehash-mint"
+    exit 1
+fi
+LDK_MNEMONIC=$("$MINT_BIN" mnemonic --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["mnemonic"])')
+if [ -z "$LDK_MNEMONIC" ]; then
+    echo "ERROR: failed to generate LDK mnemonic"
+    exit 1
+fi
+
 echo "Generated keys:"
 echo "  Authority public key:  ${AUTHORITY_PUBLIC_KEY:0:8}...${AUTHORITY_PUBLIC_KEY:56:8}"
 echo "  Authority secret key:  ${AUTHORITY_SECRET_KEY:0:8}...[REDACTED]"
 echo "  Mint seed:             ${MINT_SEED:0:8}...[REDACTED]"
+echo "  LDK mnemonic:          ${LDK_MNEMONIC%% *} ... [REDACTED, 24 words]"
 echo ""
 
 # Store in keyring
@@ -72,6 +88,9 @@ echo -n "$AUTHORITY_PUBLIC_KEY" | secret-tool store --label="ehash-mint authorit
 
 echo -n "$MINT_SEED" | secret-tool store --label="ehash-mint CDK seed" \
     service "$KEYRING_SERVICE" attribute "mint_seed"
+
+echo -n "$LDK_MNEMONIC" | secret-tool store --label="ehash-mint LDK node mnemonic" \
+    service "$KEYRING_SERVICE" attribute "ldk_mnemonic"
 
 echo ""
 echo "=== Stored successfully ==="

@@ -109,6 +109,14 @@ path = "./ehash-mint.db"
 # network = "regtest"
 # fee_percent = 0.01       # 1% melt fee
 # min_fee = 10             # Minimum fee in sats
+# # Optional BIP39 mnemonic backing the LDK node's wallet seed. When set, the
+# # node's on-chain wallet + node identity derive deterministically from these
+# # words, so the mnemonic is a full backup of ON-CHAIN funds (channel state
+# # still requires backing up storage_dir). Set this on a FRESH node; if a
+# # keys_seed already exists with different bytes the mint refuses to start to
+# # avoid orphaning funds. When unset, a random keys_seed is generated that
+# # cannot be exported as words.
+# mnemonic = "word1 word2 ... word24"
 
 # ============================================================================
 # Keyset Lifecycle Configuration (optional)

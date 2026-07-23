@@ -103,3 +103,6 @@
 ## [2026-07-07] plan | "integrate Boltz autoswap for ehash-mint LDK node with Hashboard GUI" → output/plan-boltz-autoswap-hashboard-2026-07-07.md (9 articles consulted, 4 decisions, 6 phases)
 
 ## [2026-07-07] ll | "boltz-client integration into ehash-mint" → raw/notes/2026-07-07-ll-boltz-client-integration.md (4 lessons, 0 articles updated)
+
+## [2026-07-23] research | "LDK and Core Lightning codebase methods for backing up LN node keys" → 5 agents (LDK seed/entropy, LDK channel-state/VSS, CLN hsm_secret/hsmtool, CLN backup plugins/recovery, contrarian), 5 sources ingested, 5 new articles compiled (1 topic + 4 concepts), 1 updated
+## [2026-07-23] compile | 5 sources → topics/ln-node-key-backup + concepts/{ldk-key-and-seed-management, cln-hsm-secret-and-recovery, ldk-channel-state-persistence, cln-channel-state-backup, seed-backup-is-not-enough}; bidirectional See Also into stateful-data-backups-and-custody

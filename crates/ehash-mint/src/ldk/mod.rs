@@ -68,6 +68,38 @@ fn parse_listen_address(host: &str, port: u16) -> Result<SocketAddress> {
     }
 }
 
+/// Guard against a configured mnemonic silently replacing an existing node identity.
+///
+/// ldk-node initialised from a BIP39 mnemonic ignores any pre-existing `keys_seed`
+/// file and derives the wallet from `mnemonic.to_seed("")` (64 bytes). If this node
+/// was previously started *without* a mnemonic it already has a random `keys_seed`;
+/// switching would orphan its on-chain funds and change its node id. We therefore
+/// refuse to start when a `keys_seed` exists whose bytes don't match the mnemonic.
+///
+/// Returns `Ok(())` when there is no existing seed (fresh node) or when the existing
+/// seed matches the mnemonic; returns an error on mismatch.
+fn verify_mnemonic_matches_seed(
+    mnemonic: &bip39::Mnemonic,
+    keys_seed_path: &std::path::Path,
+) -> Result<()> {
+    if !keys_seed_path.exists() {
+        return Ok(());
+    }
+    let existing = std::fs::read(keys_seed_path)?;
+    let derived = mnemonic.to_seed("");
+    if existing != derived {
+        return Err(Error::Ldk(format!(
+            "LDK mnemonic does not match the existing wallet seed at {}. Starting would \
+             switch to a different node identity and orphan any funds. Remove \
+             `[ldk].mnemonic` to keep the current node, or move `keys_seed` aside only if \
+             you are intentionally migrating to a new node.",
+            keys_seed_path.display()
+        )));
+    }
+    info!("LDK mnemonic matches existing wallet seed");
+    Ok(())
+}
+
 /// Create and configure a CdkLdkNode for melt payouts.
 ///
 /// # Arguments
@@ -120,7 +152,7 @@ pub fn create_ldk_node(
         "Creating LDK node"
     );
     
-    let builder = CdkLdkNodeBuilder::new(
+    let mut builder = CdkLdkNodeBuilder::new(
         network,
         chain_source,
         gossip_source,
@@ -128,7 +160,25 @@ pub fn create_ldk_node(
         fee_reserve,
         vec![listen_addr],
     );
-    
+
+    // If a BIP39 mnemonic is configured, derive the node seed from it so the
+    // words are a complete backup of the on-chain wallet + node identity.
+    //
+    // Safety: ldk-node initialised from a mnemonic ignores any pre-existing
+    // `keys_seed` file. If this node was previously started WITHOUT a mnemonic
+    // it already has a random `keys_seed`; silently switching would orphan its
+    // funds. Guard against that by refusing to start when a `keys_seed` exists
+    // whose bytes don't match the mnemonic-derived seed.
+    if let Some(ref phrase) = ldk_config.mnemonic {
+        let mnemonic = bip39::Mnemonic::parse(phrase.trim())
+            .map_err(|e| Error::InvalidConfig(format!("Invalid LDK mnemonic: {}", e)))?;
+
+        verify_mnemonic_matches_seed(&mnemonic, &ldk_config.storage_dir.join("keys_seed"))?;
+
+        builder = builder.with_seed(mnemonic);
+        info!("LDK node seed sourced from configured BIP39 mnemonic");
+    }
+
     let mut node = builder.build()
         .map_err(|e| Error::Ldk(format!("Failed to create LDK node: {}", e)))?;
     
@@ -295,5 +345,45 @@ mod tests {
         assert!(config.enabled);
         assert_eq!(config.network, "regtest");
         assert_eq!(config.listen_port, 9735);
+        assert!(config.mnemonic.is_none());
+    }
+
+    // A fixed valid 24-word test mnemonic (all "abandon ... art").
+    const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
+        abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
+        abandon abandon abandon abandon abandon art";
+
+    #[test]
+    fn test_verify_seed_fresh_node_ok() {
+        // No keys_seed file yet → always allowed.
+        let mnemonic = bip39::Mnemonic::parse(TEST_MNEMONIC).unwrap();
+        let missing = std::path::Path::new("/nonexistent/ehash-test/keys_seed");
+        assert!(verify_mnemonic_matches_seed(&mnemonic, missing).is_ok());
+    }
+
+    #[test]
+    fn test_verify_seed_matching_ok() {
+        let mnemonic = bip39::Mnemonic::parse(TEST_MNEMONIC).unwrap();
+        let dir = std::env::temp_dir().join("ehash-ldk-seed-match-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let seed_path = dir.join("keys_seed");
+        // Write the exact seed ldk-node would derive from the mnemonic.
+        std::fs::write(&seed_path, mnemonic.to_seed("")).unwrap();
+        let result = verify_mnemonic_matches_seed(&mnemonic, &seed_path);
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(result.is_ok(), "matching seed should be accepted");
+    }
+
+    #[test]
+    fn test_verify_seed_mismatch_rejected() {
+        let mnemonic = bip39::Mnemonic::parse(TEST_MNEMONIC).unwrap();
+        let dir = std::env::temp_dir().join("ehash-ldk-seed-mismatch-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let seed_path = dir.join("keys_seed");
+        // A different (random-looking) 64-byte seed — simulates a pre-existing node.
+        std::fs::write(&seed_path, [0x11u8; 64]).unwrap();
+        let result = verify_mnemonic_matches_seed(&mnemonic, &seed_path);
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(result.is_err(), "mismatched seed must be rejected to protect funds");
     }
 }
