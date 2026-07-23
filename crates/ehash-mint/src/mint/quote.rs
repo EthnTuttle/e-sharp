@@ -231,6 +231,24 @@ impl QuoteManager {
         let share_hash_hex = hex::encode(&report.share_hash);
         let pubkey_hex = hex::encode(&report.pubkey);
 
+        // Fund-safety gate (defense in depth): the difficulty_ratio is decoded
+        // verbatim from the wire and shared by both the SV2-TCP and Iroh paths.
+        // Non-finite (Infinity/NaN) or non-positive ratios must never reach the
+        // issuance accounting below — Infinity saturates the u64 cast, NaN
+        // permanently wedges a miner's sub-floor buffer, and both bypass the
+        // half-open tranche bands.
+        if !report.difficulty_ratio.is_finite() || report.difficulty_ratio <= 0.0 {
+            warn!(
+                pubkey = %&pubkey_hex[..16.min(pubkey_hex.len())],
+                difficulty_ratio = report.difficulty_ratio,
+                "Rejected share with non-finite or non-positive difficulty_ratio"
+            );
+            return Err(Error::InvalidShareData(format!(
+                "non-finite or non-positive difficulty_ratio: {}",
+                report.difficulty_ratio
+            )));
+        }
+
         // Dedup check
         {
             let seen = self.seen_shares.read().await;

@@ -570,8 +570,20 @@ impl TrancheConfig {
     }
 
     /// Find the tranche index for a given difficulty ratio.
-    /// Returns None if the ratio falls below the lowest floor.
+    ///
+    /// Returns `None` only when the ratio falls *below the lowest floor* (a
+    /// legitimate sub-floor share). A ratio at or above the highest ceiling is
+    /// clamped into the top tranche rather than returning `None` — otherwise the
+    /// caller would misroute it to the sub-floor accumulator and over-issue.
     pub fn lookup(tranches: &[TrancheConfig], difficulty_ratio: f64) -> Option<usize> {
+        if tranches.is_empty() {
+            return None;
+        }
+        // At/above the top ceiling: belongs to the top (last) tranche.
+        let last = tranches.len() - 1;
+        if difficulty_ratio >= tranches[last].ceiling {
+            return Some(last);
+        }
         tranches
             .iter()
             .position(|t| difficulty_ratio >= t.floor && difficulty_ratio < t.ceiling)

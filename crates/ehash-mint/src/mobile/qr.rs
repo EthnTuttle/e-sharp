@@ -1,17 +1,20 @@
-//! QR code payload generation for mobile pairing.
+//! QR code / pairing URI payload generation for mobile pairing.
+//!
+//! Token generation is owned by [`ehash_iroh::admission::AdmissionPolicy`]
+//! (the single source of truth the Iroh accept loop validates against). This
+//! module only formats an already-minted token into the pairing URI the phone
+//! scans.
 
-use crate::mobile::pairing::PairingState;
-
-/// Generate a QR code payload string for mobile pairing.
+/// Build a pairing URI from the daemon's Iroh NodeId (ticket) and a pair token.
 ///
-/// The daemon displays this as a QR code. The phone scans it to connect.
-/// Format: ehash://connect?ticket=<node_ticket>&pair=<token>
-pub fn generate_pairing_qr(
-    node_ticket: &str,
-    pairing_state: &mut PairingState,
-) -> String {
-    let pair_token = pairing_state.generate_token();
-    format!("ehash://connect?ticket={}&pair={}", node_ticket, pair_token)
+/// The daemon renders this as a QR code; the phone scans it to connect.
+/// Format: `ehash://connect?ticket=<node_id>&pair=<token>`
+///
+/// The `pair_token` MUST be one produced by
+/// `AdmissionPolicy::generate_pair_token` so that the accept loop's `pair`
+/// handler will accept it.
+pub fn build_pairing_uri(node_id: &str, pair_token: &str) -> String {
+    format!("ehash://connect?ticket={}&pair={}", node_id, pair_token)
 }
 
 #[cfg(test)]
@@ -19,12 +22,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_generate_pairing_qr() {
-        let mut state = PairingState::new();
-        let qr = generate_pairing_qr("nodeticket1example", &mut state);
-        assert!(qr.starts_with("ehash://connect?ticket=nodeticket1example&pair="));
-        // Pair token should be 64 hex chars
-        let pair = qr.split("pair=").nth(1).unwrap();
-        assert_eq!(pair.len(), 64);
+    fn test_build_pairing_uri() {
+        let uri = build_pairing_uri("nodeticket1example", "deadbeef");
+        assert_eq!(
+            uri,
+            "ehash://connect?ticket=nodeticket1example&pair=deadbeef"
+        );
     }
 }

@@ -55,7 +55,7 @@ pub fn calculate_ehash_amount(
     tranches: &[TrancheConfig],
     config: &MintConfig,
 ) -> Option<TrancheIssuance> {
-    if difficulty_ratio <= 0.0 {
+    if !difficulty_ratio.is_finite() || difficulty_ratio <= 0.0 {
         return None;
     }
 
@@ -63,7 +63,10 @@ pub fn calculate_ehash_amount(
     let tranche = &tranches[tranche_index];
 
     let band_width = tranche.ceiling - tranche.floor;
-    let normalized = (difficulty_ratio - tranche.floor) / band_width;
+    // Clamp to [0.0, 1.0]: a ratio at/above the top ceiling is clamped into the
+    // top tranche by lookup(), so its normalized position can exceed 1.0. Cap it
+    // so a single share can never mint more than this tranche's base_reward.
+    let normalized = ((difficulty_ratio - tranche.floor) / band_width).clamp(0.0, 1.0);
     let base_amount = normalized * (tranche.base_reward as f64);
 
     let amount = if block_found {
@@ -72,6 +75,8 @@ pub fn calculate_ehash_amount(
         base_amount
     };
 
+    // Saturating float→int cast (Rust `as` already saturates: NaN→0, +inf→u64::MAX);
+    // inputs are clamped above so this stays within base_reward * bonus.
     let amount_u64 = (amount.round() as u64).max(1);
 
     Some(TrancheIssuance {
@@ -106,7 +111,8 @@ impl AmountCalculation {
         let tranche_index = TrancheConfig::lookup(tranches, difficulty_ratio)?;
         let tranche = &tranches[tranche_index];
         let band_width = tranche.ceiling - tranche.floor;
-        let normalized = (difficulty_ratio - tranche.floor) / band_width;
+        // Clamp to [0.0, 1.0] — see calculate_ehash_amount for rationale.
+        let normalized = ((difficulty_ratio - tranche.floor) / band_width).clamp(0.0, 1.0);
         let base_amount = normalized * (tranche.base_reward as f64);
 
         let amount = if block_found {
@@ -295,6 +301,36 @@ mod tests {
         assert_eq!(calc.tranche_index, 0);
         assert!((calc.normalized - 0.5).abs() < 0.01);
         assert_eq!(calc.final_amount, 50);
+    }
+
+    #[test]
+    fn test_at_or_above_top_ceiling_clamped_to_top_tranche() {
+        let config = test_config();
+        let tranches = multi_tranche();
+
+        // Top tranche is Firstfruit [1.0, 10.0), base_reward=5.
+        // A ratio at/above the top ceiling must land in the TOP tranche (not
+        // sub-floor / None) and mint at most base_reward (5), never more.
+        for ratio in [10.0_f64, 50.0, 1e6] {
+            let result = calculate_ehash_amount(ratio, false, &tranches, &config)
+                .unwrap_or_else(|| panic!("ratio {ratio} must map to top tranche, not None"));
+            assert_eq!(result.tranche_index, 4, "ratio {ratio} should be top tranche");
+            assert!(
+                result.amount <= 5,
+                "ratio {ratio} minted {} > base_reward 5",
+                result.amount
+            );
+        }
+    }
+
+    #[test]
+    fn test_non_finite_ratio_returns_none() {
+        let config = test_config();
+        let tranches = multi_tranche();
+
+        // +Infinity and NaN must not produce an issuance from the tranche path.
+        assert!(calculate_ehash_amount(f64::INFINITY, false, &tranches, &config).is_none());
+        assert!(calculate_ehash_amount(f64::NAN, false, &tranches, &config).is_none());
     }
 
     #[test]

@@ -148,7 +148,7 @@ async fn test_mint_endpoint_accepts_connection() -> Result<()> {
 async fn test_mint_rpc_handler_health() -> Result<()> {
     use ehash_mint::iroh_rpc::MintRpcHandler;
 
-    let handler = MintRpcHandler { ldk_node: None, keyset_manager: None, quote_manager: None };
+    let handler = MintRpcHandler { ldk_node: None, keyset_manager: None, quote_manager: None, cdk_mint: None };
     let health = timeout(OP_TIMEOUT, handler.health_check()).await??;
 
     assert!(health.healthy, "health_check should report healthy=true");
@@ -173,7 +173,7 @@ async fn test_mint_rpc_handler_health() -> Result<()> {
 async fn test_mint_rpc_handler_balance() -> Result<()> {
     use ehash_mint::iroh_rpc::MintRpcHandler;
 
-    let handler = MintRpcHandler { ldk_node: None, keyset_manager: None, quote_manager: None };
+    let handler = MintRpcHandler { ldk_node: None, keyset_manager: None, quote_manager: None, cdk_mint: None };
     let balance = timeout(OP_TIMEOUT, handler.get_balance()).await??;
 
     // Stub returns zeros, but the type is correctly constructed
@@ -192,7 +192,7 @@ async fn test_mint_rpc_handler_balance() -> Result<()> {
 async fn test_mint_rpc_handler_keyset_states() -> Result<()> {
     use ehash_mint::iroh_rpc::MintRpcHandler;
 
-    let handler = MintRpcHandler { ldk_node: None, keyset_manager: None, quote_manager: None };
+    let handler = MintRpcHandler { ldk_node: None, keyset_manager: None, quote_manager: None, cdk_mint: None };
     let states = timeout(OP_TIMEOUT, handler.get_keyset_states()).await??;
 
     assert!(states.is_empty(), "stub should return empty keyset states");
@@ -208,7 +208,7 @@ async fn test_mint_rpc_handler_keyset_states() -> Result<()> {
 async fn test_mint_rpc_handler_melt_quote() -> Result<()> {
     use ehash_mint::iroh_rpc::MintRpcHandler;
 
-    let handler = MintRpcHandler { ldk_node: None, keyset_manager: None, quote_manager: None };
+    let handler = MintRpcHandler { ldk_node: None, keyset_manager: None, quote_manager: None, cdk_mint: None };
     let req = MeltQuoteRequest {
         keyset_id: "test-keyset-001".into(),
         amount: 1000,
@@ -232,7 +232,7 @@ async fn test_mint_rpc_handler_melt_quote() -> Result<()> {
 async fn test_mint_rpc_handler_execute_melt() -> Result<()> {
     use ehash_mint::iroh_rpc::MintRpcHandler;
 
-    let handler = MintRpcHandler { ldk_node: None, keyset_manager: None, quote_manager: None };
+    let handler = MintRpcHandler { ldk_node: None, keyset_manager: None, quote_manager: None, cdk_mint: None };
     let req = MeltExecuteRequest {
         quote_id: "quote-123".into(),
         proofs: vec![],
@@ -255,7 +255,7 @@ async fn test_mint_rpc_handler_execute_melt() -> Result<()> {
 async fn test_mint_rpc_handler_pair() -> Result<()> {
     use ehash_mint::iroh_rpc::MintRpcHandler;
 
-    let handler = MintRpcHandler { ldk_node: None, keyset_manager: None, quote_manager: None };
+    let handler = MintRpcHandler { ldk_node: None, keyset_manager: None, quote_manager: None, cdk_mint: None };
     let req = PairRequest {
         pair_token: "a".repeat(64), // 32-byte hex token
         client_node_id: "test-client-node-id".into(),

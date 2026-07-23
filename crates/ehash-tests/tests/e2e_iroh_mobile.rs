@@ -7,13 +7,13 @@
 //! - Disconnect cleanly
 //!
 //! NOTE: The server endpoint does not run an RPC handler, so actual RPC calls
-//! (get_mining_status, get_tokens, melt) will fail at the stream/connection
+//! (get_mining_status, pair) will fail at the stream/connection
 //! level. This is expected for E2E connectivity tests.
 
 use std::time::Duration;
 
 use ehash_iroh::{IrohConfig, IrohEndpoint};
-use ehash_mobile_core::{DaemonConnection, MeltRequest};
+use ehash_mobile_core::DaemonConnection;
 use tokio::time::timeout;
 
 /// Timeout for tests that involve real network I/O.
@@ -105,29 +105,14 @@ async fn test_mobile_operations_require_connection() {
         other => panic!("Expected Error::Connection for get_mining_status, got: {:?}", other),
     }
 
-    // get_tokens should fail
-    let result = conn.get_tokens().await;
+    // pair should fail (also requires an active connection)
+    let result = conn.pair("some-pair-token", "some-hpub").await;
     assert!(result.is_err());
     match result.unwrap_err() {
         ehash_mobile_core::Error::Connection(msg) => {
             assert!(msg.contains("Not connected"), "unexpected message: {msg}");
         }
-        other => panic!("Expected Error::Connection for get_tokens, got: {:?}", other),
-    }
-
-    // melt should fail
-    let melt_req = MeltRequest {
-        ehash_amount: 1000,
-        keyset_id: None,
-        bolt11: None,
-    };
-    let result = conn.melt(melt_req).await;
-    assert!(result.is_err());
-    match result.unwrap_err() {
-        ehash_mobile_core::Error::Connection(msg) => {
-            assert!(msg.contains("Not connected"), "unexpected message: {msg}");
-        }
-        other => panic!("Expected Error::Connection for melt, got: {:?}", other),
+        other => panic!("Expected Error::Connection for pair, got: {:?}", other),
     }
 }
 

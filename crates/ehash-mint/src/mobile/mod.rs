@@ -1,30 +1,8 @@
-//! Mobile companion app service.
+//! Mobile companion pairing helpers.
 //!
-//! This module implements the daemon-side Iroh endpoint that mobile phones
-//! connect to for pairing, mining status, and wallet operations.
+//! Pairing token generation and the NodeId allowlist live in
+//! [`ehash_iroh::admission::AdmissionPolicy`] — the single source of truth the
+//! Iroh accept loop validates incoming `pair` requests against. This module
+//! only provides QR/pairing-URI formatting on top of that.
 
-pub mod pairing;
 pub mod qr;
-
-use crate::config::Settings;
-use pairing::PairingState;
-use std::sync::Arc;
-use tokio::sync::RwLock;
-use tracing::info;
-
-/// Mobile service state, shared across connection handlers.
-pub struct MobileService {
-    /// Pairing state (allowlist, active tokens)
-    pub pairing: Arc<RwLock<PairingState>>,
-    /// Daemon display name
-    pub daemon_name: String,
-}
-
-impl MobileService {
-    pub fn new(settings: &Settings) -> Self {
-        Self {
-            pairing: Arc::new(RwLock::new(PairingState::new())),
-            daemon_name: settings.mint.name.clone(),
-        }
-    }
-}

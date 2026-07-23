@@ -18,9 +18,10 @@ use async_channel::Sender;
 use async_trait::async_trait;
 use noise_sv2::Responder;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Mutex};
 use tracing::{debug, info, warn};
 
+use ehash_iroh::admission::{AdmissionMode, AdmissionPolicy};
 use ehash_iroh::alpn::{ALPN_EHASH_RPC_V1, ALPN_EHASH_SV2_V1};
 use ehash_iroh::duplex::IrohDuplex;
 use ehash_iroh::services::EhashMintService;
@@ -29,7 +30,7 @@ use ehash_iroh::types::{
     KeysetState, MeltExecuteRequest, MeltQuoteRequest, MeltQuoteResponse, MeltResult, PairAck,
     PairRequest, ServiceHealth, TokenBalance,
 };
-use ehash_iroh::conn::{Connection, SendStream, RecvStream, VarInt};
+use ehash_iroh::conn::{Connection, Endpoint, SendStream, RecvStream, VarInt};
 use ehash_iroh::{IrohConfig, IrohEndpoint};
 
 use ldk_node::bitcoin::hashes::Hash;
@@ -56,6 +57,8 @@ const EHASH_ERR_INVALID_PARAMS: u16 = 40005;
 const EHASH_ERR_INVALID_JSON: u16 = 40006;
 const EHASH_ERR_UNKNOWN_METHOD: u16 = 40007;
 const EHASH_ERR_SERIALIZATION: u16 = 40008;
+/// Peer is not admitted (NodeId not in allowlist and no valid pair token presented).
+const EHASH_ERR_UNAUTHORIZED: u16 = 40009;
 
 /// Build a NUT-00 compliant error JSON response.
 fn rpc_error(code: u16, detail: impl Into<String>) -> serde_json::Value {
@@ -249,26 +252,44 @@ pub async fn start_iroh_endpoint(config_dir: &Path) -> Result<IrohEndpoint> {
 ///
 /// This function runs forever and is meant to be spawned as a tokio task:
 /// ```ignore
-/// tokio::spawn(run_iroh_accept_loop(endpoint, handler, sv2_handler));
+/// let (ep, admission) = endpoint.into_parts();
+/// let admission = Arc::new(Mutex::new(admission));
+/// tokio::spawn(run_iroh_accept_loop(ep, admission, handler, sv2_handler));
 /// ```
 ///
-/// It consumes the `IrohEndpoint`, splits it into the underlying `iroh::Endpoint`
-/// and `AdmissionPolicy`, and loops accepting incoming connections. Each connection
-/// is dispatched based on its negotiated ALPN protocol.
+/// The `admission` policy is the single source of truth for who may connect;
+/// it is shared (via `Arc<Mutex<..>>`) with the operator surface that mints
+/// pair tokens (e.g. the HTTP `POST /v1/iroh/pair-token` endpoint), so tokens
+/// generated there are the same tokens this loop's `pair` path validates.
 ///
+/// Each connection is dispatched based on its negotiated ALPN protocol.
 /// If `sv2_handler` is `Some`, SV2 connections are handled via Noise handshake
 /// and forwarded to the mint's share processing pipeline. Otherwise they are
 /// rejected with a close frame.
 pub async fn run_iroh_accept_loop(
-    endpoint: IrohEndpoint,
+    ep: Endpoint,
+    admission: Arc<Mutex<AdmissionPolicy>>,
     handler: Arc<MintRpcHandler>,
     sv2_handler: Option<Sv2IrohHandler>,
 ) {
     static IROH_SV2_CONN_ID: AtomicU64 = AtomicU64::new(1_000_000);
 
-    let (ep, _admission) = endpoint.into_parts();
+    // The admission policy is the ONLY gate on who may mint ehash or reach
+    // fund-adjacent RPCs. Noise NX authenticates only the mint's static key,
+    // never the client, so client identity is enforced here via the Iroh
+    // NodeId allowlist.
+    let open_mode = admission.lock().await.mode == AdmissionMode::Open;
 
-    info!("Iroh accept loop started");
+    if open_mode {
+        // Explicit dev/test escape hatch. Loud warning: in this mode ANY internet
+        // peer can mint ehash and call fund RPCs unauthenticated.
+        warn!(
+            "Iroh admission mode is OPEN — ALL peers admitted without authentication. \
+             This is INSECURE and must only be used for local dev/testing."
+        );
+    }
+
+    info!("Iroh accept loop started (admission enforced)");
 
     loop {
         let incoming = match ep.accept().await {
@@ -307,24 +328,37 @@ pub async fn run_iroh_accept_loop(
         };
 
         let remote_id = conn.remote_id();
+        let remote_id_str = remote_id.to_string();
         debug!(remote = %remote_id, alpn = %String::from_utf8_lossy(&alpn), "Accepted connection");
 
-        // NOTE: In PairThenAllowlist mode we currently allow all connections.
-        // The proxy needs to connect without pre-registration. We will tighten
-        // admission policy in a future iteration once pairing flow is complete.
-
         if alpn == ALPN_EHASH_RPC_V1 {
+            // RPC connections carry the `pair` bootstrap method, which lets an
+            // as-yet-unadmitted peer present a valid pair token to add itself to
+            // the allowlist. We therefore admit the CONNECTION and gate each
+            // method inside `dispatch_rpc_request`: everything except `pair`
+            // requires the peer to already be admitted.
             let handler = Arc::clone(&handler);
+            let admission = Arc::clone(&admission);
             tokio::spawn(async move {
-                if let Err(err) = handle_rpc_connection(conn, handler).await {
+                if let Err(err) = handle_rpc_connection(conn, handler, admission, remote_id_str).await {
                     debug!(remote = %remote_id, "RPC connection ended: {err:#}");
                 }
             });
         } else if alpn == ALPN_EHASH_SV2_V1 {
+            // SV2 connections submit ShareReport/BlockFoundReport frames that
+            // mint ehash. There is no in-band pairing on this path, so the peer
+            // MUST already be admitted (allowlist) or in Open dev mode. Enforce
+            // BEFORE handing off to the Noise handshake / share pipeline.
+            let admitted = admission.lock().await.allows(&remote_id_str);
+            if !admitted {
+                warn!(remote = %remote_id, "SV2 over Iroh: peer not admitted, rejecting");
+                conn.close(VarInt::from_u32(3), b"unauthorized");
+                continue;
+            }
             if let Some(ref sv2) = sv2_handler {
                 let sv2 = sv2.clone();
                 let connection_id = IROH_SV2_CONN_ID.fetch_add(1, Ordering::Relaxed);
-                info!(remote = %remote_id, connection_id, "SV2 connection over Iroh");
+                info!(remote = %remote_id, connection_id, "SV2 connection over Iroh (admitted)");
                 tokio::spawn(async move {
                     if let Err(e) = handle_sv2_iroh_connection(conn, connection_id, sv2).await {
                         debug!(connection_id, "Iroh SV2 connection ended: {e:#}");
@@ -347,13 +381,20 @@ pub async fn run_iroh_accept_loop(
 
 /// Handle an RPC connection by accepting bidirectional streams and dispatching
 /// JSON-newline requests to the appropriate handler method.
-async fn handle_rpc_connection(conn: Connection, handler: Arc<MintRpcHandler>) -> Result<()> {
+async fn handle_rpc_connection(
+    conn: Connection,
+    handler: Arc<MintRpcHandler>,
+    admission: Arc<Mutex<AdmissionPolicy>>,
+    remote_id: String,
+) -> Result<()> {
     loop {
         let (send, recv) = conn.accept_bi().await?;
         let handler = Arc::clone(&handler);
+        let admission = Arc::clone(&admission);
+        let remote_id = remote_id.clone();
 
         tokio::spawn(async move {
-            if let Err(err) = handle_rpc_stream(send, recv, handler).await {
+            if let Err(err) = handle_rpc_stream(send, recv, handler, admission, remote_id).await {
                 debug!("RPC stream error: {err:#}");
             }
         });
@@ -369,6 +410,8 @@ async fn handle_rpc_stream(
     mut send: SendStream,
     recv: RecvStream,
     handler: Arc<MintRpcHandler>,
+    admission: Arc<Mutex<AdmissionPolicy>>,
+    remote_id: String,
 ) -> Result<()> {
     let mut reader = BufReader::new(recv);
     let mut line = String::new();
@@ -379,7 +422,7 @@ async fn handle_rpc_stream(
         return Ok(());
     }
 
-    let response = dispatch_rpc_request(&line, &handler).await;
+    let response = dispatch_rpc_request(&line, &handler, &admission, &remote_id).await;
 
     let mut response_bytes = serde_json::to_vec(&response)?;
     response_bytes.push(b'\n');
@@ -395,6 +438,8 @@ async fn handle_rpc_stream(
 async fn dispatch_rpc_request(
     line: &str,
     handler: &MintRpcHandler,
+    admission: &Mutex<AdmissionPolicy>,
+    remote_id: &str,
 ) -> serde_json::Value {
     // Parse the request envelope.
     let envelope: serde_json::Value = match serde_json::from_str(line) {
@@ -413,7 +458,47 @@ async fn dispatch_rpc_request(
 
     let params = envelope.get("params").cloned().unwrap_or(serde_json::Value::Null);
 
+    // Admission gate. `pair` is the ONLY method reachable by an unadmitted peer:
+    // it validates a one-time pair token (bound to this connection's real Iroh
+    // NodeId) and, on success, adds the peer to the allowlist. Every other
+    // method — including every fund-adjacent one (mint_tokens, swap, execute_melt,
+    // generate_bolt11, …) — requires the peer to already be admitted.
+    if method != "pair" && !admission.lock().await.allows(remote_id) {
+        warn!(remote = %remote_id, method, "Rejecting RPC from unadmitted peer");
+        return rpc_error(
+            EHASH_ERR_UNAUTHORIZED,
+            "peer not admitted: pair with a valid token before calling this method",
+        );
+    }
+
     match method {
+        "pair" => {
+            // Bootstrap: validate the pair token against THIS connection's Iroh
+            // NodeId (never a client-supplied id), adding the peer to the
+            // allowlist on success. This is how a new miner/mobile client first
+            // gets admitted.
+            match serde_json::from_value::<PairRequest>(params) {
+                Ok(req) => {
+                    let admitted = admission
+                        .lock()
+                        .await
+                        .validate_pair_token(&req.pair_token, remote_id);
+                    if admitted {
+                        info!(remote = %remote_id, "Peer paired successfully via Iroh RPC");
+                        match handler.pair(req).await {
+                            Ok(resp) => serde_json::to_value(resp).unwrap_or_else(|e| {
+                                rpc_error(EHASH_ERR_SERIALIZATION, format!("serialization error: {e}"))
+                            }),
+                            Err(err) => rpc_error(EHASH_ERR_CDK_MINT, format!("{err:#}")),
+                        }
+                    } else {
+                        warn!(remote = %remote_id, "Pair token validation failed");
+                        rpc_error(EHASH_ERR_UNAUTHORIZED, "invalid or expired pair token")
+                    }
+                }
+                Err(err) => rpc_error(EHASH_ERR_INVALID_PARAMS, format!("invalid params: {err}")),
+            }
+        }
         "generate_bolt11" => {
             match serde_json::from_value::<GenerateBolt11Request>(params) {
                 Ok(req) => match handler.generate_bolt11(req).await {
@@ -458,17 +543,6 @@ async fn dispatch_rpc_request(
                     rpc_error(EHASH_ERR_SERIALIZATION, format!("serialization error: {e}"))
                 }),
                 Err(err) => rpc_error(EHASH_ERR_KEYSET_MGR, format!("{err:#}")),
-            }
-        }
-        "pair" => {
-            match serde_json::from_value::<PairRequest>(params) {
-                Ok(req) => match handler.pair(req).await {
-                    Ok(resp) => serde_json::to_value(resp).unwrap_or_else(|e| {
-                        rpc_error(EHASH_ERR_SERIALIZATION, format!("serialization error: {e}"))
-                    }),
-                    Err(err) => rpc_error(EHASH_ERR_CDK_MINT, format!("{err:#}")),
-                },
-                Err(err) => rpc_error(EHASH_ERR_INVALID_PARAMS, format!("invalid params: {err}")),
             }
         }
         "get_keysets_lifecycle" => {

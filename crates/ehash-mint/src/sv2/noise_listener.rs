@@ -723,6 +723,19 @@ async fn process_frame(
         }
     };
 
+    // Reject non-finite or non-positive difficulty ratios (fund-safety gate).
+    // The ratio is decoded verbatim from the wire (attacker/JDC-controlled), so
+    // Infinity/NaN/<=0 values must never reach the issuance accounting path where
+    // they would over-issue or wedge a miner's sub-floor buffer.
+    if !report_data.difficulty_ratio.is_finite() || report_data.difficulty_ratio <= 0.0 {
+        warn!(
+            connection_id,
+            difficulty_ratio = report_data.difficulty_ratio,
+            "Share with non-finite or non-positive difficulty_ratio, dropped"
+        );
+        return Ok(());
+    }
+
     // Reject shares below minimum difficulty ratio (DoS protection)
     if report_data.difficulty_ratio < min_difficulty_ratio {
         debug!(

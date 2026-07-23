@@ -33,7 +33,7 @@ use tracing::info;
 
 pub use boltz::BoltzState;
 pub use bolt12::{Bolt12ErrorResponse, Bolt12OfferResponse};
-pub use iroh_info::IrohInfoState;
+pub use iroh_info::{IrohInfoState, IrohPairingState, PairTokenResponse};
 pub use keyset_lifecycle::{
     KeysetLifecycleInfo, KeysetLifecycleResponse, KeysetLifecycleState, MeltInfoResponse,
     MeltPreviewRequest, MeltPreviewResponse,
@@ -63,6 +63,8 @@ pub struct HttpServer {
     ldk_management_state: Option<LdkManagementState>,
     /// Iroh connectivity info state (populated after Iroh endpoint binds)
     iroh_info_state: Option<IrohInfoState>,
+    /// Iroh operator pairing state (shares the accept loop's AdmissionPolicy)
+    iroh_pairing_state: Option<IrohPairingState>,
     /// Boltz swap state for liquidity management
     boltz_state: Option<BoltzState>,
 }
@@ -83,6 +85,7 @@ impl HttpServer {
             lnurl_state: None,
             ldk_management_state: None,
             iroh_info_state: None,
+            iroh_pairing_state: None,
             boltz_state: None,
         }
     }
@@ -114,6 +117,13 @@ impl HttpServer {
     /// Set the Iroh info state (async-populated after Iroh endpoint starts).
     pub fn with_iroh_info_state(mut self, state: IrohInfoState) -> Self {
         self.iroh_info_state = Some(state);
+        self
+    }
+
+    /// Set the Iroh operator pairing state (mints pair tokens via the shared
+    /// admission policy).
+    pub fn with_iroh_pairing_state(mut self, state: IrohPairingState) -> Self {
+        self.iroh_pairing_state = Some(state);
         self
     }
 
@@ -212,6 +222,13 @@ impl HttpServer {
             app = app.merge(
                 Router::new()
                     .route("/v1/iroh/info", get(iroh_info::get_iroh_info))
+                    .with_state(state),
+            );
+        }
+        if let Some(state) = self.iroh_pairing_state {
+            app = app.merge(
+                Router::new()
+                    .route("/v1/iroh/pair-token", post(iroh_info::post_iroh_pair_token))
                     .with_state(state),
             );
         }

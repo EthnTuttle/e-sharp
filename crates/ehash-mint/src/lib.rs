@@ -392,10 +392,38 @@ impl EhashMintDaemon {
                 None
             };
 
-        // Start the HTTP server with keyset lifecycle endpoints and BOLT12 offer
-        let bolt12_state_for_retry = bolt12_state.clone();
+        // Bind the Iroh endpoint BEFORE building the HTTP server so the accept
+        // loop and the operator pairing endpoint can share ONE AdmissionPolicy.
+        // A pair token minted via POST /v1/iroh/pair-token is therefore the same
+        // token the accept loop's `pair` handler validates. (The tokens live in
+        // memory only, so the minting surface must be in-process with the loop.)
         let iroh_info_state = IrohInfoState::new();
         let iroh_info_state_setter = iroh_info_state.clone();
+        #[cfg(feature = "iroh-transport")]
+        let (iroh_split, iroh_pairing_state) = {
+            let config_dir = self.settings.database.path.parent()
+                .unwrap_or(std::path::Path::new("."))
+                .to_path_buf();
+            match iroh_rpc::start_iroh_endpoint(&config_dir).await {
+                Ok(endpoint) => {
+                    iroh_info_state_setter.set(endpoint.node_id().to_string()).await;
+                    let (ep, admission) = endpoint.into_parts();
+                    let admission = Arc::new(tokio::sync::Mutex::new(admission));
+                    let pairing_state = crate::http::IrohPairingState::new(
+                        Arc::clone(&admission),
+                        iroh_info_state.clone(),
+                    );
+                    (Some((ep, admission)), Some(pairing_state))
+                }
+                Err(e) => {
+                    warn!(error = %e, "Failed to start Iroh endpoint - remote RPC disabled");
+                    (None, None)
+                }
+            }
+        };
+
+        // Start the HTTP server with keyset lifecycle endpoints and BOLT12 offer
+        let bolt12_state_for_retry = bolt12_state.clone();
         let mut http_server = HttpServer::new(
             &self.settings.mint,
             Arc::clone(cdk_mint.mint()),
@@ -404,6 +432,10 @@ impl EhashMintDaemon {
         .with_keyset_manager(Arc::clone(&self.keyset_manager))
         .with_bolt12_state(bolt12_state)
         .with_iroh_info_state(iroh_info_state);
+        #[cfg(feature = "iroh-transport")]
+        if let Some(pairing_state) = iroh_pairing_state {
+            http_server = http_server.with_iroh_pairing_state(pairing_state);
+        }
         if let Some(lnurl_state) = lnurl_state {
             http_server = http_server.with_lnurl_state(lnurl_state);
         }
@@ -493,50 +525,42 @@ impl EhashMintDaemon {
             });
         }
 
-        // Start Iroh RPC endpoint if feature is enabled
+        // Start the Iroh accept loop if the endpoint bound successfully above.
+        // The endpoint + shared AdmissionPolicy were split earlier so the HTTP
+        // pairing endpoint could share the same policy instance.
         #[cfg(feature = "iroh-transport")]
-        let iroh_handle = {
-            let config_dir = self.settings.database.path.parent()
-                .unwrap_or(std::path::Path::new("."))
-                .to_path_buf();
-            match iroh_rpc::start_iroh_endpoint(&config_dir).await {
-                Ok(endpoint) => {
-                    iroh_info_state_setter.set(endpoint.node_id().to_string()).await;
+        let iroh_handle = match iroh_split {
+            Some((ep, admission)) => {
+                let handler = Arc::new(iroh_rpc::MintRpcHandler {
+                    ldk_node: ldk_node.clone(),
+                    keyset_manager: Some(Arc::clone(&self.keyset_manager)),
+                    quote_manager: Some(Arc::clone(&self.quote_manager)),
+                    cdk_mint: Some(Arc::clone(cdk_mint.mint())),
+                });
 
-                    let handler = Arc::new(iroh_rpc::MintRpcHandler {
-                        ldk_node: ldk_node.clone(),
-                        keyset_manager: Some(Arc::clone(&self.keyset_manager)),
-                        quote_manager: Some(Arc::clone(&self.quote_manager)),
-                        cdk_mint: Some(Arc::clone(cdk_mint.mint())),
-                    });
+                // Build SV2 handler so Iroh connections can enter the Noise
+                // pipeline alongside TCP connections.
+                let authority_public_key = self.settings.sv2
+                    .authority_public_key_bytes()
+                    .expect("Invalid authority public key");
+                let authority_secret_key = self.settings.sv2
+                    .authority_secret_key_bytes()
+                    .expect("Invalid authority secret key");
 
-                    // Build SV2 handler so Iroh connections can enter the Noise
-                    // pipeline alongside TCP connections.
-                    let authority_public_key = self.settings.sv2
-                        .authority_public_key_bytes()
-                        .expect("Invalid authority public key");
-                    let authority_secret_key = self.settings.sv2
-                        .authority_secret_key_bytes()
-                        .expect("Invalid authority secret key");
+                let sv2_handler = Some(iroh_rpc::Sv2IrohHandler {
+                    authority_public_key,
+                    authority_secret_key,
+                    share_tx: share_tx_iroh.clone(),
+                    block_found_tx: Some(block_found_tx_iroh.clone()),
+                    chain_tip_tx: Some(chain_tip_tx_iroh.clone()),
+                    ldk_node: ldk_node.clone(),
+                    handshake_timeout_secs: self.settings.sv2.handshake_timeout_secs,
+                    min_difficulty_ratio: self.settings.sv2.min_difficulty_ratio,
+                });
 
-                    let sv2_handler = Some(iroh_rpc::Sv2IrohHandler {
-                        authority_public_key,
-                        authority_secret_key,
-                        share_tx: share_tx_iroh.clone(),
-                        block_found_tx: Some(block_found_tx_iroh.clone()),
-                        chain_tip_tx: Some(chain_tip_tx_iroh.clone()),
-                        ldk_node: ldk_node.clone(),
-                        handshake_timeout_secs: self.settings.sv2.handshake_timeout_secs,
-                        min_difficulty_ratio: self.settings.sv2.min_difficulty_ratio,
-                    });
-
-                    Some(tokio::spawn(iroh_rpc::run_iroh_accept_loop(endpoint, handler, sv2_handler)))
-                }
-                Err(e) => {
-                    warn!(error = %e, "Failed to start Iroh endpoint - remote RPC disabled");
-                    None
-                }
+                Some(tokio::spawn(iroh_rpc::run_iroh_accept_loop(ep, admission, handler, sv2_handler)))
             }
+            None => None,
         };
         #[cfg(not(feature = "iroh-transport"))]
         let iroh_handle: Option<tokio::task::JoinHandle<()>> = None;

@@ -153,6 +153,14 @@ impl SubFloorAccumulator {
         difficulty_ratio: f64,
         share_hash: String,
     ) -> Option<SubFloorFlush> {
+        // Defense in depth: never accumulate non-finite or non-positive ratios.
+        // Callers gate these upstream, but a NaN here would permanently wedge the
+        // buffer (NaN >= iron_floor is always false, so it never flushes) and a
+        // non-finite value would corrupt the running sum.
+        if !difficulty_ratio.is_finite() || difficulty_ratio <= 0.0 {
+            return None;
+        }
+
         let buffer = self
             .buffers
             .entry(pubkey_hex.clone())
@@ -170,7 +178,11 @@ impl SubFloorAccumulator {
         if buffer.accumulated_ratio >= self.iron_floor {
             let buffer = self.buffers.remove(&pubkey_hex).unwrap();
             let band_width = self.iron_ceiling - self.iron_floor;
-            let normalized = (buffer.accumulated_ratio - self.iron_floor) / band_width;
+            // Clamp to [0.0, 1.0] so a single overshoot can never mint more than
+            // iron_base_reward. The `as u64` cast saturates, but clamping first
+            // keeps the result bounded by the Iron band's base_reward.
+            let normalized =
+                ((buffer.accumulated_ratio - self.iron_floor) / band_width).clamp(0.0, 1.0);
             let amount = (normalized * self.iron_base_reward as f64).round().max(1.0) as u64;
             Some(SubFloorFlush {
                 pubkey_hex,
@@ -334,22 +346,64 @@ mod tests {
     }
 
     #[test]
-    fn test_subfloor_overshoot_earns_more() {
+    fn test_subfloor_overshoot_clamped_to_base_reward() {
         // Iron band: [1e-10, 1e-7), base_reward=100
         let mut acc = SubFloorAccumulator::new(1e-10, 1e-7, 100);
 
-        // Single large share that far exceeds iron_floor
-        // ratio 5e-8 >> iron_floor 1e-10
+        // A ratio that far exceeds the Iron *ceiling* (1e-7). Without clamping,
+        // normalized = (5e-2 - 1e-10) / (1e-7 - 1e-10) ≈ 5e5, minting ~5e7 ehash
+        // from a single share. Clamped to [0.0, 1.0], it can mint at most
+        // iron_base_reward (100).
+        let result = acc.push(
+            "miner_a".to_string(),
+            vec![0x02; 33],
+            5e-2,
+            "hash_big".to_string(),
+        );
+        let flush = result.expect("Should flush immediately (5e-2 >= iron_floor)");
+        // normalized clamped to 1.0 → amount = 1.0 * 100 = 100
+        assert_eq!(flush.total_amount, 100);
+    }
+
+    #[test]
+    fn test_subfloor_within_band_unaffected_by_clamp() {
+        // Iron band: [1e-10, 1e-7), base_reward=100
+        let mut acc = SubFloorAccumulator::new(1e-10, 1e-7, 100);
+
+        // ratio 5e-8 is *within* the band → normalized ≈ 0.499, amount ≈ 50.
+        // Clamping must not alter legitimate in-band accumulation.
         let result = acc.push(
             "miner_a".to_string(),
             vec![0x02; 33],
             5e-8,
-            "hash_big".to_string(),
+            "hash_mid".to_string(),
         );
-        let flush = result.expect("Should flush immediately (5e-8 >= 1e-10)");
-        // normalized = (5e-8 - 1e-10) / (1e-7 - 1e-10) ≈ 0.499
-        // amount = 0.499 * 100 ≈ 50
+        let flush = result.expect("Should flush immediately (5e-8 >= iron_floor)");
         assert!(flush.total_amount >= 49 && flush.total_amount <= 51);
+    }
+
+    #[test]
+    fn test_subfloor_rejects_non_finite() {
+        let mut acc = SubFloorAccumulator::new(1e-10, 1e-7, 100);
+
+        // +Infinity and NaN must be rejected without touching the buffer.
+        assert!(acc
+            .push("miner_a".to_string(), vec![0x02; 33], f64::INFINITY, "inf".to_string())
+            .is_none());
+        assert!(acc
+            .push("miner_a".to_string(), vec![0x02; 33], f64::NAN, "nan".to_string())
+            .is_none());
+        assert!(acc
+            .push("miner_a".to_string(), vec![0x02; 33], 0.0, "zero".to_string())
+            .is_none());
+        // No buffer should have been created for any of these.
+        assert_eq!(acc.buffer_count(), 0);
+
+        // A subsequent legitimate sub-floor share still works — the buffer was
+        // not wedged by the rejected NaN.
+        let result = acc.push("miner_a".to_string(), vec![0x02; 33], 1e-12, "ok".to_string());
+        assert!(result.is_none());
+        assert_eq!(acc.buffer_count(), 1);
     }
 
     #[test]
