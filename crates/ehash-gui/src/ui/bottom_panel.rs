@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
@@ -56,11 +56,29 @@ impl EhashGui {
                     ui.label(format!("Balance: {} ehash", self.wallet_state.total_balance));
                 }
 
-                // Alert / error display (right-aligned)
+                // Alert / error display (right-aligned). The transient error
+                // expires after 60s and only wins over an alert when it is the
+                // more recent of the two — so a fresh critical alert is never
+                // masked by a stale error.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(ref err) = self.last_error {
-                        ui.colored_label(egui::Color32::from_rgb(244, 67, 54), err);
-                    } else if let Some(alert) = self.alerts.most_critical_within(Duration::from_secs(60)) {
+                    let now = Instant::now();
+                    let fresh_error = self
+                        .last_error
+                        .as_ref()
+                        .filter(|(_, ts)| now.duration_since(*ts) <= Duration::from_secs(60));
+                    let recent_alert = self.alerts.most_critical_within(Duration::from_secs(60));
+
+                    let error_wins = match (fresh_error, recent_alert) {
+                        (Some((_, err_ts)), Some(alert)) => *err_ts >= alert.timestamp,
+                        (Some(_), None) => true,
+                        _ => false,
+                    };
+
+                    if error_wins {
+                        if let Some((msg, _)) = fresh_error {
+                            ui.colored_label(egui::Color32::from_rgb(244, 67, 54), msg);
+                        }
+                    } else if let Some(alert) = recent_alert {
                         let color = match alert.level {
                             AlertLevel::Critical => egui::Color32::from_rgb(244, 67, 54),
                             AlertLevel::Warning => egui::Color32::from_rgb(255, 193, 7),

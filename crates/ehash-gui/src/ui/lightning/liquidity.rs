@@ -342,30 +342,73 @@ fn render_onchain_send(
     egui::CollapsingHeader::new("On-Chain Send")
         .default_open(false)
         .show(ui, |ui| {
+            // Dedicated fields — never shared with the channel-open/connect forms,
+            // so a leftover channel-size amount cannot be sent on-chain by mistake.
             egui::Grid::new("onchain_send_grid")
                 .num_columns(2)
                 .spacing([8.0, 4.0])
                 .show(ui, |ui| {
                     ui.label("Address:");
-                    ui.text_edit_singleline(&mut ln_form.connect_address);
+                    ui.text_edit_singleline(&mut ln_form.onchain_send_address);
                     ui.end_row();
 
                     ui.label("Amount (sats):");
-                    ui.text_edit_singleline(&mut ln_form.open_amount_sats);
+                    ui.text_edit_singleline(&mut ln_form.onchain_send_amount_sats);
                     ui.end_row();
                 });
 
             ui.add_space(4.0);
 
-            if ui.button("Send").clicked() {
-                let address = ln_form.connect_address.trim().to_string();
-                let amount_sats: u64 = ln_form.open_amount_sats.trim().parse().unwrap_or(0);
-                if !address.is_empty() && amount_sats > 0 {
-                    let _ = wallet_cmd_tx.send(WalletCommand::SendOnchain {
-                        address,
-                        amount_sats,
-                    });
+            // Two-step: first click validates and stages a confirmation, second
+            // click (in the confirm panel) actually dispatches the irreversible send.
+            if ln_form.pending_onchain_send.is_none() {
+                if ui.button("Send").clicked() {
+                    let address = ln_form.onchain_send_address.trim().to_string();
+                    let amount_sats: u64 =
+                        ln_form.onchain_send_amount_sats.trim().parse().unwrap_or(0);
+                    if !address.is_empty() && amount_sats > 0 {
+                        ln_form.pending_onchain_send =
+                            Some(crate::app::PendingOnchainSend { address, amount_sats });
+                    }
                 }
+            } else {
+                let pending = ln_form.pending_onchain_send.clone().unwrap();
+                egui::Frame::new()
+                    .fill(egui::Color32::from_rgb(50, 30, 20))
+                    .inner_margin(8.0)
+                    .corner_radius(4.0)
+                    .show(ui, |ui| {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(255, 180, 100),
+                            format!(
+                                "Send {} sats on-chain to {}? This is irreversible.",
+                                format_sats(pending.amount_sats),
+                                pending.address,
+                            ),
+                        );
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                ln_form.pending_onchain_send = None;
+                            }
+                            ui.add_space(12.0);
+                            if ui
+                                .button(
+                                    egui::RichText::new("Confirm Send")
+                                        .color(egui::Color32::from_rgb(255, 80, 80)),
+                                )
+                                .clicked()
+                            {
+                                let _ = wallet_cmd_tx.send(WalletCommand::SendOnchain {
+                                    address: pending.address.clone(),
+                                    amount_sats: pending.amount_sats,
+                                });
+                                ln_form.pending_onchain_send = None;
+                                ln_form.onchain_send_address.clear();
+                                ln_form.onchain_send_amount_sats.clear();
+                            }
+                        });
+                    });
             }
         });
 }

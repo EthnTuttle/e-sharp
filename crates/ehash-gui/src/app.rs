@@ -38,9 +38,23 @@ pub struct LnManagementForm {
     pub open_address: String,
     pub open_amount_sats: String,
     pub open_push_msat: String,
+    /// On-chain send form fields — kept SEPARATE from the channel-open/connect
+    /// fields so a stale channel-size amount or peer address can never leak into
+    /// an irreversible on-chain send.
+    pub onchain_send_address: String,
+    pub onchain_send_amount_sats: String,
+    /// A parsed, validated on-chain send awaiting explicit confirmation.
+    pub pending_onchain_send: Option<PendingOnchainSend>,
     pub funding_address: Option<String>,
     pub action_status: Option<String>,
     pub action_is_error: bool,
+}
+
+/// A validated on-chain send held pending a confirmation click.
+#[derive(Debug, Clone)]
+pub struct PendingOnchainSend {
+    pub address: String,
+    pub amount_sats: u64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -68,7 +82,9 @@ pub struct EhashGui {
     pub log_buffer: LogBuffer,
     pub wallet_state: WalletState,
     pub restart_required: Option<(ServiceId, String)>,
-    pub last_error: Option<String>,
+    /// Most recent transient error + when it arrived. Expires like an alert so a
+    /// single stale error can never permanently mask the alert ring.
+    pub last_error: Option<(String, Instant)>,
     pub persistence: std::sync::Arc<Persistence>,
     pub service_started_at: HashMap<ServiceId, Instant>,
     pub alerts: AlertRing,
@@ -79,6 +95,10 @@ pub struct EhashGui {
     pub ln_view: LightningViewState,
     pub boltz_view: crate::channels::BoltzViewState,
     pub connections_state: ConnectionsState,
+    /// Remote host reachability: `None` until the first health report.
+    pub remote_host_reachable: Option<bool>,
+    /// Cached remote host label for the UI (from config / health events).
+    pub remote_host_name: Option<String>,
 
     event_rx: Receiver<Event>,
     cmd_tx: tokio_mpsc::UnboundedSender<Command>,
@@ -96,7 +116,22 @@ impl EhashGui {
             }
         };
 
-        let config = persistence.load_config().unwrap_or_default();
+        // Distinguish a missing config (fine — first run) from a malformed one.
+        // A parse error must NOT silently reset to defaults (which would flip a
+        // remote deployment to all-local management with no explanation); surface
+        // it as a sticky error and start from defaults without clobbering the file.
+        let (config, config_load_error) = match persistence.load_config() {
+            Ok(cfg) => (cfg, None),
+            Err(e) => {
+                let msg = format!(
+                    "config.json could not be parsed ({e}); starting with defaults. \
+                     Fix the file and restart — settings were NOT overwritten."
+                );
+                eprintln!("{msg}");
+                (AppConfig::default(), Some(msg))
+            }
+        };
+        let remote_host_name = config.remote_host.clone();
         let persistence = std::sync::Arc::new(persistence);
 
         let (event_tx, event_rx) = mpsc::channel::<Event>();
@@ -109,22 +144,24 @@ impl EhashGui {
 
         let ctx = cc.egui_ctx.clone();
 
+        // Effective data-plane endpoints: supervisor writes, poller + wallet read.
+        let (ep_tx, ep_rx) = tokio::sync::watch::channel(
+            crate::supervisor::endpoints::Endpoints::default(),
+        );
+
         // Spawn the single supervisor task.
         let (cmd_tx, cmd_rx) = tokio_mpsc::unbounded_channel::<Command>();
         let sup_config = config.clone();
         let sup_event_tx = event_tx.clone();
         let sup_ctx = ctx.clone();
-        runtime.spawn(supervisor_task(sup_config, sup_event_tx, cmd_rx, sup_ctx));
+        runtime.spawn(supervisor_task(sup_config, sup_event_tx, cmd_rx, sup_ctx, ep_tx));
 
-        // Spawn wallet background task.
+        // Spawn wallet background task. It reads its mint/LDK endpoints from the
+        // shared endpoints watch channel (no hardcoded localhost fallback).
         let (wallet_cmd_tx, wallet_cmd_rx) = tokio_mpsc::unbounded_channel::<WalletCommand>();
-        let mint_url = config
-            .mint_url
-            .clone()
-            .unwrap_or_else(|| "http://127.0.0.1:3339".to_string());
         let wallet_event_tx = event_tx.clone();
         let wallet_ctx = ctx.clone();
-        runtime.spawn(wallet_task(mint_url, wallet_event_tx, wallet_cmd_rx, wallet_ctx));
+        runtime.spawn(wallet_task(ep_rx, wallet_event_tx, wallet_cmd_rx, wallet_ctx));
 
         // Spawn config file watcher task.
         let watcher_event_tx = event_tx.clone();
@@ -146,7 +183,7 @@ impl EhashGui {
             log_buffer: LogBuffer::new(1000),
             wallet_state: empty_wallet(),
             restart_required: None,
-            last_error: None,
+            last_error: config_load_error.map(|m| (m, Instant::now())),
             persistence,
             service_started_at: HashMap::new(),
             alerts: AlertRing::new(),
@@ -157,6 +194,8 @@ impl EhashGui {
             ln_view: LightningViewState::default(),
             boltz_view: crate::channels::BoltzViewState::default(),
             connections_state: ConnectionsState::default(),
+            remote_host_reachable: None,
+            remote_host_name,
             event_rx,
             cmd_tx,
             wallet_cmd_tx,
@@ -237,13 +276,42 @@ impl EhashGui {
                     self.wallet_state = state;
                 }
                 Event::Error { msg } => {
-                    self.last_error = Some(msg);
+                    self.last_error = Some((msg, Instant::now()));
                 }
                 Event::ResourceUpdate { service, stats } => {
                     self.resource_stats.insert(service, stats);
                 }
                 Event::ConfigReloaded(new_config) => {
+                    self.remote_host_name = new_config.remote_host.clone();
+                    // Forward to the supervisor so it re-derives topology (the
+                    // supervisor holds its own cloned config).
+                    let _ = self.cmd_tx.send(Command::ConfigChanged(new_config.clone()));
                     self.config = new_config;
+                }
+                Event::RemoteHostHealth { host, reachable } => {
+                    let was = self.remote_host_reachable;
+                    self.remote_host_name = Some(host.clone());
+                    self.remote_host_reachable = Some(reachable);
+                    // Drop stale structured metrics for remote services the moment
+                    // the host goes down, so the HUD blanks immediately instead of
+                    // showing the last-good snapshot until the next poll (~7s).
+                    if !reachable {
+                        self.structured_metrics
+                            .retain(|&svc, _| !self.config.is_remote(svc));
+                    }
+                    if was != Some(false) && !reachable {
+                        self.alerts.push(Alert {
+                            timestamp: Instant::now(),
+                            level: AlertLevel::Critical,
+                            message: format!("Remote host {host} unreachable"),
+                        });
+                    } else if was == Some(false) && reachable {
+                        self.alerts.push(Alert {
+                            timestamp: Instant::now(),
+                            level: AlertLevel::Info,
+                            message: format!("Remote host {host} back online"),
+                        });
+                    }
                 }
                 Event::StructuredMetrics(metrics_map) => {
                     for (service, metrics) in metrics_map {
@@ -375,7 +443,14 @@ impl EhashGui {
                 Event::SetupComplete => {
                     // The wizard will dismiss itself via the Complete action.
                 }
-                Event::PaymentsUpdate(state) => {
+                Event::PaymentsUpdate(mut state) => {
+                    // A FetchPayments response never carries a summary (it is
+                    // fetched separately). Preserve the previously-loaded summary
+                    // so paginating or changing the filter does not wipe the
+                    // summary card until its own FetchPaymentsSummary returns.
+                    if state.summary.is_none() {
+                        state.summary = self.ln_view.payments_state.summary.take();
+                    }
                     self.ln_view.payments_state = state;
                 }
                 Event::PaymentsSummaryUpdate(summary) => {

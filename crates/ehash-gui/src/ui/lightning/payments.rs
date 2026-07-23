@@ -12,10 +12,14 @@ pub fn render_payments(
     state: &mut PaymentsState,
     wallet_cmd_tx: &tokio_mpsc::UnboundedSender<WalletCommand>,
 ) {
-    // Auto-fetch: if entries are empty and not loading, trigger a fetch.
-    if state.entries.is_empty() && !state.loading {
+    // Auto-fetch ONCE on first open (before any fetch has completed). Gating on
+    // `loaded` — not on `entries.is_empty()` — is essential: an empty result is a
+    // valid loaded state, so keying off emptiness would re-dispatch every frame
+    // and busy-loop (hammering the HTTP endpoint) whenever there are no payments.
+    if !state.loaded && !state.loading {
+        state.loading = true;
         let _ = wallet_cmd_tx.send(WalletCommand::FetchPayments {
-            filter: state.filter.clone(),
+            filter: state.filter,
             page: state.page,
         });
         let _ = wallet_cmd_tx.send(WalletCommand::FetchPaymentsSummary);
@@ -54,8 +58,9 @@ pub fn render_payments(
 }
 
 fn render_summary_card(ui: &mut egui::Ui, summary: &PaymentsSummary) {
-    let in_sats = summary.inbound_24h_msat / 1000;
-    let out_sats = summary.outbound_24h_msat / 1000;
+    // The LDK backend supplies all-time totals only (no 24h split), so show those.
+    let in_sats = summary.total_inbound_msat / 1000;
+    let out_sats = summary.total_outbound_msat / 1000;
 
     egui::Frame::new()
         .fill(egui::Color32::from_rgb(30, 50, 40))
@@ -65,12 +70,12 @@ fn render_summary_card(ui: &mut egui::Ui, summary: &PaymentsSummary) {
             ui.horizontal(|ui| {
                 ui.colored_label(
                     egui::Color32::from_rgb(80, 220, 120),
-                    format!("24h In: {} sats", format_sats(in_sats)),
+                    format!("Total In: {} sats", format_sats(in_sats)),
                 );
                 ui.label("|");
                 ui.colored_label(
                     egui::Color32::from_rgb(255, 180, 80),
-                    format!("24h Out: {} sats", format_sats(out_sats)),
+                    format!("Total Out: {} sats", format_sats(out_sats)),
                 );
                 ui.label("|");
                 ui.label(format!("Total: {} payments", summary.total_count));
@@ -110,12 +115,23 @@ fn render_filter_row(
         {
             changed = true;
         }
+
+        // Manual refresh — the tab auto-fetches only once (on first open), so this
+        // is how the operator picks up new payments or recovers after a first load
+        // that happened while the remote tunnel was down.
+        if ui.button("\u{21bb} Refresh").clicked() {
+            let _ = wallet_cmd_tx.send(WalletCommand::FetchPayments {
+                filter: state.filter,
+                page: state.page,
+            });
+            let _ = wallet_cmd_tx.send(WalletCommand::FetchPaymentsSummary);
+        }
     });
 
     if changed {
         state.page = 0;
         let _ = wallet_cmd_tx.send(WalletCommand::FetchPayments {
-            filter: state.filter.clone(),
+            filter: state.filter,
             page: 0,
         });
     }

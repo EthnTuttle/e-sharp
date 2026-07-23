@@ -11,9 +11,15 @@ pub fn status_dot(ui: &mut egui::Ui, state: &ServiceState) {
         }
         ServiceState::Stopped => egui::Color32::from_rgb(158, 158, 158),   // grey
         ServiceState::Failed(_) => egui::Color32::from_rgb(244, 67, 54),   // red
+        ServiceState::Unreachable => egui::Color32::from_rgb(90, 90, 90),  // dim grey (host offline)
     };
 
+    status_dot_raw(ui, color);
+}
+
+/// Paint a small filled status circle in the given color. Shared by the
+/// per-service dot and the remote host-health indicator.
+pub fn status_dot_raw(ui: &mut egui::Ui, color: egui::Color32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-    ui.painter()
-        .circle_filled(rect.center(), 5.0, color);
+    ui.painter().circle_filled(rect.center(), 5.0, color);
 }

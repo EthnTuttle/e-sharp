@@ -70,29 +70,29 @@ impl EhashGui {
                 .or(jdc_metrics.iroh_node_id)
                 .or_else(|| self.connections_state.jdc_node_id.clone());
 
-            // Read miner connect address from translator config if not cached
+            // Read miner connect address from translator config if not cached.
+            // Remote-aware: when the translator is managed on the remote host, the
+            // miner-facing address lives on the REMOTE box, so we must advertise the
+            // remote host (config.remote_host), never the local hostname.
             if self.connections_state.miner_connect_address.is_none() {
-                self.connections_state.miner_connect_address = read_translator_downstream_address();
+                let translator_remote = self.config.is_remote(ServiceId::Translator);
+                let remote_host = self.config.remote_host.clone();
+                self.connections_state.miner_connect_address =
+                    read_translator_downstream_address(translator_remote, remote_host.as_deref());
             }
 
-            // Authority pubkey: prefer JDC structured metrics (SV2 authority key from config),
-            // fall back to wallet NodeInfo
+            // Authority pubkey: ONLY the JDC's SV2 authority key (base58, from
+            // jdc-config.toml, surfaced via structured metrics), falling back to a
+            // previously-cached JDC key. It must NEVER fall back to the mint's ecash
+            // pubkey (wallet_state.node_info.authority_pubkey) — that is a secp256k1
+            // ecash mint key (hex, 33 bytes), cryptographically unrelated to the SV2
+            // authority key, and embedding it in a pairing invitation is wrong. When
+            // the JDC key is unavailable (JDC not running locally / managed remotely),
+            // this stays None so no invitation is generated with a bogus key.
             let authority_pubkey = self
                 .structured_metrics
                 .get(&ServiceId::Jdc)
                 .and_then(|m| m.authority_pubkey.clone())
-                .or_else(|| {
-                    self.wallet_state
-                        .node_info
-                        .as_ref()
-                        .and_then(|info| {
-                            if info.authority_pubkey.is_empty() {
-                                None
-                            } else {
-                                Some(info.authority_pubkey.clone())
-                            }
-                        })
-                })
                 .or_else(|| self.connections_state.authority_pubkey.clone());
 
             // Update cached state
@@ -215,7 +215,9 @@ impl EhashGui {
                 None => {
                     ui.colored_label(
                         egui::Color32::from_rgb(158, 158, 158),
-                        "Not available - start Mint to detect authority key",
+                        "JDC authority key unavailable (JDC not running locally / \
+                         managed remotely). The SV2 authority key comes only from a \
+                         locally-running JDC; the mint ecash pubkey is not usable here.",
                     );
                 }
             }
@@ -370,11 +372,14 @@ impl EhashGui {
     }
 }
 
-/// Read the translator's downstream stratum address from its config file.
+/// Parse the translator's downstream stratum config (`downstream_address` and
+/// `downstream_port`) from `~/.local/share/ehash-translator/tproxy-config.toml`.
 ///
-/// Looks for `~/.local/share/ehash-translator/tproxy-config.toml` and parses
-/// `downstream_address` and `downstream_port` to produce a `stratum+tcp://` URI.
-fn read_translator_downstream_address() -> Option<String> {
+/// Returns `None` if the config file is missing or unreadable; otherwise
+/// `Some((address, port))` where either field may be `None` if that key is
+/// absent. NOTE: this file is LOCAL, so it only describes a locally-running
+/// translator.
+fn read_translator_downstream_config() -> Option<(Option<String>, Option<u16>)> {
     let home = std::env::var("HOME").ok()?;
     let config_path = PathBuf::from(&home).join(".local/share/ehash-translator/tproxy-config.toml");
     let contents = std::fs::read_to_string(&config_path).ok()?;
@@ -401,6 +406,51 @@ fn read_translator_downstream_address() -> Option<String> {
             }
         }
     }
+
+    Some((address, port))
+}
+
+/// Extract the host portion of an SSH destination like `user@host` or `host`,
+/// stripping any `user@` prefix so it can be used as a stratum host.
+fn ssh_host_only(remote_host: &str) -> &str {
+    remote_host.rsplit('@').next().unwrap_or(remote_host)
+}
+
+/// Build the miner-facing stratum connect address, aware of whether the
+/// translator is managed on the remote host.
+///
+/// - Local translator: use the local config's `downstream_address`/port, falling
+///   back to the local hostname when bound to `0.0.0.0`.
+/// - Remote translator: the miner-facing endpoint is on the REMOTE box, so the
+///   HOST must be `config.remote_host` (never the local hostname). The port comes
+///   from the translator config if that config happens to be known locally,
+///   otherwise the default `3333`.
+fn read_translator_downstream_address(
+    translator_remote: bool,
+    remote_host: Option<&str>,
+) -> Option<String> {
+    if translator_remote {
+        // The downstream config file is local-only; for a remote translator we
+        // cannot trust a local hostname. Advertise the remote host address.
+        let port = read_translator_downstream_config()
+            .and_then(|(_addr, port)| port)
+            .unwrap_or(3333);
+        return match remote_host {
+            Some(host) => Some(format!(
+                "stratum+tcp://{}:{} (remote translator — connect to remote host)",
+                ssh_host_only(host),
+                port
+            )),
+            None => Some(
+                "Translator is managed remotely, but no remote host is configured. \
+                 Set config.remote_host to advertise the miner-connect address."
+                    .to_string(),
+            ),
+        };
+    }
+
+    // No local config file at all ⇒ nothing to advertise for a local translator.
+    let (address, port) = read_translator_downstream_config()?;
 
     let host = address.unwrap_or_else(|| "0.0.0.0".to_string());
     let port = port.unwrap_or(3333);

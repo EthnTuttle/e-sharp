@@ -66,6 +66,9 @@ pub enum ServiceState {
     Running,
     Stopping,
     Failed(String),
+    /// Remote host is offline or the SSH transport errored — we cannot
+    /// determine or control this (remote) service. Distinct from Stopped.
+    Unreachable,
 }
 
 impl ServiceState {

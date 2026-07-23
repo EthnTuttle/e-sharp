@@ -15,9 +15,11 @@ use std::time::Duration;
 
 use eframe::egui;
 use serde::Deserialize;
+use tokio::sync::watch;
 use tracing::debug;
 
 use crate::channels::Event;
+use crate::supervisor::endpoints::{BitcoindTarget, CookieSource, Endpoints};
 use crate::types::ServiceId;
 
 /// Poll interval for structured metrics.
@@ -261,9 +263,13 @@ fn parse_mint_listen_url(toml_content: &str) -> Option<String> {
 // Poller task
 // ---------------------------------------------------------------------------
 
-/// Main poller task. Spawned alongside the supervisor; runs until the process exits.
+/// Main poller task. Spawned alongside the supervisor; runs until the process
+/// exits. Targets are read from a `watch<Endpoints>` snapshot the supervisor
+/// publishes — a `None` endpoint means "unavailable", and the poller emits a
+/// cleared `ServiceMetrics` for it so the HUD blanks instead of showing stale
+/// (or, worse, a local daemon's) data.
 pub async fn metrics_poller_task(
-    config: PollerConfig,
+    ep_rx: watch::Receiver<Endpoints>,
     event_tx: Sender<Event>,
     ctx: egui::Context,
 ) {
@@ -278,36 +284,38 @@ pub async fn metrics_poller_task(
     loop {
         interval.tick().await;
 
+        let ep = ep_rx.borrow().clone();
+
         let mut metrics_map: StructuredMetricsMap = HashMap::new();
 
-        // Poll all services concurrently.
+        // Poll all services concurrently. Each takes an Option endpoint and
+        // yields None when unavailable.
         let (bitcoind_result, translator_result, jdc_result, mint_result) = tokio::join!(
-            poll_bitcoind(&client, &config),
-            poll_sv2_monitoring(&client, config.translator_monitoring_port),
-            poll_sv2_monitoring(&client, config.jdc_monitoring_port),
-            poll_mint(&client, &config),
+            poll_bitcoind(&client, ep.bitcoind.as_ref()),
+            poll_sv2_monitoring(&client, ep.translator_monitoring),
+            poll_sv2_monitoring(&client, ep.jdc_monitoring),
+            poll_mint(&client, ep.mint_url.as_deref()),
         );
 
-        if let Some(m) = bitcoind_result {
-            metrics_map.insert(ServiceId::Bitcoind, m);
-        }
-        if let Some(m) = translator_result {
-            metrics_map.insert(ServiceId::Translator, m);
-        }
-        if let Some(mut m) = jdc_result {
-            if m.authority_pubkey.is_none() {
-                m.authority_pubkey = config.jdc_authority_pubkey.clone();
-            }
-            metrics_map.insert(ServiceId::Jdc, m);
-        }
-        if let Some(m) = mint_result {
-            metrics_map.insert(ServiceId::EhashMint, m);
-        }
+        // For each service, insert real metrics if we got them, else a cleared
+        // default so the HUD stops showing stale values.
+        metrics_map.insert(ServiceId::Bitcoind, bitcoind_result.unwrap_or_default());
+        metrics_map.insert(
+            ServiceId::Translator,
+            translator_result.unwrap_or_default(),
+        );
 
-        if !metrics_map.is_empty() {
-            let _ = event_tx.send(Event::StructuredMetrics(metrics_map));
-            ctx.request_repaint();
+        let mut jdc = jdc_result.unwrap_or_default();
+        if jdc.authority_pubkey.is_none() {
+            jdc.authority_pubkey = ep.jdc_authority_pubkey.clone();
         }
+        metrics_map.insert(ServiceId::Jdc, jdc);
+
+        metrics_map.insert(ServiceId::EhashMint, mint_result.unwrap_or_default());
+
+        // Always emit: cleared entries must reach the UI to blank stale HUDs.
+        let _ = event_tx.send(Event::StructuredMetrics(metrics_map));
+        ctx.request_repaint();
     }
 }
 
@@ -337,24 +345,27 @@ struct NetworkInfoResult {
     connections: u32,
 }
 
-async fn poll_bitcoind(client: &reqwest::Client, config: &PollerConfig) -> Option<ServiceMetrics> {
-    let url = config.bitcoind_rpc_url.as_deref()?;
+async fn poll_bitcoind(
+    client: &reqwest::Client,
+    target: Option<&BitcoindTarget>,
+) -> Option<ServiceMetrics> {
+    let target = target?;
+    let url = target.url.as_str();
 
-    // Build auth header from cookie file
-    let auth = if let Some(cookie_path) = &config.bitcoind_cookie_path {
-        match std::fs::read_to_string(cookie_path) {
-            Ok(cookie) => {
-                let cookie = cookie.trim();
-                if let Some((user, pass)) = cookie.split_once(':') {
-                    Some((user.to_string(), pass.to_string()))
-                } else {
-                    None
-                }
-            }
+    // Resolve auth: a local cookie file is read here; an inline cookie (e.g.
+    // fetched from the remote host over SSH) is used directly. Empty ⇒ no auth.
+    let auth = match &target.cookie {
+        CookieSource::LocalPath(cookie_path) => match std::fs::read_to_string(cookie_path) {
+            Ok(cookie) => cookie
+                .trim()
+                .split_once(':')
+                .map(|(u, p)| (u.to_string(), p.to_string())),
             Err(_) => None,
-        }
-    } else {
-        None
+        },
+        CookieSource::Inline(cookie) => cookie
+            .trim()
+            .split_once(':')
+            .map(|(u, p)| (u.to_string(), p.to_string())),
     };
 
     // getblockchaininfo
@@ -422,49 +433,99 @@ async fn poll_bitcoind(client: &reqwest::Client, config: &PollerConfig) -> Optio
 // SV2 monitoring polling (shared by JDC and Translator)
 // ---------------------------------------------------------------------------
 
-/// Response from GET /api/v1/global
+/// Response from GET /api/v1/global.
+///
+/// Mirrors the monitoring API's `GlobalInfo` (stratum-apps
+/// `monitoring/mod.rs`): `server`/`sv2_clients`/`sv1_clients` are each
+/// omitted (JSON `null`) when that monitoring source isn't enabled — Pool/JDC
+/// emit `server` + `sv2_clients`; tProxy/Translator emit `server` +
+/// `sv1_clients`.
 #[derive(Deserialize, Default)]
 struct Sv2GlobalResponse {
     #[serde(default)]
     server: Option<Sv2ServerSummary>,
-    #[serde(default, alias = "sv2_clients")]
-    clients: Option<Sv2ClientsSummary>,
+    #[serde(default)]
+    sv2_clients: Option<Sv2ClientsSummary>,
+    #[serde(default)]
+    sv1_clients: Option<Sv1ClientsSummary>,
     #[serde(default)]
     uptime_secs: Option<u64>,
 }
 
+/// Server (upstream) summary — matches monitoring `ServerSummary`.
+///
+/// The API exposes NO "connected" flag and NO share/block counters here; those
+/// counters live per-channel at `/api/v1/server/channels` (see
+/// `Sv2ServerChannelsResponse`). Upstream health is derived from `total_channels`.
 #[derive(Deserialize, Default)]
 struct Sv2ServerSummary {
     #[serde(default)]
-    connected: Option<bool>,
-    #[serde(default, alias = "total_hashrate")]
-    hashrate_total: Option<f64>,
+    total_channels: u32,
     #[serde(default)]
-    shares_accepted_total: Option<u64>,
+    total_hashrate: f64,
+}
+
+/// Sv2 downstream clients summary — matches monitoring `Sv2ClientsSummary`.
+#[derive(Deserialize, Default)]
+struct Sv2ClientsSummary {
     #[serde(default)]
-    blocks_found_total: Option<u64>,
+    total_clients: u32,
+    #[serde(default)]
+    total_hashrate: f64,
+}
+
+/// Sv1 downstream clients summary (tProxy/Translator) — matches monitoring
+/// `Sv1ClientsSummary`.
+#[derive(Deserialize, Default)]
+struct Sv1ClientsSummary {
+    #[serde(default)]
+    total_clients: u32,
+    #[serde(default)]
+    total_hashrate: f64,
+}
+
+/// Response from GET /api/v1/server/channels (paginated).
+///
+/// The global summary has no share/block totals, so we read them from the
+/// per-channel endpoint and aggregate across the upstream server channels.
+/// Both `ServerExtendedChannelInfo` and `ServerStandardChannelInfo` carry
+/// `shares_submitted` and `blocks_found`, so one struct deserializes both arrays.
+#[derive(Deserialize, Default)]
+struct Sv2ServerChannelsResponse {
+    #[serde(default)]
+    extended_channels: Vec<Sv2ServerChannelInfo>,
+    #[serde(default)]
+    standard_channels: Vec<Sv2ServerChannelInfo>,
 }
 
 #[derive(Deserialize, Default)]
-struct Sv2ClientsSummary {
-    #[serde(default, alias = "total_clients")]
-    total: Option<u32>,
-    #[serde(default, alias = "total_hashrate")]
-    hashrate_total: Option<f64>,
+struct Sv2ServerChannelInfo {
+    #[serde(default)]
+    shares_submitted: u64,
+    #[serde(default)]
+    blocks_found: u64,
 }
 
 async fn poll_sv2_monitoring(
     client: &reqwest::Client,
-    port: u16,
+    port: Option<u16>,
 ) -> Option<ServiceMetrics> {
+    let port = port?;
     let base = format!("http://127.0.0.1:{}", port);
 
-    let (global_result, iroh_result) = tokio::join!(
+    let (global_result, channels_result, iroh_result) = tokio::join!(
         poll_sv2_global(client, &base),
+        poll_sv2_server_channels(client, &base),
         poll_sv2_iroh(client, &base),
     );
 
     let mut metrics = global_result?;
+    if let Some((shares_submitted, blocks_found)) = channels_result {
+        // The HUD labels this "Shares Submitted"; map to the (upstream)
+        // shares this role has submitted to the pool/JDS.
+        metrics.shares_accepted = Some(shares_submitted);
+        metrics.blocks_found = Some(blocks_found);
+    }
     if let Some(node_id) = iroh_result {
         metrics.iroh_node_id = Some(node_id);
     }
@@ -494,21 +555,62 @@ async fn poll_sv2_global(client: &reqwest::Client, base: &str) -> Option<Service
         }
     };
 
-    let server = global.server.unwrap_or_default();
-    let clients = global.clients.unwrap_or_default();
+    // Hashrate: prefer the upstream server total, else downstream (sv2 or sv1).
+    let hashrate = global
+        .server
+        .as_ref()
+        .map(|s| s.total_hashrate)
+        .or_else(|| global.sv2_clients.as_ref().map(|c| c.total_hashrate))
+        .or_else(|| global.sv1_clients.as_ref().map(|c| c.total_hashrate));
 
-    let hashrate = server.hashrate_total.or(clients.hashrate_total);
-    let connected_miners = clients.total;
+    // Downstream miners: Sv2 clients (Pool/JDC) or Sv1 clients (tProxy/Translator).
+    let connected_miners = global
+        .sv2_clients
+        .as_ref()
+        .map(|c| c.total_clients)
+        .or_else(|| global.sv1_clients.as_ref().map(|c| c.total_clients));
+
+    // No "connected" flag exists in the API; treat "at least one channel open
+    // with the upstream server" as connected. `None` (no server monitoring)
+    // leaves the field to the log-scraping fallback.
+    let upstream_connected = global.server.as_ref().map(|s| s.total_channels > 0);
 
     Some(ServiceMetrics {
         connected_miners,
-        shares_accepted: server.shares_accepted_total,
         hashrate,
-        upstream_connected: server.connected,
-        blocks_found: server.blocks_found_total,
+        upstream_connected,
         uptime_secs: global.uptime_secs,
         ..Default::default()
     })
+}
+
+/// Aggregate `(shares_submitted, blocks_found)` across all upstream server
+/// channels. Returns `None` when the server endpoint is unavailable (e.g. 404
+/// because server monitoring isn't enabled), leaving those HUD cells to fall
+/// back to log scraping instead of showing a misleading zero.
+async fn poll_sv2_server_channels(client: &reqwest::Client, base: &str) -> Option<(u64, u64)> {
+    // Request the max page size so a single call covers all upstream channels
+    // (an upstream connection has very few — typically one).
+    let url = format!("{}/api/v1/server/channels?limit=100", base);
+
+    let resp = match client.get(&url).send().await {
+        Ok(r) if r.status().is_success() => r,
+        Ok(_) | Err(_) => return None,
+    };
+
+    let body: Sv2ServerChannelsResponse = resp.json().await.ok()?;
+
+    let mut shares_submitted = 0u64;
+    let mut blocks_found = 0u64;
+    for ch in body
+        .extended_channels
+        .iter()
+        .chain(body.standard_channels.iter())
+    {
+        shares_submitted += ch.shares_submitted;
+        blocks_found += ch.blocks_found;
+    }
+    Some((shares_submitted, blocks_found))
 }
 
 async fn poll_sv2_iroh(client: &reqwest::Client, base: &str) -> Option<String> {
@@ -527,8 +629,8 @@ async fn poll_sv2_iroh(client: &reqwest::Client, base: &str) -> Option<String> {
 // ehash-mint polling (lightweight — just keyset count from /v1/keysets/lifecycle)
 // ---------------------------------------------------------------------------
 
-async fn poll_mint(client: &reqwest::Client, config: &PollerConfig) -> Option<ServiceMetrics> {
-    let base = config.mint_url.as_deref()?;
+async fn poll_mint(client: &reqwest::Client, mint_url: Option<&str>) -> Option<ServiceMetrics> {
+    let base = mint_url?;
 
     let (keysets_result, iroh_result) = tokio::join!(
         poll_mint_keysets(client, base),

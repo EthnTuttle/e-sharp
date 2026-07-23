@@ -205,10 +205,19 @@ impl EhashGui {
                     ui.add_space(8.0);
                 }
 
-                // LDK balances from node_info
+                // LDK balances from node_info. When the LDK endpoint is
+                // unreachable the balances are unknown, not zero — show a notice
+                // instead of a misleading "0 sats".
                 if let Some(ref info) = ws.node_info {
                     ui.strong("LDK Balances");
                     ui.add_space(4.0);
+                    if !info.ldk_reachable {
+                        ui.label(
+                            egui::RichText::new("unavailable (LDK endpoint unreachable)")
+                                .italics()
+                                .weak(),
+                        );
+                    } else {
                     egui::Grid::new("wallet_ldk_grid")
                         .num_columns(2)
                         .spacing([16.0, 4.0])
@@ -256,6 +265,7 @@ impl EhashGui {
                                 );
                             });
                         });
+                    }
                 }
             });
     }

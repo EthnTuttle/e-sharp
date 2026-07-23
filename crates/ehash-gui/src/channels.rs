@@ -171,6 +171,9 @@ pub enum Command {
     StopAll,
     RestartService(ServiceId),
     SaveShutdownState,
+    /// Config was reloaded from disk; supervisor re-derives topology (remote_host,
+    /// remote_services) and re-runs detection under the new placement.
+    ConfigChanged(AppConfig),
 
     // Wizard commands
     RunSetupDetection,
@@ -208,6 +211,8 @@ pub enum Event {
     Error { msg: String },
     ResourceUpdate { service: ServiceId, stats: ProcessStats },
     ConfigReloaded(AppConfig),
+    /// Reachability of the remote SSH host changed (edge-debounced by the supervisor).
+    RemoteHostHealth { host: String, reachable: bool },
     SetupDetection {
         mint_unit: UnitFileState,
         translator_unit: UnitFileState,
@@ -277,6 +282,10 @@ pub struct NodeInfo {
     pub ldk_channels: Vec<ChannelInfo>,
     pub ldk_onchain_balance_sats: u64,
     pub ldk_ln_balance_sats: u64,
+    /// Whether the LDK admin endpoint was actually reachable this refresh. When
+    /// false the balances/channels above are UNKNOWN (tunnel down / endpoint
+    /// error), not genuinely zero — the UI must show "unavailable", not "0 sats".
+    pub ldk_reachable: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -400,6 +409,10 @@ pub struct PaymentsState {
     pub page: u32,
     pub total_count: usize,
     pub loading: bool,
+    /// True once a fetch has *completed* (even with zero results). Distinguishes
+    /// "never fetched" from "fetched, empty" so the view auto-fetches exactly
+    /// once instead of busy-looping every frame while the list is empty.
+    pub loaded: bool,
 }
 
 #[derive(Debug, Clone)]

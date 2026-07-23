@@ -45,28 +45,35 @@ impl EhashGui {
 
                 let total_capacity: u64 = info.ldk_channels.iter().map(|c| c.capacity_sats).sum();
 
+                // When the LDK admin endpoint is unreachable (e.g. remote mint's
+                // tunnel down), balances are UNKNOWN — show "unavailable" rather
+                // than a definitive "0 sats" that reads as a drained node.
+                let balance_cell = |ui: &mut egui::Ui, sats: u64| {
+                    if info.ldk_reachable {
+                        ui.label(egui::RichText::new(format!("{} sats", sats)).monospace());
+                    } else {
+                        ui.label(
+                            egui::RichText::new("unavailable (LDK endpoint unreachable)")
+                                .italics()
+                                .weak(),
+                        );
+                    }
+                };
+
                 egui::Grid::new("ln_balance_grid")
                     .num_columns(2)
                     .spacing([24.0, 6.0])
                     .show(ui, |ui| {
                         ui.label(egui::RichText::new("On-chain balance:").strong());
-                        ui.label(
-                            egui::RichText::new(format!("{} sats", info.ldk_onchain_balance_sats))
-                                .monospace(),
-                        );
+                        balance_cell(ui, info.ldk_onchain_balance_sats);
                         ui.end_row();
 
                         ui.label(egui::RichText::new("Lightning balance:").strong());
-                        ui.label(
-                            egui::RichText::new(format!("{} sats", info.ldk_ln_balance_sats))
-                                .monospace(),
-                        );
+                        balance_cell(ui, info.ldk_ln_balance_sats);
                         ui.end_row();
 
                         ui.label(egui::RichText::new("Total capacity:").strong());
-                        ui.label(
-                            egui::RichText::new(format!("{} sats", total_capacity)).monospace(),
-                        );
+                        balance_cell(ui, total_capacity);
                         ui.end_row();
                     });
 

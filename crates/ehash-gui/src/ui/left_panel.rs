@@ -3,7 +3,7 @@ use eframe::egui;
 use crate::app::EhashGui;
 use crate::channels::Command;
 use crate::types::{ServiceId, ServiceState};
-use crate::ui::widgets::status_dot;
+use crate::ui::widgets::{status_dot, status_dot_raw};
 
 const TIER_LABELS: &[&str] = &[
     "Foundation",
@@ -21,6 +21,34 @@ impl EhashGui {
             .show(ctx, |ui| {
                 ui.heading("Services");
                 ui.separator();
+
+                // Remote host health line (only when a remote host is configured).
+                if self.config.has_remote_services() {
+                    let host = self
+                        .remote_host_name
+                        .as_deref()
+                        .or(self.config.remote_host.as_deref())
+                        .unwrap_or("remote");
+                    let (color, txt) = match self.remote_host_reachable {
+                        Some(true) => (
+                            egui::Color32::from_rgb(80, 200, 120),
+                            format!("{host} online"),
+                        ),
+                        Some(false) => (
+                            egui::Color32::from_rgb(244, 67, 54),
+                            format!("{host} OFFLINE"),
+                        ),
+                        None => (
+                            egui::Color32::from_rgb(158, 158, 158),
+                            format!("{host} \u{2026}"),
+                        ),
+                    };
+                    ui.horizontal(|ui| {
+                        status_dot_raw(ui, color);
+                        ui.colored_label(color, egui::RichText::new(txt).small());
+                    });
+                    ui.separator();
+                }
 
                 ui.horizontal(|ui| {
                     if ui.button("Start All").clicked() {
@@ -67,6 +95,18 @@ impl EhashGui {
                                 .clicked()
                             {
                                 self.selected_service = Some(*service);
+                            }
+                            // Ambient location badge: remote services get a host
+                            // chip, local services a faint "local" label.
+                            if let Some(host) = self.config.service_location(*service) {
+                                ui.label(
+                                    egui::RichText::new(host)
+                                        .small()
+                                        .color(egui::Color32::from_rgb(100, 180, 255)),
+                                )
+                                .on_hover_text("Managed on remote host via SSH");
+                            } else {
+                                ui.label(egui::RichText::new("local").small().weak());
                             }
                         });
 

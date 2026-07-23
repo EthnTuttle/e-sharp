@@ -6,7 +6,10 @@ use std::time::Duration;
 
 use eframe::egui;
 use tokio::sync::mpsc as tokio_mpsc;
+use tokio::sync::watch;
 use tracing::{debug, error, info, warn};
+
+use crate::supervisor::endpoints::Endpoints;
 
 use ehash_cli::{
     MintClient, TokenStore, select_proofs_for_amount, stored_proof_to_melt,
@@ -77,20 +80,23 @@ pub enum WalletCommand {
 /// Periodically polls the mint for keyset lifecycle info and reads the local
 /// token store to build a `WalletState`. Also handles melt commands.
 pub async fn wallet_task(
-    mint_url: String,
+    mut ep_rx: watch::Receiver<Endpoints>,
     event_tx: Sender<Event>,
     mut cmd_rx: tokio_mpsc::UnboundedReceiver<WalletCommand>,
     ctx: egui::Context,
 ) {
-    let client = MintClient::new(&mint_url);
-
-    // Derive LDK web port from mint URL (convention: mint_port + 2)
-    let ldk_web_port: u16 = mint_url
-        .rsplit(':')
-        .next()
-        .and_then(|p| p.trim_end_matches('/').parse::<u16>().ok())
-        .map(|p| p + 2)
-        .unwrap_or(8094);
+    // Effective mint client + LDK port, updated whenever the supervisor
+    // republishes endpoints. `None` means the mint is remote and its tunnel is
+    // down (or no mint configured) — we then serve local-token-store data only
+    // and refuse Lightning actions rather than hit a local daemon.
+    let build = |ep: &Endpoints| -> (Option<MintClient>, Option<u16>, Option<u16>) {
+        (
+            ep.mint_url.as_deref().map(MintClient::new),
+            ep.ldk_web_port,
+            ep.mint_http_display_port,
+        )
+    };
+    let (mut client, mut ldk_web_port, mut mint_http_display) = build(&ep_rx.borrow());
 
     // Determine the token store path from the wallet path
     let token_path = match wallet_path() {
@@ -107,8 +113,20 @@ pub async fn wallet_task(
 
     loop {
         tokio::select! {
+            res = ep_rx.changed() => {
+                if res.is_err() {
+                    // All senders dropped (supervisor gone) — exit instead of
+                    // hot-spinning on an immediately-ready Err.
+                    info!("Endpoints channel closed, exiting wallet task");
+                    return;
+                }
+                let (c, l, d) = build(&ep_rx.borrow());
+                client = c;
+                ldk_web_port = l;
+                mint_http_display = d;
+            }
             _ = poll_interval.tick() => {
-                let state = refresh_wallet_state(&client, &token_path).await;
+                let state = refresh_wallet_state(client.as_ref(), ldk_web_port, mint_http_display, &token_path).await;
                 let _ = event_tx.send(Event::WalletUpdate(state));
                 ctx.request_repaint();
             }
@@ -116,70 +134,121 @@ pub async fn wallet_task(
                 match cmd {
                     Some(WalletCommand::RefreshBalance) => {
                         debug!("Manual wallet refresh requested");
-                        let state = refresh_wallet_state(&client, &token_path).await;
+                        let state = refresh_wallet_state(client.as_ref(), ldk_web_port, mint_http_display, &token_path).await;
                         let _ = event_tx.send(Event::WalletUpdate(state));
                         ctx.request_repaint();
                     }
                     Some(WalletCommand::ExecuteMelt { keyset_id, amount, invoice }) => {
-                        info!(keyset_id = %keyset_id, amount, "Executing melt");
-                        handle_melt(&client, &token_path, &event_tx, &ctx, keyset_id, amount, invoice).await;
+                        match client.as_ref() {
+                            Some(c) => {
+                                info!(keyset_id = %keyset_id, amount, "Executing melt");
+                                handle_melt(c, ldk_web_port, mint_http_display, &token_path, &event_tx, &ctx, keyset_id, amount, invoice).await;
+                            }
+                            None => send_mint_unavailable(&event_tx, &ctx),
+                        }
                     }
                     Some(WalletCommand::ConnectPeer { node_id, address }) => {
-                        let result = handle_ldk_connect(ldk_web_port, &node_id, &address).await;
-                        send_ldk_result(&client, &token_path, &event_tx, &ctx, result).await;
+                        let result = match ldk_web_port {
+                            Some(p) => handle_ldk_connect(p, &node_id, &address).await,
+                            None => ldk_unavailable(),
+                        };
+                        send_ldk_result(client.as_ref(), ldk_web_port, mint_http_display, &token_path, &event_tx, &ctx, result).await;
                     }
                     Some(WalletCommand::OpenChannel { node_id, address, amount_sats, push_msat }) => {
-                        let result = handle_ldk_open(ldk_web_port, &node_id, &address, amount_sats, push_msat).await;
-                        send_ldk_result(&client, &token_path, &event_tx, &ctx, result).await;
+                        let result = match ldk_web_port {
+                            Some(p) => handle_ldk_open(p, &node_id, &address, amount_sats, push_msat).await,
+                            None => ldk_unavailable(),
+                        };
+                        send_ldk_result(client.as_ref(), ldk_web_port, mint_http_display, &token_path, &event_tx, &ctx, result).await;
                     }
                     Some(WalletCommand::CloseChannel { user_channel_id, counterparty_node_id, force }) => {
-                        let result = handle_ldk_close(ldk_web_port, &user_channel_id, &counterparty_node_id, force).await;
-                        send_ldk_result(&client, &token_path, &event_tx, &ctx, result).await;
+                        let result = match ldk_web_port {
+                            Some(p) => handle_ldk_close(p, &user_channel_id, &counterparty_node_id, force).await,
+                            None => ldk_unavailable(),
+                        };
+                        send_ldk_result(client.as_ref(), ldk_web_port, mint_http_display, &token_path, &event_tx, &ctx, result).await;
                     }
                     Some(WalletCommand::GetFundingAddress) => {
-                        let result = handle_ldk_get_address(ldk_web_port).await;
-                        send_ldk_result(&client, &token_path, &event_tx, &ctx, result).await;
+                        let result = match ldk_web_port {
+                            Some(p) => handle_ldk_get_address(p).await,
+                            None => ldk_unavailable(),
+                        };
+                        send_ldk_result(client.as_ref(), ldk_web_port, mint_http_display, &token_path, &event_tx, &ctx, result).await;
                     }
                     Some(WalletCommand::FetchPayments { filter, page }) => {
-                        let state = fetch_payments(ldk_web_port, filter, page).await;
+                        // Emit cleared state when the LDK endpoint is unavailable
+                        // so the panel blanks instead of showing stale data. Mark
+                        // it `loaded` regardless so the view's auto-fetch fires
+                        // once and does not busy-loop while the list stays empty.
+                        let state = match ldk_web_port {
+                            Some(p) => fetch_payments(p, filter, page).await,
+                            None => PaymentsState { filter, page, loaded: true, ..Default::default() },
+                        };
                         let _ = event_tx.send(Event::PaymentsUpdate(state));
                         ctx.request_repaint();
                     }
                     Some(WalletCommand::FetchPaymentsSummary) => {
-                        let summary = fetch_payments_summary(ldk_web_port).await;
+                        let summary = match ldk_web_port {
+                            Some(p) => fetch_payments_summary(p).await,
+                            None => None,
+                        };
                         let _ = event_tx.send(Event::PaymentsSummaryUpdate(summary));
                         ctx.request_repaint();
                     }
                     Some(WalletCommand::FetchLnurlStatus) => {
-                        let state = fetch_lnurl_status(ldk_web_port).await;
+                        let state = match ldk_web_port {
+                            Some(p) => fetch_lnurl_status(p).await,
+                            None => LnurlViewState::default(),
+                        };
                         let _ = event_tx.send(Event::LnurlUpdate(state));
                         ctx.request_repaint();
                     }
                     Some(WalletCommand::FetchLnurlInvoices) => {
-                        let invoices = fetch_lnurl_invoices(ldk_web_port).await;
+                        let invoices = match ldk_web_port {
+                            Some(p) => fetch_lnurl_invoices(p).await,
+                            None => Vec::new(),
+                        };
                         let _ = event_tx.send(Event::LnurlInvoicesUpdate(invoices));
                         ctx.request_repaint();
                     }
                     Some(WalletCommand::SendOnchain { address, amount_sats }) => {
-                        let result = handle_send_onchain(ldk_web_port, &address, amount_sats).await;
-                        send_ldk_result(&client, &token_path, &event_tx, &ctx, result).await;
+                        let result = match ldk_web_port {
+                            Some(p) => handle_send_onchain(p, &address, amount_sats).await,
+                            None => ldk_unavailable(),
+                        };
+                        send_ldk_result(client.as_ref(), ldk_web_port, mint_http_display, &token_path, &event_tx, &ctx, result).await;
                     }
                     Some(WalletCommand::FetchPeers) => {
-                        let peers = fetch_peers(ldk_web_port).await;
+                        let peers = match ldk_web_port {
+                            Some(p) => fetch_peers(p).await,
+                            None => Vec::new(),
+                        };
                         let _ = event_tx.send(Event::PeersUpdate(peers));
                         ctx.request_repaint();
                     }
                     Some(WalletCommand::BoltzGetInfo) => {
-                        handle_boltz_get_info(&client, &event_tx, &ctx).await;
+                        if let Some(c) = client.as_ref() {
+                            handle_boltz_get_info(c, &event_tx, &ctx).await;
+                        }
                     }
                     Some(WalletCommand::BoltzListSwaps) => {
-                        handle_boltz_list_swaps(&client, &event_tx, &ctx).await;
+                        if let Some(c) = client.as_ref() {
+                            handle_boltz_list_swaps(c, &event_tx, &ctx).await;
+                        }
                     }
                     Some(WalletCommand::BoltzCreateReverse { amount_sats }) => {
-                        handle_boltz_create_reverse(&client, &event_tx, &ctx, amount_sats).await;
+                        if let Some(c) = client.as_ref() {
+                            handle_boltz_create_reverse(c, &event_tx, &ctx, amount_sats).await;
+                        } else {
+                            send_mint_unavailable(&event_tx, &ctx);
+                        }
                     }
                     Some(WalletCommand::BoltzCreateSubmarine { invoice }) => {
-                        handle_boltz_create_submarine(&client, &event_tx, &ctx, &invoice).await;
+                        if let Some(c) = client.as_ref() {
+                            handle_boltz_create_submarine(c, &event_tx, &ctx, &invoice).await;
+                        } else {
+                            send_mint_unavailable(&event_tx, &ctx);
+                        }
                     }
                     None => {
                         // Channel closed, exit the task
@@ -192,8 +261,31 @@ pub async fn wallet_task(
     }
 }
 
+/// Error result for a Lightning action when the mint's LDK endpoint is
+/// unavailable (remote and its tunnel is down).
+fn ldk_unavailable() -> LdkActionResult {
+    LdkActionResult::Error("Lightning unavailable (remote mint tunnel down)".to_string())
+}
+
+/// Emit a Boltz error when the mint client is unavailable.
+fn send_mint_unavailable(event_tx: &Sender<Event>, ctx: &egui::Context) {
+    let _ = event_tx.send(Event::BoltzError(
+        "Mint unavailable (remote tunnel down)".to_string(),
+    ));
+    ctx.request_repaint();
+}
+
 /// Fetch current wallet state from the mint and local token store.
-async fn refresh_wallet_state(client: &MintClient, token_path: &PathBuf) -> WalletState {
+///
+/// When `client` is `None` (the mint is remote and its tunnel is down, or no
+/// mint is configured), we serve local-token-store balances only and leave mint-
+/// derived fields empty — never falling back to a local mint daemon.
+async fn refresh_wallet_state(
+    client: Option<&MintClient>,
+    ldk_web_port: Option<u16>,
+    mint_http_display: Option<u16>,
+    token_path: &PathBuf,
+) -> WalletState {
     // Load local token store
     let token_store = match TokenStore::load(token_path) {
         Ok(ts) => ts,
@@ -204,6 +296,18 @@ async fn refresh_wallet_state(client: &MintClient, token_path: &PathBuf) -> Wall
     };
 
     let total_balance = token_store.balance();
+
+    let Some(client) = client else {
+        // Mint endpoint unavailable: local balances only.
+        return WalletState {
+            total_balance,
+            keysets: build_keyset_balances_local(&token_store),
+            pending_melt: None,
+            tranche_config: None,
+            node_info: None,
+            ldk_action_result: None,
+        };
+    };
 
     // Try to get keyset lifecycle info from the mint
     let keysets = match client.get_keysets_lifecycle().await {
@@ -226,7 +330,7 @@ async fn refresh_wallet_state(client: &MintClient, token_path: &PathBuf) -> Wall
     };
 
     // Fetch node info (mint info + BOLT12 offer + LDK status)
-    let node_info = fetch_node_info(client).await;
+    let node_info = fetch_node_info(client, ldk_web_port, mint_http_display).await;
 
     WalletState {
         total_balance,
@@ -259,7 +363,15 @@ fn convert_tranche_config(resp: &TrancheConfigResponse) -> TrancheConfig {
 }
 
 /// Fetch node info from the mint's HTTP API.
-async fn fetch_node_info(client: &MintClient) -> Option<NodeInfo> {
+///
+/// `ldk_web_port` is the effective (possibly tunneled) LDK web port to query;
+/// `mint_http_display` is the mint's REAL HTTP port, used only for the display
+/// fields so the UI stays truthful even when the queries go over a tunnel port.
+async fn fetch_node_info(
+    client: &MintClient,
+    ldk_web_port: Option<u16>,
+    mint_http_display: Option<u16>,
+) -> Option<NodeInfo> {
     let base_url = client.base_url();
 
     // Fetch /v1/info for basic mint info
@@ -290,18 +402,18 @@ async fn fetch_node_info(client: &MintClient) -> Option<NodeInfo> {
         Err(_) => None,
     };
 
-    // Extract ports from the base URL
-    let http_port = base_url
-        .rsplit(':')
-        .next()
-        .and_then(|p| p.trim_end_matches('/').parse::<u16>().ok())
-        .unwrap_or(8092);
+    // Display ports use the REAL mint HTTP port (not the tunnel port), so the UI
+    // shows the operator's actual ports.
+    let http_port = mint_http_display.unwrap_or(8092);
     let sv2_port = http_port.wrapping_sub(1);
 
-    // Try to get LDK info from the web port (http_port + 2 by convention)
-    let ldk_web_port = http_port + 2;
-    let (ldk_node_id, ldk_channels, ldk_onchain_balance, ldk_ln_balance) =
-        fetch_ldk_info(ldk_web_port).await;
+    // Query LDK on the effective web port (tunnel or local); skip if unavailable.
+    let (ldk_reachable, ldk_node_id, ldk_channels, ldk_onchain_balance, ldk_ln_balance) =
+        match ldk_web_port {
+            Some(p) => fetch_ldk_info(p).await,
+            // LDK endpoint not available (remote tunnel down): balances UNKNOWN.
+            None => (false, None, Vec::new(), 0, 0),
+        };
 
     Some(NodeInfo {
         mint_name,
@@ -315,79 +427,111 @@ async fn fetch_node_info(client: &MintClient) -> Option<NodeInfo> {
         ldk_channels,
         ldk_onchain_balance_sats: ldk_onchain_balance,
         ldk_ln_balance_sats: ldk_ln_balance,
+        ldk_reachable,
     })
 }
 
 /// Attempt to fetch LDK node info from the web management port.
-async fn fetch_ldk_info(web_port: u16) -> (Option<String>, Vec<ChannelInfo>, u64, u64) {
+///
+/// Returns `(reachable, node_id, channels, onchain_sats, ln_sats)`. `reachable`
+/// is true only when the LDK admin API answered successfully at least once — the
+/// balances are meaningful only then; otherwise they are unknown, not zero.
+async fn fetch_ldk_info(web_port: u16) -> (bool, Option<String>, Vec<ChannelInfo>, u64, u64) {
     let base = format!("http://127.0.0.1:{}", web_port);
+    let client = reqwest::Client::new();
+    // `reachable` gates whether the displayed sat amounts are trustworthy. It is
+    // true ONLY if EVERY critical LDK endpoint answered successfully — so a
+    // partial failure (e.g. status OK but balance 500s during node startup, or
+    // channels unreachable) shows "unavailable" rather than a misleading "0 sats"
+    // / "0 channels" that reads as a drained node.
+    let mut reachable = true;
 
-    // Try /v1/ldk/info for node identity and on-chain balance
-    let (node_id, onchain_balance) = match reqwest::Client::new()
-        .get(format!("{}/v1/ldk/info", base))
+    // cdk-ldk-node GET /api/status -> { node_id, is_running, block_height, ... }
+    let node_id = match client
+        .get(format!("{}/api/status", base))
         .timeout(Duration::from_secs(2))
         .send()
         .await
     {
-        Ok(resp) => {
+        Ok(resp) if resp.status().is_success() => {
             let body: serde_json::Value = resp.json().await.unwrap_or_default();
-            let nid = body["node_id"].as_str().map(|s| s.to_string());
-            let balance = body["onchain_balance_sats"].as_u64().unwrap_or(0);
-            (nid, balance)
+            body["node_id"].as_str().map(|s| s.to_string())
         }
-        Err(_) => (None, 0),
+        _ => {
+            reachable = false;
+            None
+        }
     };
 
-    // Try /v1/ldk/channels for channel list
-    let (channels, ln_balance) = match reqwest::Client::new()
-        .get(format!("{}/v1/ldk/channels", base))
+    // cdk-ldk-node GET /api/wallet/balance ->
+    // { total_onchain_balance_sats, spendable_onchain_balance_sats, total_lightning_balance_sats }
+    let (onchain_balance, ln_balance) = match client
+        .get(format!("{}/api/wallet/balance", base))
         .timeout(Duration::from_secs(2))
         .send()
         .await
     {
-        Ok(resp) => {
+        Ok(resp) if resp.status().is_success() => {
             let body: serde_json::Value = resp.json().await.unwrap_or_default();
-            let arr = body["channels"].as_array().or_else(|| body.as_array());
-            let chans: Vec<ChannelInfo> = arr
-                .unwrap_or(&vec![])
-                .iter()
-                .map(|ch| ChannelInfo {
-                    user_channel_id: ch["user_channel_id"]
-                        .as_str()
-                        .unwrap_or("")
-                        .to_string(),
-                    channel_id: ch["channel_id"]
-                        .as_str()
-                        .unwrap_or("")
-                        .to_string(),
-                    peer_node_id: ch["counterparty_node_id"]
-                        .as_str()
-                        .or_else(|| ch["peer_node_id"].as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    capacity_sats: ch["capacity_sats"].as_u64().unwrap_or(0),
-                    local_balance_sats: ch["local_balance_msat"]
-                        .as_u64()
-                        .map(|m| m / 1000)
-                        .or_else(|| ch["local_balance_sats"].as_u64())
-                        .unwrap_or(0),
-                    remote_balance_sats: ch["inbound_capacity_msat"]
-                        .as_u64()
-                        .map(|m| m / 1000)
-                        .or_else(|| ch["remote_balance_sats"].as_u64())
-                        .unwrap_or(0),
-                    inbound_capacity_msat: ch["inbound_capacity_msat"].as_u64().unwrap_or(0),
-                    is_usable: ch["is_usable"].as_bool().unwrap_or(false),
-                    is_ready: ch["is_ready"].as_bool().unwrap_or(false),
+            let onchain = body["total_onchain_balance_sats"].as_u64().unwrap_or(0);
+            let ln = body["total_lightning_balance_sats"].as_u64().unwrap_or(0);
+            (onchain, ln)
+        }
+        _ => {
+            reachable = false;
+            (0, 0)
+        }
+    };
+
+    // cdk-ldk-node GET /api/channels -> { channels: [ ApiChannelInfo ] }.
+    // Fields: channel_value_sats, outbound_capacity_msat, inbound_capacity_msat,
+    // is_channel_ready (cdk names, distinct from the old /v1/ldk shape).
+    let channels = match client
+        .get(format!("{}/api/channels", base))
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            body["channels"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .map(|ch| {
+                            let outbound_msat =
+                                ch["outbound_capacity_msat"].as_u64().unwrap_or(0);
+                            let inbound_msat =
+                                ch["inbound_capacity_msat"].as_u64().unwrap_or(0);
+                            ChannelInfo {
+                                user_channel_id: ch["user_channel_id"]
+                                    .as_str()
+                                    .unwrap_or("")
+                                    .to_string(),
+                                channel_id: ch["channel_id"].as_str().unwrap_or("").to_string(),
+                                peer_node_id: ch["counterparty_node_id"]
+                                    .as_str()
+                                    .unwrap_or("")
+                                    .to_string(),
+                                capacity_sats: ch["channel_value_sats"].as_u64().unwrap_or(0),
+                                local_balance_sats: outbound_msat / 1000,
+                                remote_balance_sats: inbound_msat / 1000,
+                                inbound_capacity_msat: inbound_msat,
+                                is_usable: ch["is_usable"].as_bool().unwrap_or(false),
+                                is_ready: ch["is_channel_ready"].as_bool().unwrap_or(false),
+                            }
+                        })
+                        .collect()
                 })
-                .collect();
-            let total_local: u64 = chans.iter().map(|c| c.local_balance_sats).sum();
-            (chans, total_local)
+                .unwrap_or_default()
         }
-        Err(_) => (vec![], 0),
+        _ => {
+            reachable = false;
+            vec![]
+        }
     };
 
-    (node_id, channels, onchain_balance, ln_balance)
+    (reachable, node_id, channels, onchain_balance, ln_balance)
 }
 
 /// Build keyset balances by combining local token store with mint lifecycle data.
@@ -457,6 +601,8 @@ fn build_keyset_balances_local(token_store: &TokenStore) -> Vec<KeysetBalance> {
 /// Handle a melt command: create quote, select proofs, execute melt.
 async fn handle_melt(
     client: &MintClient,
+    ldk_web_port: Option<u16>,
+    mint_http_display: Option<u16>,
     token_path: &PathBuf,
     event_tx: &Sender<Event>,
     ctx: &egui::Context,
@@ -545,7 +691,9 @@ async fn handle_melt(
 
             // Refresh and send updated state
             let state = refresh_wallet_state(
-                client,
+                Some(client),
+                ldk_web_port,
+                mint_http_display,
                 token_path,
             ).await;
             let _ = event_tx.send(Event::WalletUpdate(state));
@@ -568,21 +716,25 @@ fn send_melt_error(event_tx: &Sender<Event>, ctx: &egui::Context, msg: &str) {
 
 /// Send an LDK action result + refreshed wallet state.
 async fn send_ldk_result(
-    client: &MintClient,
+    client: Option<&MintClient>,
+    ldk_web_port: Option<u16>,
+    mint_http_display: Option<u16>,
     token_path: &PathBuf,
     event_tx: &Sender<Event>,
     ctx: &egui::Context,
     result: LdkActionResult,
 ) {
-    let mut state = refresh_wallet_state(client, token_path).await;
+    let mut state =
+        refresh_wallet_state(client, ldk_web_port, mint_http_display, token_path).await;
     state.ldk_action_result = Some(result);
     let _ = event_tx.send(Event::WalletUpdate(state));
     ctx.request_repaint();
 }
 
 async fn handle_ldk_connect(web_port: u16, node_id: &str, address: &str) -> LdkActionResult {
-    let url = format!("http://127.0.0.1:{}/v1/ldk/peers/connect", web_port);
-    let body = serde_json::json!({ "node_id": node_id, "address": address });
+    let url = format!("http://127.0.0.1:{}/api/peers/connect", web_port);
+    // cdk-ldk-node expects a single "peer" field: "pubkey@host:port".
+    let body = serde_json::json!({ "peer": format!("{}@{}", node_id, address) });
 
     match reqwest::Client::new()
         .post(&url)
@@ -609,17 +761,37 @@ async fn handle_ldk_open(
     amount_sats: u64,
     push_msat: Option<u64>,
 ) -> LdkActionResult {
-    let url = format!("http://127.0.0.1:{}/v1/ldk/channels/open", web_port);
+    let client = reqwest::Client::new();
+    // cdk-ldk-node's /api/channels/open opens to an ALREADY-CONNECTED peer
+    // (it looks the address up from connected peers), so connect first.
+    let connect_url = format!("http://127.0.0.1:{}/api/peers/connect", web_port);
+    match client
+        .post(&connect_url)
+        .json(&serde_json::json!({ "peer": format!("{}@{}", node_id, address) }))
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {}
+        Ok(resp) => {
+            let text = resp.text().await.unwrap_or_default();
+            return LdkActionResult::Error(format!("Connect (for open) failed: {}", text));
+        }
+        Err(e) => {
+            return LdkActionResult::Error(format!("Connect (for open) failed: {}", e));
+        }
+    }
+
+    let url = format!("http://127.0.0.1:{}/api/channels/open", web_port);
     let mut body = serde_json::json!({
         "node_id": node_id,
-        "address": address,
         "amount_sats": amount_sats,
     });
     if let Some(push) = push_msat {
         body["push_msat"] = serde_json::json!(push);
     }
 
-    match reqwest::Client::new()
+    match client
         .post(&url)
         .json(&body)
         .timeout(Duration::from_secs(15))
@@ -643,7 +815,7 @@ async fn handle_ldk_close(
     counterparty_node_id: &str,
     force: bool,
 ) -> LdkActionResult {
-    let url = format!("http://127.0.0.1:{}/v1/ldk/channels/close", web_port);
+    let url = format!("http://127.0.0.1:{}/api/channels/close", web_port);
     let body = serde_json::json!({
         "user_channel_id": user_channel_id,
         "counterparty_node_id": counterparty_node_id,
@@ -670,7 +842,7 @@ async fn handle_ldk_close(
 }
 
 async fn handle_ldk_get_address(web_port: u16) -> LdkActionResult {
-    let url = format!("http://127.0.0.1:{}/v1/ldk/wallet/address", web_port);
+    let url = format!("http://127.0.0.1:{}/api/wallet/address", web_port);
 
     match reqwest::Client::new()
         .get(&url)
@@ -694,11 +866,20 @@ async fn handle_ldk_get_address(web_port: u16) -> LdkActionResult {
 // ─── Lightning View Fetch Functions ─────────────────────────────────────────
 
 async fn fetch_payments(web_port: u16, filter: PaymentFilter, page: u32) -> PaymentsState {
+    // cdk-ldk-node GET /api/payments?page=&per_page=&filter= (1-indexed page).
+    // Direction filters are applied SERVER-side (so rows and total_count agree);
+    // cdk has no status filter, so `Failed` is filtered client-side (its page
+    // count may then be approximate, which is acceptable for the rare view).
+    let server_filter = match filter {
+        PaymentFilter::Inbound => "incoming",
+        PaymentFilter::Outbound => "outgoing",
+        PaymentFilter::All | PaymentFilter::Failed => "all",
+    };
     let url = format!(
-        "http://127.0.0.1:{}/v1/ldk/payments?filter={}&page={}&per_page=25",
+        "http://127.0.0.1:{}/api/payments?page={}&per_page=25&filter={}",
         web_port,
-        filter.as_query(),
-        page
+        page + 1,
+        server_filter
     );
 
     match reqwest::Client::new()
@@ -709,18 +890,23 @@ async fn fetch_payments(web_port: u16, filter: PaymentFilter, page: u32) -> Paym
     {
         Ok(resp) if resp.status().is_success() => {
             let body: serde_json::Value = resp.json().await.unwrap_or_default();
-            let entries = body["payments"]
+            let entries: Vec<PaymentEntry> = body["payments"]
                 .as_array()
                 .unwrap_or(&vec![])
                 .iter()
                 .map(|p| PaymentEntry {
-                    payment_id: p["payment_id"].as_str().unwrap_or("").to_string(),
+                    payment_id: p["id"].as_str().unwrap_or("").to_string(),
                     direction: p["direction"].as_str().unwrap_or("").to_string(),
                     amount_msat: p["amount_msat"].as_u64(),
                     status: p["status"].as_str().unwrap_or("").to_string(),
-                    kind: p["kind"].as_str().unwrap_or("").to_string(),
+                    kind: String::new(), // cdk /api/payments does not expose a kind
                     timestamp: p["timestamp"].as_u64(),
                     payment_hash: p["payment_hash"].as_str().map(|s| s.to_string()),
+                })
+                // Direction is handled server-side; only Failed needs client filtering.
+                .filter(|e| match filter {
+                    PaymentFilter::Failed => e.status.eq_ignore_ascii_case("failed"),
+                    _ => true,
                 })
                 .collect();
             let total_count = body["total_count"].as_u64().unwrap_or(0) as usize;
@@ -732,6 +918,7 @@ async fn fetch_payments(web_port: u16, filter: PaymentFilter, page: u32) -> Paym
                 page,
                 total_count,
                 loading: false,
+                loaded: true,
             }
         }
         _ => PaymentsState {
@@ -741,12 +928,16 @@ async fn fetch_payments(web_port: u16, filter: PaymentFilter, page: u32) -> Paym
             page,
             total_count: 0,
             loading: false,
+            loaded: true,
         },
     }
 }
 
 async fn fetch_payments_summary(web_port: u16) -> Option<PaymentsSummary> {
-    let url = format!("http://127.0.0.1:{}/v1/ldk/payments/summary", web_port);
+    // cdk-ldk-node GET /api/payments/summary ->
+    // { total_sent_sats, total_received_sats, count }. It has no 24h split, so
+    // those fields are reported 0 (all-time totals are converted sats->msat).
+    let url = format!("http://127.0.0.1:{}/api/payments/summary", web_port);
 
     match reqwest::Client::new()
         .get(&url)
@@ -756,12 +947,14 @@ async fn fetch_payments_summary(web_port: u16) -> Option<PaymentsSummary> {
     {
         Ok(resp) if resp.status().is_success() => {
             let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            let sent_sats = body["total_sent_sats"].as_u64().unwrap_or(0);
+            let received_sats = body["total_received_sats"].as_u64().unwrap_or(0);
             Some(PaymentsSummary {
-                inbound_24h_msat: body["inbound_24h_msat"].as_u64().unwrap_or(0),
-                outbound_24h_msat: body["outbound_24h_msat"].as_u64().unwrap_or(0),
-                total_inbound_msat: body["total_inbound_msat"].as_u64().unwrap_or(0),
-                total_outbound_msat: body["total_outbound_msat"].as_u64().unwrap_or(0),
-                total_count: body["total_count"].as_u64().unwrap_or(0) as usize,
+                inbound_24h_msat: 0,
+                outbound_24h_msat: 0,
+                total_inbound_msat: received_sats.saturating_mul(1000),
+                total_outbound_msat: sent_sats.saturating_mul(1000),
+                total_count: body["count"].as_u64().unwrap_or(0) as usize,
             })
         }
         _ => None,
@@ -826,7 +1019,7 @@ async fn fetch_lnurl_invoices(web_port: u16) -> Vec<LnurlInvoiceEntry> {
 }
 
 async fn handle_send_onchain(web_port: u16, address: &str, amount_sats: u64) -> LdkActionResult {
-    let url = format!("http://127.0.0.1:{}/v1/ldk/wallet/send", web_port);
+    let url = format!("http://127.0.0.1:{}/api/wallet/send", web_port);
     let body = serde_json::json!({ "address": address, "amount_sats": amount_sats });
 
     match reqwest::Client::new()
@@ -837,7 +1030,17 @@ async fn handle_send_onchain(web_port: u16, address: &str, amount_sats: u64) -> 
         .await
     {
         Ok(resp) if resp.status().is_success() => {
-            LdkActionResult::Success(format!("Sent {} sats on-chain", amount_sats))
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            let txid = body["txid"].as_str().unwrap_or("");
+            if txid.is_empty() {
+                LdkActionResult::Success(format!("Sent {} sats on-chain", amount_sats))
+            } else {
+                LdkActionResult::Success(format!(
+                    "Sent {} sats on-chain (txid {}…)",
+                    amount_sats,
+                    &txid[..txid.len().min(12)]
+                ))
+            }
         }
         Ok(resp) => {
             let text = resp.text().await.unwrap_or_default();
@@ -848,7 +1051,8 @@ async fn handle_send_onchain(web_port: u16, address: &str, amount_sats: u64) -> 
 }
 
 async fn fetch_peers(web_port: u16) -> Vec<PeerInfo> {
-    let url = format!("http://127.0.0.1:{}/v1/ldk/peers", web_port);
+    // cdk-ldk-node GET /api/peers -> bare array [{ node_id, address, is_connected }].
+    let url = format!("http://127.0.0.1:{}/api/peers", web_port);
 
     match reqwest::Client::new()
         .get(&url)
@@ -858,8 +1062,8 @@ async fn fetch_peers(web_port: u16) -> Vec<PeerInfo> {
     {
         Ok(resp) if resp.status().is_success() => {
             let body: serde_json::Value = resp.json().await.unwrap_or_default();
-            body["peers"]
-                .as_array()
+            body.as_array()
+                .or_else(|| body["peers"].as_array())
                 .unwrap_or(&vec![])
                 .iter()
                 .map(|p| PeerInfo {

@@ -240,7 +240,19 @@ impl EhashGui {
         let stats = self.resource_stats.get(&service);
 
         // Start with log-parsed metrics as fallback, then overlay structured API data.
-        let mut metrics = DaemonMetrics::parse_from_logs(service, &self.log_buffer);
+        //
+        // For a REMOTE service whose host is currently unreachable, the log buffer
+        // holds stale lines tailed over SSH before the outage (and the cleared
+        // structured metrics — all None — cannot overwrite them). Showing those as
+        // if live would violate the blank-not-stale invariant, so we start from a
+        // blank slate and let only the (cleared) structured metrics populate it.
+        let remote_down =
+            self.config.is_remote(service) && self.remote_host_reachable == Some(false);
+        let mut metrics = if remote_down {
+            DaemonMetrics::default()
+        } else {
+            DaemonMetrics::parse_from_logs(service, &self.log_buffer)
+        };
         if let Some(structured) = self.structured_metrics.get(&service) {
             metrics.merge_structured(structured);
         }
@@ -252,6 +264,10 @@ impl EhashGui {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.heading(service.display_name());
+                    if let Some(host) = self.config.service_location(service) {
+                        // e.g. "JDC (Job Declarator) · bigdeal"
+                        ui.label(egui::RichText::new(format!("\u{00B7} {}", host)).weak());
+                    }
                     ui.add_space(8.0);
                     let (color, label) = state_badge(&state);
                     ui.colored_label(color, label);
@@ -349,6 +365,7 @@ fn state_badge(state: &ServiceState) -> (egui::Color32, &'static str) {
         ServiceState::Stopping => (egui::Color32::from_rgb(255, 200, 50), "STOPPING"),
         ServiceState::Building => (egui::Color32::from_rgb(100, 180, 255), "BUILDING"),
         ServiceState::Failed(_) => (egui::Color32::from_rgb(255, 80, 80), "FAILED"),
+        ServiceState::Unreachable => (egui::Color32::from_rgb(120, 120, 120), "UNREACHABLE"),
     }
 }
 
