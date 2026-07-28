@@ -14,8 +14,8 @@ async fn main() -> anyhow::Result<()> {
     // Handle subcommands that don't need the full daemon
     if let Some(command) = &args.command {
         match command {
-            Command::Keygen { json } => {
-                return run_keygen(*json);
+            Command::Keygen { json, base58 } => {
+                return run_keygen(*json, *base58);
             }
             Command::Mnemonic { json } => {
                 return run_mnemonic(*json);
@@ -56,7 +56,14 @@ async fn main() -> anyhow::Result<()> {
 }
 
 /// Generate a Noise NX keypair and print it.
-fn run_keygen(json: bool) -> anyhow::Result<()> {
+///
+/// With `base58 = false` the keys are hex-encoded (accepted only by the mint's
+/// own `[sv2]` config). With `base58 = true` they use the Sv2 `key_utils`
+/// Base58Check form — secret = `bs58 with_check(secret_bytes)`, public =
+/// `bs58 with_check([0x01, 0x00] ++ xonly32)` — which the JDC, translator, and
+/// pool require (the mint accepts either). See `ehash-gui`'s
+/// `generate_noise_keypair()` for the reference encoding.
+fn run_keygen(json: bool, base58: bool) -> anyhow::Result<()> {
     use secp256k1::{Keypair, Secp256k1};
 
     let secp = Secp256k1::new();
@@ -71,24 +78,53 @@ fn run_keygen(json: bool) -> anyhow::Result<()> {
     let kp = Keypair::from_secret_key(&secp, &secret_key);
     let (x_only_pk, _parity) = kp.x_only_public_key();
 
-    let secret_hex = hex::encode(secret_key.secret_bytes());
-    let public_hex = hex::encode(x_only_pk.serialize());
+    let (secret_str, public_str) = if base58 {
+        (
+            encode_secret_base58(&secret_key.secret_bytes()),
+            encode_pubkey_base58(&x_only_pk.serialize()),
+        )
+    } else {
+        (
+            hex::encode(secret_key.secret_bytes()),
+            hex::encode(x_only_pk.serialize()),
+        )
+    };
 
     if json {
         let output = serde_json::json!({
-            "authority_secret_key": secret_hex,
-            "authority_public_key": public_hex,
+            "authority_secret_key": secret_str,
+            "authority_public_key": public_str,
         });
         println!("{}", serde_json::to_string_pretty(&output)?);
     } else {
-        println!("# Sv2 Noise NX Authority Keypair");
+        let fmt = if base58 { "Base58Check" } else { "hex" };
+        println!("# Sv2 Noise NX Authority Keypair ({})", fmt);
         println!("# Paste these into your config.toml [sv2] section:");
         println!();
-        println!("authority_secret_key = \"{}\"", secret_hex);
-        println!("authority_public_key = \"{}\"", public_hex);
+        println!("authority_secret_key = \"{}\"", secret_str);
+        println!("authority_public_key = \"{}\"", public_str);
     }
 
     Ok(())
+}
+
+/// Encode a 32-byte secret key as Sv2 key_utils Base58Check (raw 32 bytes).
+fn encode_secret_base58(secret_bytes: &[u8; 32]) -> String {
+    bs58::encode(secret_bytes.as_slice())
+        .with_check()
+        .into_string()
+}
+
+/// Encode a 32-byte x-only public key as Sv2 key_utils Base58Check.
+///
+/// Layout is a 34-byte payload: `[version_lo=1, version_hi=0]` (LE u16 = 1)
+/// followed by the 32-byte x-only key — matching `Sv2Config::authority_public_key_bytes`.
+fn encode_pubkey_base58(xonly: &[u8; 32]) -> String {
+    let mut payload = Vec::with_capacity(34);
+    payload.push(1u8);
+    payload.push(0u8);
+    payload.extend_from_slice(xonly);
+    bs58::encode(payload).with_check().into_string()
 }
 
 /// Generate a fresh 24-word BIP39 mnemonic for the LDK node wallet and print it.
@@ -128,5 +164,41 @@ fn init_logging(args: &CliArgs) {
             .with(env_filter)
             .with(fmt::layer())
             .init();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{encode_pubkey_base58, encode_secret_base58};
+    use ehash_mint::config::Sv2Config;
+
+    /// The Base58Check pubkey we emit must decode via the exact path the mint
+    /// config uses (`Sv2Config::authority_public_key_bytes`) back to the same
+    /// 32-byte x-only key, and the secret must round-trip too.
+    #[test]
+    fn base58_keys_roundtrip_through_config_parser() {
+        let secret = [0x42u8; 32];
+        let xonly = [0x11u8; 32];
+
+        let cfg = Sv2Config {
+            listen_host: "0.0.0.0".to_string(),
+            listen_port: 34266,
+            authority_public_key: encode_pubkey_base58(&xonly),
+            authority_secret_key: encode_secret_base58(&secret),
+            max_connections: 1,
+            handshake_timeout_secs: 10,
+            min_difficulty_ratio: 1e-11,
+        };
+
+        assert_eq!(
+            cfg.authority_public_key_bytes().expect("pubkey decodes"),
+            xonly,
+            "emitted base58 pubkey must decode to the original x-only key"
+        );
+        assert_eq!(
+            cfg.authority_secret_key_bytes().expect("secret decodes"),
+            secret,
+            "emitted base58 secret must decode to the original 32 bytes"
+        );
     }
 }

@@ -40,6 +40,13 @@ pub enum Command {
         /// Output as JSON instead of human-readable text.
         #[arg(long)]
         json: bool,
+
+        /// Encode keys as Sv2 key_utils Base58Check instead of hex.
+        ///
+        /// Required for keys shared with the JDC / translator / pool, whose
+        /// configs only accept the Base58Check form. The mint accepts either.
+        #[arg(long)]
+        base58: bool,
     },
 
     /// Generate a fresh BIP39 mnemonic for the LDK Lightning node wallet.
