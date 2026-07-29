@@ -38,38 +38,56 @@ pub fn render_liquidity(
     // Compute capacity totals from channels or summary
     let (total_local, total_remote, total_capacity) = compute_totals(node_info, liquidity_summary);
 
-    // Capacity overview bar
-    render_capacity_bar(ui, total_local, total_remote, total_capacity);
-    ui.add_space(12.0);
+    // Wrap the whole tab in a vertical scroll area — this view is taller than the
+    // window on small screens, and the bare CentralPanel does not scroll, so the
+    // lower sections (LSP, Boltz, On-Chain Send) would otherwise be clipped and
+    // unreachable. Mirrors the Channels tab (channels.rs).
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        // Capacity overview bar
+        render_capacity_bar(ui, total_local, total_remote, total_capacity);
+        ui.add_space(12.0);
 
-    // Per-channel liquidity list
-    if let Some(info) = node_info {
-        if !info.ldk_channels.is_empty() {
-            render_channel_liquidity(ui, &info.ldk_channels);
-            ui.add_space(8.0);
+        // Per-channel liquidity list
+        if let Some(info) = node_info {
+            if !info.ldk_channels.is_empty() {
+                render_channel_liquidity(ui, &info.ldk_channels);
+                ui.add_space(8.0);
 
-            // Health warnings panel
-            render_health_warnings(ui, &info.ldk_channels);
-            ui.add_space(12.0);
+                // Health warnings panel
+                render_health_warnings(ui, &info.ldk_channels);
+                ui.add_space(12.0);
+            } else {
+                ui.label("No channels open.");
+                ui.add_space(12.0);
+            }
         } else {
-            ui.label("No channels open.");
+            ui.label("Node info unavailable.");
             ui.add_space(12.0);
         }
-    } else {
-        ui.label("Node info unavailable.");
+
+        // LSP Quick-Connect section
+        render_lsp_section(ui, ln_form, wallet_cmd_tx);
         ui.add_space(12.0);
-    }
 
-    // LSP Quick-Connect section
-    render_lsp_section(ui, ln_form);
-    ui.add_space(12.0);
+        // Boltz Swaps section
+        render_boltz_swaps(ui, boltz_state, wallet_cmd_tx);
+        ui.add_space(12.0);
 
-    // Boltz Swaps section
-    render_boltz_swaps(ui, boltz_state, wallet_cmd_tx);
-    ui.add_space(12.0);
+        // On-chain send form
+        render_onchain_send(ui, ln_form, wallet_cmd_tx);
 
-    // On-chain send form
-    render_onchain_send(ui, ln_form, wallet_cmd_tx);
+        // Action status feedback (e.g. LSP connect/open result). Rendered here so
+        // channel actions triggered from this tab are acknowledged on this tab.
+        if let Some(status) = &ln_form.action_status {
+            ui.add_space(8.0);
+            let color = if ln_form.action_is_error {
+                egui::Color32::from_rgb(255, 80, 80)
+            } else {
+                egui::Color32::from_rgb(80, 220, 80)
+            };
+            ui.colored_label(color, status);
+        }
+    });
 }
 
 fn compute_totals(
@@ -307,11 +325,26 @@ fn render_health_warnings(ui: &mut egui::Ui, channels: &[ChannelInfo]) {
     }
 }
 
-fn render_lsp_section(ui: &mut egui::Ui, ln_form: &mut LnManagementForm) {
+fn render_lsp_section(
+    ui: &mut egui::Ui,
+    ln_form: &mut LnManagementForm,
+    wallet_cmd_tx: &tokio_mpsc::UnboundedSender<WalletCommand>,
+) {
     egui::CollapsingHeader::new("LSP Quick-Connect")
-        .default_open(false)
+        .default_open(true)
         .show(ui, |ui| {
             ui.label("Pre-configured LSP nodes for easy channel opening:");
+            ui.add_space(4.0);
+
+            // Channel size for the quick-open. Reuses the shared open-channel amount
+            // field so the value is consistent with the Channels tab.
+            ui.horizontal(|ui| {
+                ui.label("Channel size (sats):");
+                ui.add(
+                    egui::TextEdit::singleline(&mut ln_form.open_amount_sats)
+                        .desired_width(120.0),
+                );
+            });
             ui.add_space(4.0);
 
             for (name, node_id, address) in KNOWN_LSPS {
@@ -326,8 +359,31 @@ fn render_lsp_section(ui: &mut egui::Ui, ln_form: &mut LnManagementForm) {
                         .on_hover_text(*node_id);
 
                     if ui.small_button("Connect + Open").clicked() {
-                        ln_form.open_node_id = node_id.to_string();
-                        ln_form.open_address = address.to_string();
+                        let amount_sats: u64 =
+                            ln_form.open_amount_sats.trim().parse().unwrap_or(0);
+                        if amount_sats > 0 {
+                            // Connect to the peer, then open the channel. Both commands
+                            // already have handlers in the wallet task.
+                            let _ = wallet_cmd_tx.send(WalletCommand::ConnectPeer {
+                                node_id: node_id.to_string(),
+                                address: address.to_string(),
+                            });
+                            let _ = wallet_cmd_tx.send(WalletCommand::OpenChannel {
+                                node_id: node_id.to_string(),
+                                address: address.to_string(),
+                                amount_sats,
+                                push_msat: None,
+                            });
+                            ln_form.action_status = Some(format!(
+                                "Connecting to {name} and opening a {} sat channel…",
+                                format_sats(amount_sats)
+                            ));
+                            ln_form.action_is_error = false;
+                        } else {
+                            ln_form.action_status =
+                                Some("Enter a channel size (sats) before connecting.".to_string());
+                            ln_form.action_is_error = true;
+                        }
                     }
                 });
             }
