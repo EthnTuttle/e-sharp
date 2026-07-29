@@ -2,9 +2,19 @@
 
 > Guides, official docs, blog posts, and industry reports.
 
-Last updated: 2026-06-21
+Last updated: 2026-07-29
 
 ## Contents
+
+### Tor / SOCKS5 Onion Dialing for LDK (2026-07-29)
+
+| File | Summary | Tags | Updated |
+|------|---------|------|---------|
+| [2026-07-29-ldk-server-tor-config](2026-07-29-ldk-server-tor-config.md) | ldk-server's official [tor] proxy_address: onion-only SOCKS5 routing + external hidden service inbound | ldk-server, tor, socks5, proxy | 2026-07-29 |
+| [2026-07-29-ldk-node-tor-issues-178-834](2026-07-29-ldk-node-tor-issues-178-834.md) | ldk-node has no native Tor (#178 open); #834 fork adds TorConfig but leaks HTTP over clearnet | ldk-node, tor, feature-request, fork | 2026-07-29 |
+| [2026-07-29-tokio-socks-and-net-tokio-seam](2026-07-29-tokio-socks-and-net-tokio-seam.md) | tokio-socks Socks5Stream remote resolution + lightning-net-tokio setup_outbound(std TcpStream) seam | tokio-socks, lightning-net-tokio, setup_outbound | 2026-07-29 |
+| [2026-07-29-bolt7-onion-addr-socks5-rfc1928](2026-07-29-bolt7-onion-addr-socks5-rfc1928.md) | BOLT #7 addr descriptor types, Tor v3 base32 encoding, SOCKS5 RFC 1928 ATYP 0x03 remote resolution | bolt7, onion-v3, socks5, rfc1928 | 2026-07-29 |
+| [2026-07-29-lightning-over-tor-reliability-critique](2026-07-29-lightning-over-tor-reliability-critique.md) | Pure-Tor reliability/latency/force-close risks; hybrid consensus; Tor hides only IP | tor, reliability, hybrid-mode, privacy | 2026-07-29 |
 
 ### egui Theming & Modern UI Patterns (2026-07-07)
 
@@ -267,3 +277,4 @@ Last updated: 2026-06-21
 - 2026-05-28 (round 3 / gap-closing): 12 articles ingested from the BIP-322/LUD-21/domain/glue/threshold paths
 - 2026-05-28 (round 2): 12 articles for the LNURL / Lightning Address research
 - 2026-05-27 (round 1): 20 articles for the initial deployment-tooling research
+- 2026-07-29: 5 articles for TOR-enabled Lightning node / ldk-node SOCKS5 onion dialing research (5 parallel agents)

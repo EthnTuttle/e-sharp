@@ -2,9 +2,16 @@
 
 > Bounded ideas, each explainable in 1-3 pages.
 
-Last updated: 2026-07-23
+Last updated: 2026-07-29
 
 ## Contents
+
+### Tor / SOCKS5 onion dialing for LDK (2026-07-29)
+
+| File | Summary | Tags | Updated |
+|------|---------|------|---------|
+| [ldk-node-socks5-onion-dialing](ldk-node-socks5-onion-dialing.md) | ldk-node 0.7 can't dial .onion (to_socket_addrs rejects OnionV3, no upstream SOCKS); vendored-fork patch dials via tokio-socks → setup_outbound in do_connect_peer | ldk-node, tor, socks5, setup_outbound, tokio-socks | 2026-07-29 |
+| [lightning-over-tor](lightning-over-tor.md) | Three modes (outbound/full/hybrid); pure-Tor reliability & force-close risks; Tor hides only node IP, not scid→UTXO/gossip/probing | tor, lightning, hybrid-mode, reliability, privacy | 2026-07-29 |
 
 ### LN node key backup — LDK & Core Lightning (2026-07-23)
 

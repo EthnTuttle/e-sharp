@@ -106,3 +106,6 @@
 
 ## [2026-07-23] research | "LDK and Core Lightning codebase methods for backing up LN node keys" → 5 agents (LDK seed/entropy, LDK channel-state/VSS, CLN hsm_secret/hsmtool, CLN backup plugins/recovery, contrarian), 5 sources ingested, 5 new articles compiled (1 topic + 4 concepts), 1 updated
 ## [2026-07-23] compile | 5 sources → topics/ln-node-key-backup + concepts/{ldk-key-and-seed-management, cln-hsm-secret-and-recovery, ldk-channel-state-persistence, cln-channel-state-backup, seed-backup-is-not-enough}; bidirectional See Also into stateful-data-backups-and-custody
+
+## [2026-07-29] research | "TOR enabled Lightning node" → 5 agents (ldk-node/LDK Tor support, LN-over-Tor best practices, BOLT7 onion+SOCKS5 protocol, Rust tokio-socks/arti, contrarian reliability/privacy), 5 sources ingested, 2 new concepts compiled
+## [2026-07-29] compile | 5 sources → concepts/{ldk-node-socks5-onion-dialing, lightning-over-tor}; supports the forks/ldk-node SOCKS5 patch (plan: sketch-the-socks5-patch)

@@ -56,6 +56,17 @@ pub struct LdkConfig {
     /// `create_ldk_node` refuses to start when the two disagree.
     #[serde(default)]
     pub mnemonic: Option<String>,
+
+    /// Optional SOCKS5 proxy address (e.g. `"127.0.0.1:9050"` for a local Tor
+    /// daemon) through which outbound connections to Tor v3 (`.onion`) peers are
+    /// dialed. Clearnet peers continue to dial directly.
+    ///
+    /// Required if you want to connect to or open channels with `.onion` peers —
+    /// without it, onion addresses are unreachable and the node refuses to start
+    /// when an onion listening/announcement address is configured. This is
+    /// outbound-dial only; it does not make the node reachable inbound over Tor.
+    #[serde(default)]
+    pub socks_proxy: Option<String>,
 }
 
 fn default_ldk_storage_dir() -> PathBuf {
@@ -94,6 +105,7 @@ impl Default for LdkConfig {
             fee_percent: default_fee_percent(),
             min_fee: default_min_fee(),
             mnemonic: None,
+            socks_proxy: None,
         }
     }
 }

@@ -21,6 +21,7 @@ members = [
 exclude = [
     "forks/sv2-apps/pool-apps/jd-server",
     "forks/cdk",
+    "forks/ldk-node",
 ]
 
 [workspace.package]
@@ -125,3 +126,9 @@ parsers_sv2 = { path = "forks/stratum/sv2/parsers-sv2" }
 handlers_sv2 = { path = "forks/stratum/sv2/handlers-sv2" }
 channels_sv2 = { path = "forks/stratum/sv2/channels-sv2" }
 stratum-core = { path = "forks/stratum/stratum-core" }
+
+# Vendored ldk-node fork: adds SOCKS5/Tor outbound dialing for .onion peers.
+# Upstream 0.7.0 has no Tor support (see ldk-node issue #178). Keep version at 0.7.x
+# so the ^0.7.0 requirement (ehash-mint, cdk workspace) is satisfied and the patch applies;
+# a bump to >=0.8.0 silently reverts to the registry crate.
+ldk-node = { path = "forks/ldk-node" }

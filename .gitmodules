@@ -14,3 +14,7 @@
 	path = forks/mujina
 	url = ssh://git@git.virginiafreedom.tech:2222/EthnTuttle/mujina.git
 	branch = main
+[submodule "forks/ldk-node"]
+	path = forks/ldk-node
+	url = ssh://git@git.virginiafreedom.tech:2222/EthnTuttle/ldk-node.git
+	branch = ehash-dev

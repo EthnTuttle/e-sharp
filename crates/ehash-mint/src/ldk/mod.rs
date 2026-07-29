@@ -179,6 +179,15 @@ pub fn create_ldk_node(
         info!("LDK node seed sourced from configured BIP39 mnemonic");
     }
 
+    // If a SOCKS5 proxy is configured, route outbound Tor (.onion) peer connections through it.
+    if let Some(ref proxy) = ldk_config.socks_proxy {
+        let proxy_addr: SocketAddr = proxy.parse().map_err(|e| {
+            Error::InvalidConfig(format!("Invalid LDK socks_proxy address '{}': {}", proxy, e))
+        })?;
+        builder = builder.with_socks_proxy(proxy_addr);
+        info!(proxy = %proxy_addr, "LDK Tor SOCKS5 proxy configured for onion peer dialing");
+    }
+
     let mut node = builder.build()
         .map_err(|e| Error::Ldk(format!("Failed to create LDK node: {}", e)))?;
     
