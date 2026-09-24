@@ -942,6 +942,12 @@ fn fetch_state(
 
 /// Core write: upsert base row, write state-specific row, clean stale rows.
 /// `update_only = true` uses UPDATE instead of INSERT OR REPLACE on the base row.
+///
+/// `total_issued_ehash` is written only when the row is first inserted. After
+/// that it changes solely through [`KeysetStore::record_issued`]'s atomic `+=`.
+/// Callers write lifecycles they read earlier, and share ingestion credits
+/// issuance concurrently from another task; writing the in-memory copy back
+/// would overwrite (and lose) any issuance committed in between.
 fn write_lifecycle(
     conn: &Connection,
     lc: &KeysetLifecycle,
@@ -953,15 +959,9 @@ fn write_lifecycle(
     if update_only {
         tx.execute(
             "UPDATE ehash_keysets
-             SET state = ?1, total_issued_ehash = ?2, tranche_index = ?3, notes = ?4
-             WHERE keyset_id = ?5",
-            params![
-                state_str,
-                lc.total_issued_ehash,
-                lc.tranche_index as u64,
-                lc.notes,
-                lc.keyset_id
-            ],
+             SET state = ?1, tranche_index = ?2, notes = ?3
+             WHERE keyset_id = ?4",
+            params![state_str, lc.tranche_index as u64, lc.notes, lc.keyset_id],
         )
         .map_err(StoreError::from_db)?;
     } else {
@@ -970,7 +970,6 @@ fn write_lifecycle(
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(keyset_id) DO UPDATE SET
                  state              = excluded.state,
-                 total_issued_ehash = excluded.total_issued_ehash,
                  tranche_index      = excluded.tranche_index,
                  notes              = excluded.notes",
             params![lc.keyset_id, state_str, lc.total_issued_ehash, lc.created_at, lc.tranche_index as u64, lc.notes],
@@ -1377,6 +1376,35 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(total, 1500);
+    }
+
+    /// Regression for the payout-zero lost update: a state transition written
+    /// from a stale read must not roll back issuance recorded after that read.
+    #[tokio::test]
+    async fn test_state_write_never_overwrites_issuance() {
+        let store = in_memory_store();
+        let id = "ks".to_string();
+        store
+            .upsert(KeysetLifecycle::new_active(id.clone(), 0))
+            .await
+            .unwrap();
+        store.record_issued(&id, 1000).await.unwrap();
+
+        // Snapshot, then a share lands before the snapshot is written back.
+        let mut snapshot = store.get(&id).await.unwrap();
+        store.record_issued(&id, 500).await.unwrap();
+
+        snapshot
+            .transition_to_calculating_block([0x01; 32], [0x02; 32], 10)
+            .unwrap();
+        store.update(snapshot.clone()).await.unwrap();
+        assert_eq!(store.get(&id).await.unwrap().total_issued_ehash, 1500);
+
+        // The upsert path behaves the same once the row exists.
+        store.upsert(snapshot).await.unwrap();
+        let loaded = store.get(&id).await.unwrap();
+        assert_eq!(loaded.total_issued_ehash, 1500);
+        assert_eq!(loaded.state.name(), "calculating");
     }
 
     #[tokio::test]
