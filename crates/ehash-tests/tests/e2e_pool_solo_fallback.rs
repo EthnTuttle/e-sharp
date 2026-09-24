@@ -6,8 +6,10 @@
 //! ## What the test verifies
 //!
 //! 1. Pool mode baseline: at least 3 `ehash.report.sent` events emitted to the
-//!    mint while the pool is healthy.
-//! 2. JDC detects pool failure and emits `"Fallback to solo mining mode"`.
+//!    mint while the pool is healthy, Job Declaration is active (the pool's
+//!    embedded JDS accepted a custom job) and the JDC has not fallen back.
+//! 2. After the pool is killed, the JDC logs the upstream drop and then a solo
+//!    fallback marker (`JDC_SOLO_FALLBACK_MARKERS`), both after the kill.
 //! 3. A restarted translator can reconnect post-fallback and the JDC processes
 //!    `OpenExtendedMiningChannel` against its solo downstream server.
 //! 4. Shares submitted by the post-fallback translator/miner are queued to the
@@ -25,7 +27,11 @@ use ehash_dev::config::DevConfig;
 use ehash_dev::env::DevEnvironment;
 use ehash_dev::services::translator::TranslatorService;
 use ehash_dev::services::Service;
-use ehash_tests::helpers::{init_tracing, start_mujina, test_wallet_with_hpub, wait_for_mint_api};
+use ehash_tests::helpers::{
+    assert_jdc_no_unexpected_fallback, init_tracing, log_offset, start_mujina,
+    test_wallet_with_hpub, wait_for_jdc_jd_active, wait_for_log_any_after, wait_for_mint_api,
+    JDC_SOLO_FALLBACK_MARKERS, JDC_UPSTREAM_DROPPED_MARKER,
+};
 use tokio::time::{sleep, timeout};
 use tracing::{info, warn};
 
@@ -110,61 +116,6 @@ async fn wait_for_log_event_count(
         }
         sleep(Duration::from_millis(500)).await;
     }
-}
-
-/// Wait for a plain-text string to appear anywhere in a log file.
-///
-/// Used for non-structured log lines such as `"Fallback to solo mining mode"`.
-async fn wait_for_log_contains(
-    log_path: &Path,
-    pattern: &str,
-    poll_timeout: Duration,
-) -> anyhow::Result<()> {
-    let start = std::time::Instant::now();
-    while start.elapsed() < poll_timeout {
-        if log_path.exists() {
-            let content = tokio::fs::read_to_string(log_path).await.unwrap_or_default();
-            if content.contains(pattern) {
-                return Ok(());
-            }
-        }
-        sleep(Duration::from_millis(200)).await;
-    }
-    anyhow::bail!(
-        "Timeout waiting for '{}' in {}",
-        pattern,
-        log_path.display()
-    )
-}
-
-/// Wait for a `target` plain-text substring to appear in a log file *after* a
-/// `marker` substring has already appeared.  Useful for asserting that an event
-/// fired post-fallback rather than during the pool-mode baseline.
-async fn wait_for_log_after_marker(
-    log_path: &Path,
-    marker: &str,
-    target: &str,
-    poll_timeout: Duration,
-) -> anyhow::Result<()> {
-    let start = std::time::Instant::now();
-    while start.elapsed() < poll_timeout {
-        if log_path.exists() {
-            let content = tokio::fs::read_to_string(log_path).await.unwrap_or_default();
-            if let Some(marker_pos) = content.find(marker) {
-                let tail = &content[marker_pos + marker.len()..];
-                if tail.contains(target) {
-                    return Ok(());
-                }
-            }
-        }
-        sleep(Duration::from_millis(200)).await;
-    }
-    anyhow::bail!(
-        "Timeout waiting for '{}' after marker '{}' in {}",
-        target,
-        marker,
-        log_path.display()
-    )
 }
 
 #[tokio::test]
@@ -255,6 +206,20 @@ async fn test_pool_solo_fallback() -> anyhow::Result<()> {
         };
         info!("Pool-mode baseline: {} reports sent", pre_fallback_sent_count);
 
+        // The baseline must really be pool mode: JD active and no early fallback.
+        let pool_mode_ok = async {
+            wait_for_jdc_jd_active(&logs_dir, Duration::from_secs(30)).await?;
+            assert_jdc_no_unexpected_fallback(&logs_dir).await
+        };
+        if let Err(e) = pool_mode_ok.await {
+            miner.kill().await.ok();
+            env.stop().await.ok();
+            return Err(e.context("JDC was not in healthy pool mode before the pool was killed"));
+        }
+
+        // Everything checked after the kill must appear past this offset.
+        let kill_offset = log_offset(&jdc_log).await;
+
         // Phase 2: Kill the pool to trigger JDC fallback.
         info!("Phase 2: Killing pool process...");
         {
@@ -264,17 +229,31 @@ async fn test_pool_solo_fallback() -> anyhow::Result<()> {
             }
         }
 
-        // Phase 3: Verify JDC detects the failure and switches to solo mode.
-        // The JDC retries the upstream 3× at ~1s each before emitting this log line.
-        info!("Waiting for JDC to switch to solo mode (\"Fallback to solo mining mode\")...");
-        match wait_for_log_contains(&jdc_log, "Fallback to solo mining mode", Duration::from_secs(30)).await {
-            Ok(()) => info!("JDC switched to solo mining mode"),
+        // Phase 3: Verify JDC detects the failure (upstream drop) and then
+        // switches to solo mode, both caused by the kill.
+        info!("Waiting for JDC to detect the upstream drop and fall back to solo...");
+        let fallback = async {
+            let dropped = wait_for_log_any_after(
+                &jdc_log,
+                kill_offset,
+                &[JDC_UPSTREAM_DROPPED_MARKER],
+                Duration::from_secs(30),
+            )
+            .await?;
+            wait_for_log_any_after(&jdc_log, dropped, JDC_SOLO_FALLBACK_MARKERS, Duration::from_secs(30))
+                .await
+        };
+        let fallback_offset = match fallback.await {
+            Ok(offset) => {
+                info!("JDC switched to solo mining mode");
+                offset
+            }
             Err(e) => {
                 miner.kill().await.ok();
                 env.stop().await.ok();
                 return Err(e);
             }
-        }
+        };
 
         // Phase 4: Restart the translator and miner.
         //
@@ -329,15 +308,15 @@ async fn test_pool_solo_fallback() -> anyhow::Result<()> {
         // file.)
         info!("Waiting for JDC to process OpenExtendedMiningChannel after fallback...");
         let openchannel_marker = "Received: OpenExtendedMiningChannel";
-        let new_translator_opened = match wait_for_log_after_marker(
+        let new_translator_opened = match wait_for_log_any_after(
             &jdc_log,
-            "Fallback to solo mining mode",
-            openchannel_marker,
+            fallback_offset,
+            &[openchannel_marker],
             Duration::from_secs(45),
         )
         .await
         {
-            Ok(()) => true,
+            Ok(_) => true,
             Err(e) => {
                 warn!("Did not see post-fallback OpenExtendedMiningChannel: {}", e);
                 false
@@ -348,10 +327,10 @@ async fn test_pool_solo_fallback() -> anyhow::Result<()> {
         // In developer_mode every share hits BlockFound (not the "valid share"
         // branch), so we check for the mint channel enqueue log instead.
         let valid_share_marker = "ehash mint: share queued";
-        if let Err(e) = wait_for_log_after_marker(
+        if let Err(e) = wait_for_log_any_after(
             &jdc_log,
-            "Fallback to solo mining mode",
-            valid_share_marker,
+            fallback_offset,
+            &[valid_share_marker],
             Duration::from_secs(60),
         )
         .await
@@ -367,10 +346,10 @@ async fn test_pool_solo_fallback() -> anyhow::Result<()> {
         // Verify the mint task's receiver actually dequeues the share.
         // This proves the mpsc channel delivers post-fallback (the core bug).
         info!("Verifying mint receiver dequeues share post-fallback (ehash.report.queued)...");
-        if let Err(e) = wait_for_log_after_marker(
+        if let Err(e) = wait_for_log_any_after(
             &jdc_log,
-            "Fallback to solo mining mode",
-            "ehash.report.queued",
+            fallback_offset,
+            &["ehash.report.queued"],
             Duration::from_secs(60),
         )
         .await

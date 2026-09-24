@@ -13,7 +13,10 @@ use std::time::Duration;
 use ehash_cli::{MintClient, QuoteState};
 use ehash_dev::config::DevConfig;
 use ehash_dev::env::DevEnvironment;
-use ehash_tests::helpers::{init_tracing, mint_all_quotes, start_mujina, test_wallet_with_hpub, wait_for_mint_api, wait_for_quotes};
+use ehash_tests::helpers::{
+    assert_jdc_no_unexpected_fallback, init_tracing, mint_all_quotes, start_mujina,
+    test_wallet_with_hpub, wait_for_jdc_jd_active, wait_for_mint_api, wait_for_quotes,
+};
 
 use tokio::time::timeout;
 use tracing::{info, warn};
@@ -26,7 +29,6 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(180); // 3 minutes
 /// This test requires the following binaries to be available in PATH:
 /// - bitcoin-node (Bitcoin Core with IPC support)
 /// - pool_sv2
-/// - jd_server
 /// - ehash-jdc
 /// - ehash-translator
 /// - ehash-mint
@@ -86,6 +88,15 @@ async fn test_mine_shares_and_query_quotes() -> anyhow::Result<()> {
             }
         };
 
+        // Pool mode must really be pool mode: the embedded JDS accepted a
+        // custom job (otherwise the JDC silently mines solo).
+        let logs_dir = env.manager().logs_dir().clone();
+        if let Err(e) = wait_for_jdc_jd_active(&logs_dir, Duration::from_secs(30)).await {
+            miner.kill().await.ok();
+            env.stop().await.ok();
+            return Err(e);
+        }
+
         // Verify quotes
         info!("Verifying {} quotes...", quotes.len());
         for quote in &quotes {
@@ -136,6 +147,12 @@ async fn test_mine_shares_and_query_quotes() -> anyhow::Result<()> {
             "Minted balance should match sum of quote amounts"
         );
         info!("Balance verified: {} ehash", minted_balance);
+
+        if let Err(e) = assert_jdc_no_unexpected_fallback(&logs_dir).await {
+            miner.kill().await.ok();
+            env.stop().await.ok();
+            return Err(e);
+        }
 
         // Clean up
         info!("Test passed! Cleaning up...");

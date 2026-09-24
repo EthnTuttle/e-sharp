@@ -1,5 +1,6 @@
 //! Test helper utilities.
 
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -545,9 +546,171 @@ pub async fn invalidate_block(config: &DevConfig, block_hash: &str) -> Result<()
     Ok(())
 }
 
+// ─── JDC pool/solo mode log markers ─────────────────────────────────────────
+
+/// Log lines the JDC prints when it falls back from pool to solo mining.
+///
+/// sv2-apps changes these strings between releases; keep every known variant
+/// here and match any of them. Entries: v0.8+ (`jdc_runtime.rs`), pre-v0.8.
+pub const JDC_SOLO_FALLBACK_MARKERS: &[&str] = &[
+    "Upstream initialization failed; falling back to solo mining mode",
+    "Fallback to solo mining mode",
+];
+
+/// Logged by the JDC (v0.8+) when the pool/JDS connection drops and it starts
+/// the fallback/reconnect sequence.
+pub const JDC_UPSTREAM_DROPPED_MARKER: &str = "Upstream/Job Declarator connection dropped";
+
+/// Logged by the JDC when the pool accepted a declared custom job, i.e. Job
+/// Declaration is actually working end to end.
+pub const JDC_CUSTOM_JOB_ACCEPTED_MARKER: &str = "SetCustomMiningJobSuccess(";
+
+/// Logged by the pool when its `[jds]` section enabled the embedded JDS.
+pub const POOL_EMBEDDED_JDS_MARKER: &str =
+    "JDS config present — initializing embedded Job Declaration Server";
+
+/// JDC log lines that must never appear while the pool is supposed to be healthy.
+const JDC_UNEXPECTED_FALLBACK_MARKERS: &[&str] = &[
+    "SetCustomMiningJobError",
+    "jd-not-supported",
+    "Starting in solo mining mode",
+    JDC_UPSTREAM_DROPPED_MARKER,
+];
+
+/// Current length of a log file in bytes (0 if it does not exist yet).
+///
+/// Record this before an action and pass it as `offset` to the `*_after`
+/// helpers so only lines written after the action are considered.
+pub async fn log_offset(log_path: &Path) -> u64 {
+    tokio::fs::metadata(log_path).await.map(|m| m.len()).unwrap_or(0)
+}
+
+/// Byte position just past the earliest occurrence of any `patterns` entry in
+/// `content[offset..]`.
+pub fn find_any_after(content: &str, offset: usize, patterns: &[&str]) -> Option<usize> {
+    let start = (offset.min(content.len())..=content.len())
+        .find(|&i| content.is_char_boundary(i))
+        .unwrap_or(content.len());
+    patterns
+        .iter()
+        .filter_map(|p| content[start..].find(p).map(|pos| start + pos + p.len()))
+        .min()
+}
+
+/// Wait for any of `patterns` to appear in the log at or after byte `offset`.
+///
+/// Returns the byte position just past the match, for chaining "B after A".
+pub async fn wait_for_log_any_after(
+    log_path: &Path,
+    offset: u64,
+    patterns: &[&str],
+    poll_timeout: Duration,
+) -> Result<u64> {
+    let start = std::time::Instant::now();
+    loop {
+        let content = tokio::fs::read_to_string(log_path).await.unwrap_or_default();
+        if let Some(end) = find_any_after(&content, offset as usize, patterns) {
+            return Ok(end as u64);
+        }
+        if start.elapsed() >= poll_timeout {
+            anyhow::bail!(
+                "Timeout waiting for any of {:?} after byte {} in {}",
+                patterns,
+                offset,
+                log_path.display()
+            );
+        }
+        sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// Wait until Job Declaration is really active in pool mode: the pool started
+/// its embedded JDS and the JDC got a declared custom job accepted.
+///
+/// Without this a pool-mode test can pass while the JDC silently mines solo.
+pub async fn wait_for_jdc_jd_active(logs_dir: &Path, timeout: Duration) -> Result<()> {
+    wait_for_log_any_after(&logs_dir.join("pool.log"), 0, &[POOL_EMBEDDED_JDS_MARKER], timeout)
+        .await
+        .context("pool did not start its embedded JDS")?;
+    wait_for_log_any_after(
+        &logs_dir.join("ehash-jdc.log"),
+        0,
+        &[JDC_CUSTOM_JOB_ACCEPTED_MARKER],
+        timeout,
+    )
+    .await
+    .context("JDC never had a custom mining job accepted (Job Declaration inactive)")?;
+    info!("Job Declaration active: pool accepted the JDC's custom mining job");
+    Ok(())
+}
+
+/// Fail (quoting the offending line) if the JDC log shows a job-declaration
+/// rejection or a pool→solo fallback.
+pub fn check_jdc_log_no_fallback(content: &str) -> Result<()> {
+    for line in content.lines() {
+        let hit = JDC_UNEXPECTED_FALLBACK_MARKERS
+            .iter()
+            .chain(JDC_SOLO_FALLBACK_MARKERS)
+            .find(|m| line.contains(*m));
+        if let Some(marker) = hit {
+            anyhow::bail!("JDC left pool mode unexpectedly ({marker:?}): {line}");
+        }
+    }
+    Ok(())
+}
+
+/// Assert the JDC stayed in pool mode for the whole run (see
+/// [`check_jdc_log_no_fallback`]).
+pub async fn assert_jdc_no_unexpected_fallback(logs_dir: &Path) -> Result<()> {
+    let path = logs_dir.join("ehash-jdc.log");
+    let content = tokio::fs::read_to_string(&path)
+        .await
+        .with_context(|| format!("reading {}", path.display()))?;
+    check_jdc_log_no_fallback(&content)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CLEAN_JDC_LOG: &str = "\
+2026-09-24T20:46:36.787650Z  INFO jd_client_sv2::channel_manager::jd_message_handler: Successfully sent SetCustomMiningJob to the upstream with channel_id: 2
+2026-09-24T20:46:36.788019Z  INFO jd_client_sv2::channel_manager::upstream_message_handler: Received: SetCustomMiningJobSuccess(channel_id=2, request_id=2, job_id=1) ✅
+";
+
+    #[test]
+    fn test_clean_jdc_log_passes() {
+        check_jdc_log_no_fallback(CLEAN_JDC_LOG).unwrap();
+    }
+
+    #[test]
+    fn test_jdc_log_fallback_markers_fail() {
+        for bad in [
+            "WARN upstream_message_handler: Received: SetCustomMiningJobError(channel_id=2, request_id=2, error_code=jd-not-supported)",
+            "INFO jd_client_sv2::jdc_runtime: Starting in solo mining mode",
+            "INFO jd_client_sv2::jdc_runtime: Upstream initialization failed; falling back to solo mining mode",
+            "WARN jd_client_sv2::jdc_runtime: Upstream/Job Declarator connection dropped — attempting reconnection...",
+            "INFO jd_client_sv2: Fallback to solo mining mode",
+        ] {
+            let log = format!("{CLEAN_JDC_LOG}{bad}\n");
+            let err = check_jdc_log_no_fallback(&log).unwrap_err().to_string();
+            assert!(err.contains(bad), "error should quote the line: {err}");
+        }
+    }
+
+    #[test]
+    fn test_find_any_after_respects_offset() {
+        let log = "Fallback to solo mining mode\nfoo\nFallback to solo mining mode\nbar\n";
+        let first = find_any_after(log, 0, JDC_SOLO_FALLBACK_MARKERS).unwrap();
+        assert_eq!(first, "Fallback to solo mining mode".len());
+        let second = find_any_after(log, first, JDC_SOLO_FALLBACK_MARKERS).unwrap();
+        assert!(second > first);
+        assert!(log[second..].starts_with("\nbar"));
+        assert_eq!(find_any_after(log, second, JDC_SOLO_FALLBACK_MARKERS), None);
+        // Offsets past the end or inside a multi-byte char are tolerated.
+        assert_eq!(find_any_after(log, 10_000, &["bar"]), None);
+        assert_eq!(find_any_after("a—b", 2, &["b"]), Some(5));
+    }
 
     #[test]
     fn test_test_wallet_is_deterministic() {

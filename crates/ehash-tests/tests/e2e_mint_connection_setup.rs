@@ -60,7 +60,7 @@ async fn wait_for_log_event(
 /// E2E test: verify MintConnectionSetup is sent by mint and received by JDC.
 ///
 /// This test requires the following binaries in PATH:
-/// - bitcoin-node, pool_sv2, jd_server, ehash-jdc, ehash-translator, ehash-mint
+/// - bitcoin-node, pool_sv2, ehash-jdc, ehash-translator, ehash-mint
 ///
 /// Run with: cargo test -p ehash-tests --test e2e_mint_connection_setup -- --nocapture
 #[tokio::test]

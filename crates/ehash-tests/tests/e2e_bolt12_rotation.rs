@@ -24,7 +24,7 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(360);
 /// E2E test: BOLT12 payment to the mint triggers keyset rotation to "melting".
 ///
 /// Requires the following binaries in PATH:
-/// - bitcoin-node, pool_sv2, jd_server, ehash-jdc, ehash-translator, ehash-mint
+/// - bitcoin-node, pool_sv2, ehash-jdc, ehash-translator, ehash-mint
 /// - mujina-minerd, lightningd, lightning-cli
 ///
 /// Run with:

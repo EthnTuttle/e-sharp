@@ -13,8 +13,8 @@ use ehash_cli::TokenStore;
 use ehash_dev::config::DevConfig;
 use ehash_dev::env::DevEnvironment;
 use ehash_tests::helpers::{
-    init_tracing, mint_all_quotes, start_mujina, test_wallet_with_hpub, wait_for_mint_api,
-    wait_for_quotes,
+    assert_jdc_no_unexpected_fallback, init_tracing, mint_all_quotes, start_mujina,
+    test_wallet_with_hpub, wait_for_jdc_jd_active, wait_for_mint_api, wait_for_quotes,
 };
 use tokio::time::timeout;
 use tracing::{info, warn};
@@ -25,7 +25,7 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(180);
 /// E2E test: Mine shares, mint tokens, verify balance.
 ///
 /// Requires the following binaries in PATH or fork build dirs:
-/// - bitcoin-node, pool_sv2, jd_server, ehash-jdc, ehash-translator, ehash-mint, mujina-minerd
+/// - bitcoin-node, pool_sv2, ehash-jdc, ehash-translator, ehash-mint, mujina-minerd
 ///
 /// Run with: cargo test -p ehash-tests --test e2e_quote_to_token -- --ignored --nocapture
 #[tokio::test]
@@ -67,6 +67,15 @@ async fn test_mine_shares_mint_tokens_verify_balance() -> anyhow::Result<()> {
             }
         };
         info!("Got {} PAID quotes", quotes.len());
+
+        // Pool mode must really be pool mode: the embedded JDS accepted a
+        // custom job (otherwise the JDC silently mines solo).
+        let logs_dir = env.manager().logs_dir().clone();
+        if let Err(e) = wait_for_jdc_jd_active(&logs_dir, Duration::from_secs(30)).await {
+            miner.kill().await.ok();
+            env.stop().await.ok();
+            return Err(e);
+        }
 
         info!("Minting tokens from all PAID quotes...");
         let (store, total_minted) = match mint_all_quotes(&mint_url, &wallet).await {
@@ -115,6 +124,12 @@ async fn test_mine_shares_mint_tokens_verify_balance() -> anyhow::Result<()> {
             store.proofs.len(),
             quotes.len()
         );
+
+        if let Err(e) = assert_jdc_no_unexpected_fallback(&logs_dir).await {
+            miner.kill().await.ok();
+            env.stop().await.ok();
+            return Err(e);
+        }
 
         miner.kill().await.ok();
         env.stop().await?;
