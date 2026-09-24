@@ -7,6 +7,11 @@ description = "ehash protocol specification — hostable via cargo doc"
 license.workspace = true
 repository.workspace = true
 
+# Documentation-only crate: the included docs/*.md contain protocol pseudo-code
+# and CLI transcripts in unlabelled fences that rustdoc would compile as Rust.
+[lib]
+doctest = false
+
 [dependencies]
 ehash-core = { path = "../ehash-core" }
 ehash-sv2 = { path = "../ehash-sv2" }
