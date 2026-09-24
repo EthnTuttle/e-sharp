@@ -27,14 +27,14 @@
 //! use ehash_sv2::{EhashMessage, ShareReport, BlockFoundReport};
 //! use stratum_apps::network_helpers::noise_stream::NoiseTcpStream;
 //!
-//! // Connect to mint
-//! let stream = NoiseTcpStream::<EhashMessage>::new(tcp_stream, role).await?;
+//! // Connect to mint (Noise NX initiator)
+//! let mut stream = NoiseTcpStream::connect(tcp_stream, initiator, timeout).await?;
 //!
 //! // Send share report
 //! let report = ShareReport::new(pubkey, share_hash, difficulty_ratio);
 //! let message: EhashMessage = report.into();
-//! let frame: Sv2Frame<EhashMessage, _> = message.try_into()?;
-//! stream.write_frame(frame.into()).await?;
+//! let frame: MessageFrame<EhashMessage> = message.try_into()?;
+//! stream.write_frame(frame).await?;
 //! ```
 //!
 //! ## Extension Type
@@ -74,8 +74,8 @@ pub use messages::{
     SHARE_REPORT_SIZE,
 };
 
-pub use parser::{EhashMessage, EhashMessageTypes, EhashParserError};
+pub use parser::{EhashMessage, EhashMessageOwned, EhashMessageTypes, EhashParserError};
 
 // Re-export framing types for convenience
-pub use framing_sv2::framing::Sv2Frame;
+pub use framing_sv2::framing::{MessageFrame, SerializedFrame};
 pub use framing_sv2::header::Header;

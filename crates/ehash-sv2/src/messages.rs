@@ -510,8 +510,8 @@ mod tests {
 
     #[test]
     fn test_share_report_creation() {
-        let pubkey: CompressedPubKey = vec![0x02u8; 33].try_into().unwrap();
-        let share_hash: U256 = [0xab; 32].into();
+        let pubkey: CompressedPubKey = (&[0x02u8; 33]).into();
+        let share_hash: U256 = (&[0xab; 32]).into();
 
         let ratio = 0.000001; // 1e-6 difficulty ratio
         let report = ShareReport::new(pubkey, share_hash, ratio);
@@ -528,8 +528,8 @@ mod tests {
 
     #[test]
     fn test_block_found_report_creation() {
-        let pubkey: CompressedPubKey = vec![0x03u8; 33].try_into().unwrap();
-        let share_hash: U256 = [0xcd; 32].into();
+        let pubkey: CompressedPubKey = (&[0x03u8; 33]).into();
+        let share_hash: U256 = (&[0xcd; 32]).into();
 
         let ratio = 1.0; // Block found, ratio is 1.0 (share_diff == network_diff)
         let report = BlockFoundReport::new(pubkey, share_hash, ratio);
@@ -565,8 +565,8 @@ mod tests {
 
     #[test]
     fn test_display_formatting() {
-        let pubkey: CompressedPubKey = vec![0x02u8; 33].try_into().unwrap();
-        let share_hash: U256 = [0xab; 32].into();
+        let pubkey: CompressedPubKey = (&[0x02u8; 33]).into();
+        let share_hash: U256 = (&[0xab; 32]).into();
 
         let report = ShareReport::new(pubkey, share_hash, 1e-6);
         let display = format!("{}", report);
@@ -577,8 +577,8 @@ mod tests {
 
     #[test]
     fn test_block_found_display() {
-        let pubkey: CompressedPubKey = vec![0x03u8; 33].try_into().unwrap();
-        let share_hash: U256 = [0xef; 32].into();
+        let pubkey: CompressedPubKey = (&[0x03u8; 33]).into();
+        let share_hash: U256 = (&[0xef; 32]).into();
 
         let report = BlockFoundReport::new(pubkey, share_hash, 1.0);
         let display = format!("{}", report);
@@ -595,7 +595,7 @@ mod tests {
             v.extend_from_slice(&[0xabu8; 20]);
             v
         };
-        let b0255: B0255 = script_bytes.clone().try_into().unwrap();
+        let b0255 = B0255::new(&script_bytes).unwrap();
         let msg = MintConnectionSetup::new(b0255);
 
         assert_eq!(msg.coinbase_script_bytes(), script_bytes.as_slice());
@@ -611,7 +611,7 @@ mod tests {
             v.extend_from_slice(&[0xcdu8; 32]);
             v
         };
-        let b0255: B0255 = script_bytes.clone().try_into().unwrap();
+        let b0255 = B0255::new(&script_bytes).unwrap();
         let msg = MintConnectionSetup::new(b0255);
 
         assert_eq!(msg.coinbase_script_bytes().len(), 34);
