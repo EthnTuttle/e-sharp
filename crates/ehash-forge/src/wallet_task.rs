@@ -402,7 +402,7 @@ async fn transport_mint_tokens(
     };
 
     request
-        .sign(wallet.cashu_secret_key())
+        .sign(&wallet.cashu_secret_key())
         .map_err(|e| format!("Failed to sign mint request: {}", e))?;
 
     // Send via transport
@@ -992,7 +992,7 @@ async fn handle_send(
         mint_url,
         send_proofs.clone(),
         memo,
-        CurrencyUnit::Custom("ehash".to_string()),
+        CurrencyUnit::Custom("ehash".into()),
     );
 
     // Remove selected proofs from store
@@ -1190,7 +1190,7 @@ async fn handle_receive(
             let id: KeysetId = k.id.parse().map_err(|e| format!("Invalid keyset ID: {}", e))?;
             Ok(cashu::KeySetInfo {
                 id,
-                unit: CurrencyUnit::Custom("ehash".to_string()),
+                unit: CurrencyUnit::Custom("ehash".into()),
                 active: k.active,
                 input_fee_ppk: 0,
                 final_expiry: None,

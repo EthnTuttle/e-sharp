@@ -619,6 +619,7 @@ mod tests {
             method: EHASH_PAYMENT_METHOD.to_string(),
             request: serde_json::json!({"keyset_id": keyset_id, "ehash_amount": ehash_amount})
                 .to_string(),
+            amount: None,
             max_fee_amount: None,
             timeout_secs: None,
             melt_options: None,

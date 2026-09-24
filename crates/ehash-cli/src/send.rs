@@ -113,7 +113,7 @@ pub async fn execute(
         parse_mint_url(&mint_url)?,
         send_proofs.clone(),
         memo,
-        CurrencyUnit::Custom("ehash".to_string()),
+        CurrencyUnit::Custom("ehash".into()),
     );
 
     // Remove the selected proofs from store

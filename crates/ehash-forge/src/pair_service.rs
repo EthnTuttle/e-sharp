@@ -284,7 +284,7 @@ async fn handle_harvest(state: &PairServiceState, peer_id: &str) -> serde_json::
         mint_url,
         cashu_proofs,
         None,
-        CurrencyUnit::Custom("ehash".to_string()),
+        CurrencyUnit::Custom("ehash".into()),
     );
     let token_str = token.to_string();
 

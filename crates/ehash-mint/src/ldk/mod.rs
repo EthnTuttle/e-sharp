@@ -105,12 +105,15 @@ fn verify_mnemonic_matches_seed(
 /// # Arguments
 /// * `ldk_config` - LDK configuration from ehash-mint settings
 /// * `bitcoin_rpc_config` - Bitcoin RPC configuration (required for chain source)
+/// * `kv_store` - KV store cdk-ldk-node uses for BOLT12 quote bookkeeping
+///   (the mint's own database, as upstream cdk-mintd does)
 ///
 /// # Returns
 /// A configured but not yet started `CdkLdkNode`.
 pub fn create_ldk_node(
     ldk_config: &LdkConfig,
     bitcoin_rpc_config: &BitcoinRpcConfig,
+    kv_store: cdk_common::database::DynKVStore,
 ) -> Result<CdkLdkNode> {
     let network = parse_network(&ldk_config.network)?;
     
@@ -159,6 +162,7 @@ pub fn create_ldk_node(
         storage_path,
         fee_reserve,
         vec![listen_addr],
+        kv_store,
     );
 
     // If a BIP39 mnemonic is configured, derive the node seed from it so the

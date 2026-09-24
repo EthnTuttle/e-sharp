@@ -87,7 +87,7 @@ async fn get_keysets_info(client: &Client, base_url: &str) -> Result<Vec<cashu::
         .map(|k| {
             Ok(cashu::KeySetInfo {
                 id: k.id.parse().context("Invalid keyset ID")?,
-                unit: cashu::nuts::CurrencyUnit::Custom("ehash".to_string()),
+                unit: cashu::nuts::CurrencyUnit::Custom("ehash".into()),
                 active: k.active,
                 input_fee_ppk: 0,
                 final_expiry: None,

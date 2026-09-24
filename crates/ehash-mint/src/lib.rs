@@ -305,7 +305,7 @@ impl EhashMintDaemon {
                 let mut started: Option<std::sync::Arc<cdk_ldk_node::CdkLdkNode>> = None;
 
                 for attempt in 1..=MAX_LDK_ATTEMPTS {
-                    let node = match ldk::create_ldk_node(ldk_config, rpc_config) {
+                    let node = match ldk::create_ldk_node(ldk_config, rpc_config, cdk_mint.kv_store()) {
                         Ok(n) => n,
                         Err(e) => {
                             warn!(error = %e, attempt, "Failed to create LDK node");

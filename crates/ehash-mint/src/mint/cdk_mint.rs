@@ -34,7 +34,7 @@ pub const EHASH_PAYMENT_METHOD: &str = "ehash";
 /// The ehash currency unit (unit-less ehash tokens).
 /// Using Custom unit since ehash is not a standard currency.
 pub fn ehash_unit() -> CurrencyUnit {
-    CurrencyUnit::Custom("ehash".to_string())
+    CurrencyUnit::Custom("ehash".into())
 }
 
 /// Get current unix timestamp.
@@ -138,6 +138,7 @@ impl EhashCdkMint {
         let ehash_mint_settings = MintMethodSettings {
             method: PaymentMethod::Custom(EHASH_PAYMENT_METHOD.to_string()),
             unit: unit.clone(),
+            method_name: None,
             min_amount: None,
             max_amount: None,
             options: Some(MintMethodOptions::Custom {}),
@@ -150,6 +151,7 @@ impl EhashCdkMint {
         let ehash_melt_settings = MeltMethodSettings {
             method: PaymentMethod::Custom(EHASH_PAYMENT_METHOD.to_string()),
             unit: unit.clone(),
+            method_name: None,
             min_amount: None,
             max_amount: None,
             options: None,
@@ -233,6 +235,7 @@ impl EhashCdkMint {
             zero_amount,
             PaymentMethod::Custom(EHASH_PAYMENT_METHOD.to_string()),
             now,
+            now, // updated_at
             vec![],
             vec![],
             if report.block_found {
@@ -294,6 +297,15 @@ impl EhashCdkMint {
         (&self.config.name, &self.config.description)
     }
 
+    /// Key-value store backed by the mint's SQLite database.
+    ///
+    /// cdk-ldk-node (>= 0.18) requires a KV store for its BOLT12 quote ->
+    /// payment-id mapping; upstream cdk-mintd passes the mint database, so we
+    /// do the same to keep that state alongside the rest of the mint data.
+    pub fn kv_store(&self) -> cdk_common::database::DynKVStore {
+        self.keys_db.clone()
+    }
+
     /// Get the ehash melt payment processor.
     ///
     /// Use this to call `set_keyset_manager()` after the `KeysetLifecycleManager` is available.
@@ -348,6 +360,7 @@ impl EhashCdkMint {
                 zero_amount,
                 PaymentMethod::Custom(EHASH_PAYMENT_METHOD.to_string()),
                 now,
+                now, // updated_at
                 vec![],
                 vec![],
                 if flush.block_found {

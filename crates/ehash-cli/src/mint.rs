@@ -244,7 +244,7 @@ impl MintRedeemer {
 
         // Sign the request with the wallet's secret key (NUT-20)
         request
-            .sign(wallet.cashu_secret_key())
+            .sign(&wallet.cashu_secret_key())
             .context("Failed to sign mint request")?;
 
         // Send mint request
