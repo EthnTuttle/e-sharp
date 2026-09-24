@@ -7,12 +7,10 @@ use crate::ui::log_viewer::render_log_viewer;
 
 impl EhashGui {
     pub fn render_central_panel(&mut self, ctx: &egui::Context) {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            match self.active_view {
-                ActiveView::Stack => self.render_stack_view(ui),
-                ActiveView::Lightning => self.render_lightning_view(ui),
-                ActiveView::Connections => self.render_connections_view(ui),
-            }
+        egui::CentralPanel::default().show(ctx, |ui| match self.active_view {
+            ActiveView::Stack => self.render_stack_view(ui),
+            ActiveView::Lightning => self.render_lightning_view(ui),
+            ActiveView::Connections => self.render_connections_view(ui),
         });
     }
 
@@ -169,31 +167,26 @@ impl EhashGui {
                                 } else {
                                     ks.keyset_id.clone()
                                 };
-                                ui.label(
-                                    egui::RichText::new(&short_id).monospace(),
-                                ).on_hover_text(&ks.keyset_id);
+                                ui.label(egui::RichText::new(&short_id).monospace())
+                                    .on_hover_text(&ks.keyset_id);
 
                                 ui.label(
                                     egui::RichText::new(format!("{}", ks.balance)).monospace(),
                                 );
 
                                 let (state_label, state_color) = match &ks.state {
-                                    KeysetLifecycle::Active => (
-                                        "Active",
-                                        egui::Color32::from_rgb(80, 200, 120),
-                                    ),
-                                    KeysetLifecycle::Calculating => (
-                                        "Calculating",
-                                        egui::Color32::from_rgb(255, 200, 50),
-                                    ),
-                                    KeysetLifecycle::Melting => (
-                                        "Melting",
-                                        egui::Color32::from_rgb(100, 180, 255),
-                                    ),
-                                    KeysetLifecycle::Expired => (
-                                        "Expired",
-                                        egui::Color32::from_rgb(158, 158, 158),
-                                    ),
+                                    KeysetLifecycle::Active => {
+                                        ("Active", egui::Color32::from_rgb(80, 200, 120))
+                                    }
+                                    KeysetLifecycle::Calculating => {
+                                        ("Calculating", egui::Color32::from_rgb(255, 200, 50))
+                                    }
+                                    KeysetLifecycle::Melting => {
+                                        ("Melting", egui::Color32::from_rgb(100, 180, 255))
+                                    }
+                                    KeysetLifecycle::Expired => {
+                                        ("Expired", egui::Color32::from_rgb(158, 158, 158))
+                                    }
                                 };
                                 ui.colored_label(state_color, state_label);
 
@@ -218,53 +211,52 @@ impl EhashGui {
                                 .weak(),
                         );
                     } else {
-                    egui::Grid::new("wallet_ldk_grid")
-                        .num_columns(2)
-                        .spacing([16.0, 4.0])
-                        .show(ui, |ui| {
-                            ui.label(egui::RichText::new("On-chain").strong().small());
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{} sats",
-                                    info.ldk_onchain_balance_sats
-                                ))
-                                .monospace(),
-                            );
-                            ui.end_row();
-
-                            ui.label(egui::RichText::new("Lightning").strong().small());
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{} sats",
-                                    info.ldk_ln_balance_sats
-                                ))
-                                .monospace(),
-                            );
-                            ui.end_row();
-                        });
-
-                    ui.add_space(8.0);
-
-                    // Combined total
-                    let total_sats =
-                        info.ldk_onchain_balance_sats + info.ldk_ln_balance_sats;
-                    egui::Frame::new()
-                        .fill(ui.visuals().faint_bg_color)
-                        .inner_margin(10.0)
-                        .corner_radius(4.0)
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new("Total Combined").strong());
-                                ui.add_space(12.0);
+                        egui::Grid::new("wallet_ldk_grid")
+                            .num_columns(2)
+                            .spacing([16.0, 4.0])
+                            .show(ui, |ui| {
+                                ui.label(egui::RichText::new("On-chain").strong().small());
                                 ui.label(
                                     egui::RichText::new(format!(
-                                        "{} ehash + {} sats",
-                                        ws.total_balance, total_sats
+                                        "{} sats",
+                                        info.ldk_onchain_balance_sats
                                     ))
                                     .monospace(),
                                 );
+                                ui.end_row();
+
+                                ui.label(egui::RichText::new("Lightning").strong().small());
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} sats",
+                                        info.ldk_ln_balance_sats
+                                    ))
+                                    .monospace(),
+                                );
+                                ui.end_row();
                             });
-                        });
+
+                        ui.add_space(8.0);
+
+                        // Combined total
+                        let total_sats = info.ldk_onchain_balance_sats + info.ldk_ln_balance_sats;
+                        egui::Frame::new()
+                            .fill(ui.visuals().faint_bg_color)
+                            .inner_margin(10.0)
+                            .corner_radius(4.0)
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new("Total Combined").strong());
+                                    ui.add_space(12.0);
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{} ehash + {} sats",
+                                            ws.total_balance, total_sats
+                                        ))
+                                        .monospace(),
+                                    );
+                                });
+                            });
                     }
                 }
             });
@@ -302,9 +294,9 @@ impl EhashGui {
                     }
                 });
 
-                // Keep action status visible here too
-                if let Some(ref status) = self.ln_form.action_status {
-                    let color = if self.ln_form.action_is_error {
+                // Keep action status visible here too (within its TTL)
+                if let Some((status, is_error)) = self.ln_form.fresh_action_status() {
+                    let color = if is_error {
                         egui::Color32::from_rgb(255, 80, 80)
                     } else {
                         egui::Color32::from_rgb(80, 220, 80)

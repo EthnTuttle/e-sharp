@@ -3,8 +3,8 @@
 use eframe::egui;
 use tokio::sync::mpsc as tokio_mpsc;
 
-use crate::channels::{BoltzViewState, ChannelInfo, LiquiditySummary, NodeInfo};
 use crate::app::LnManagementForm;
+use crate::channels::{BoltzViewState, ChannelInfo, NodeInfo};
 use crate::wallet::task::WalletCommand;
 
 /// Known LSP nodes for quick-connect.
@@ -30,42 +30,53 @@ const KNOWN_LSPS: &[(&str, &str, &str)] = &[
 pub fn render_liquidity(
     ui: &mut egui::Ui,
     node_info: Option<&NodeInfo>,
-    liquidity_summary: Option<&LiquiditySummary>,
     ln_form: &mut LnManagementForm,
     wallet_cmd_tx: &tokio_mpsc::UnboundedSender<WalletCommand>,
     boltz_state: &mut BoltzViewState,
 ) {
-    // Compute capacity totals from channels or summary
-    let (total_local, total_remote, total_capacity) = compute_totals(node_info, liquidity_summary);
+    // Whether the LDK admin endpoint answered this refresh. When false the
+    // channel data / balances are UNKNOWN (tunnel down), not genuinely zero.
+    let ldk_reachable = node_info.map(|i| i.ldk_reachable).unwrap_or(false);
+    let (total_local, total_remote, total_capacity) = compute_totals(node_info);
 
     // Wrap the whole tab in a vertical scroll area — this view is taller than the
     // window on small screens, and the bare CentralPanel does not scroll, so the
     // lower sections (LSP, Boltz, On-Chain Send) would otherwise be clipped and
     // unreachable. Mirrors the Channels tab (channels.rs).
     egui::ScrollArea::vertical().show(ui, |ui| {
-        // Capacity overview bar
-        render_capacity_bar(ui, total_local, total_remote, total_capacity);
-        ui.add_space(12.0);
+        if node_info.is_none() {
+            ui.label("Node info unavailable.");
+            ui.add_space(12.0);
+        } else if !ldk_reachable {
+            // Distinguish "LDK unreachable" from "genuinely empty" so the capacity
+            // bar does not read as a definitive drained (0-sats) node.
+            ui.colored_label(
+                egui::Color32::from_rgb(255, 180, 100),
+                "Lightning unavailable (mint LDK endpoint unreachable) — capacity unknown.",
+            );
+            ui.add_space(12.0);
+        } else {
+            // Capacity overview bar
+            render_capacity_bar(ui, total_local, total_remote, total_capacity);
+            ui.add_space(12.0);
 
-        // Per-channel liquidity list
-        if let Some(info) = node_info {
-            if !info.ldk_channels.is_empty() {
-                render_channel_liquidity(ui, &info.ldk_channels);
+            // Per-channel liquidity list
+            let channels = node_info.map(|i| i.ldk_channels.as_slice()).unwrap_or(&[]);
+            if !channels.is_empty() {
+                render_channel_liquidity(ui, channels);
                 ui.add_space(8.0);
 
                 // Health warnings panel
-                render_health_warnings(ui, &info.ldk_channels);
+                render_health_warnings(ui, channels);
                 ui.add_space(12.0);
             } else {
                 ui.label("No channels open.");
                 ui.add_space(12.0);
             }
-        } else {
-            ui.label("Node info unavailable.");
-            ui.add_space(12.0);
         }
 
-        // LSP Quick-Connect section
+        // LSP / Boltz / On-Chain sections always render so the operator can still
+        // act (e.g. connect to an LSP) even while channel data is unavailable.
         render_lsp_section(ui, ln_form, wallet_cmd_tx);
         ui.add_space(12.0);
 
@@ -78,9 +89,9 @@ pub fn render_liquidity(
 
         // Action status feedback (e.g. LSP connect/open result). Rendered here so
         // channel actions triggered from this tab are acknowledged on this tab.
-        if let Some(status) = &ln_form.action_status {
+        if let Some((status, is_error)) = ln_form.fresh_action_status() {
             ui.add_space(8.0);
-            let color = if ln_form.action_is_error {
+            let color = if is_error {
                 egui::Color32::from_rgb(255, 80, 80)
             } else {
                 egui::Color32::from_rgb(80, 220, 80)
@@ -90,33 +101,29 @@ pub fn render_liquidity(
     });
 }
 
-fn compute_totals(
-    node_info: Option<&NodeInfo>,
-    liquidity_summary: Option<&LiquiditySummary>,
-) -> (u64, u64, u64) {
-    // Prefer channel data if available
+fn compute_totals(node_info: Option<&NodeInfo>) -> (u64, u64, u64) {
     if let Some(info) = node_info {
         if !info.ldk_channels.is_empty() {
             let total_local: u64 = info.ldk_channels.iter().map(|c| c.local_balance_sats).sum();
-            let total_remote: u64 = info.ldk_channels.iter().map(|c| c.remote_balance_sats).sum();
+            let total_remote: u64 = info
+                .ldk_channels
+                .iter()
+                .map(|c| c.remote_balance_sats)
+                .sum();
             let total_capacity: u64 = info.ldk_channels.iter().map(|c| c.capacity_sats).sum();
             return (total_local, total_remote, total_capacity);
         }
     }
 
-    // Fall back to liquidity summary
-    if let Some(summary) = liquidity_summary {
-        return (
-            summary.total_local_sats,
-            summary.total_remote_sats,
-            summary.total_capacity_sats,
-        );
-    }
-
     (0, 0, 0)
 }
 
-fn render_capacity_bar(ui: &mut egui::Ui, total_local: u64, total_remote: u64, total_capacity: u64) {
+fn render_capacity_bar(
+    ui: &mut egui::Ui,
+    total_local: u64,
+    total_remote: u64,
+    total_capacity: u64,
+) {
     egui::Frame::new()
         .fill(egui::Color32::from_rgb(25, 30, 40))
         .inner_margin(10.0)
@@ -128,41 +135,42 @@ fn render_capacity_bar(ui: &mut egui::Ui, total_local: u64, total_remote: u64, t
             // Bar visualization
             let available_width = ui.available_width().min(500.0);
             let bar_height = 20.0;
-            let (rect, _) =
-                ui.allocate_exact_size(egui::vec2(available_width, bar_height), egui::Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(
+                egui::vec2(available_width, bar_height),
+                egui::Sense::hover(),
+            );
 
             if total_capacity > 0 {
+                // Draw a muted background first: the leftover (capacity - local -
+                // remote) is channel reserve / commitment overhead / in-flight HTLCs,
+                // which belongs to NEITHER spendable side. Scaling the blue segment
+                // from total_remote (not `capacity - local`) keeps the bar honest
+                // with the numeric labels below it.
+                ui.painter()
+                    .rect_filled(rect, 2.0, egui::Color32::from_rgb(60, 60, 60));
+
                 let local_frac = total_local as f32 / total_capacity as f32;
                 let local_width = available_width * local_frac;
+                let remote_frac = total_remote as f32 / total_capacity as f32;
+                let remote_width = available_width * remote_frac;
 
                 // Local (outbound) segment - green
-                let local_rect = egui::Rect::from_min_size(
-                    rect.min,
-                    egui::vec2(local_width, bar_height),
-                );
-                ui.painter().rect_filled(
-                    local_rect,
-                    2.0,
-                    egui::Color32::from_rgb(80, 200, 80),
-                );
+                let local_rect =
+                    egui::Rect::from_min_size(rect.min, egui::vec2(local_width, bar_height));
+                ui.painter()
+                    .rect_filled(local_rect, 2.0, egui::Color32::from_rgb(80, 200, 80));
 
-                // Remote (inbound) segment - blue
+                // Remote (inbound) segment - blue, drawn from the right edge
                 let remote_rect = egui::Rect::from_min_size(
-                    egui::pos2(rect.min.x + local_width, rect.min.y),
-                    egui::vec2(available_width - local_width, bar_height),
+                    egui::pos2(rect.max.x - remote_width, rect.min.y),
+                    egui::vec2(remote_width, bar_height),
                 );
-                ui.painter().rect_filled(
-                    remote_rect,
-                    2.0,
-                    egui::Color32::from_rgb(80, 140, 220),
-                );
+                ui.painter()
+                    .rect_filled(remote_rect, 2.0, egui::Color32::from_rgb(80, 140, 220));
             } else {
                 // Empty bar
-                ui.painter().rect_filled(
-                    rect,
-                    2.0,
-                    egui::Color32::from_rgb(60, 60, 60),
-                );
+                ui.painter()
+                    .rect_filled(rect, 2.0, egui::Color32::from_rgb(60, 60, 60));
             }
 
             ui.add_space(6.0);
@@ -220,8 +228,10 @@ fn render_channel_liquidity(ui: &mut egui::Ui, channels: &[ChannelInfo]) {
                     // Mini liquidity bar
                     let bar_width = 100.0;
                     let bar_height = 12.0;
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(bar_width, bar_height), egui::Sense::hover());
+                    let (rect, _) = ui.allocate_exact_size(
+                        egui::vec2(bar_width, bar_height),
+                        egui::Sense::hover(),
+                    );
 
                     if ch.capacity_sats > 0 {
                         let local_frac = ch.local_balance_sats as f32 / ch.capacity_sats as f32;
@@ -261,15 +271,9 @@ fn render_channel_liquidity(ui: &mut egui::Ui, channels: &[ChannelInfo]) {
                             (ch.remote_balance_sats as f64 / ch.capacity_sats as f64) * 100.0;
 
                         if local_pct < 10.0 {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(255, 220, 50),
-                                "Low outbound",
-                            );
+                            ui.colored_label(egui::Color32::from_rgb(255, 220, 50), "Low outbound");
                         } else if remote_pct < 10.0 {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(255, 220, 50),
-                                "Low inbound",
-                            );
+                            ui.colored_label(egui::Color32::from_rgb(255, 220, 50), "Low inbound");
                         }
                     }
                 });
@@ -281,16 +285,14 @@ fn render_health_warnings(ui: &mut egui::Ui, channels: &[ChannelInfo]) {
     let low_local = channels
         .iter()
         .filter(|ch| {
-            ch.capacity_sats > 0
-                && (ch.local_balance_sats as f64 / ch.capacity_sats as f64) < 0.10
+            ch.capacity_sats > 0 && (ch.local_balance_sats as f64 / ch.capacity_sats as f64) < 0.10
         })
         .count();
 
     let low_remote = channels
         .iter()
         .filter(|ch| {
-            ch.capacity_sats > 0
-                && (ch.remote_balance_sats as f64 / ch.capacity_sats as f64) < 0.10
+            ch.capacity_sats > 0 && (ch.remote_balance_sats as f64 / ch.capacity_sats as f64) < 0.10
         })
         .count();
 
@@ -341,8 +343,7 @@ fn render_lsp_section(
             ui.horizontal(|ui| {
                 ui.label("Channel size (sats):");
                 ui.add(
-                    egui::TextEdit::singleline(&mut ln_form.open_amount_sats)
-                        .desired_width(120.0),
+                    egui::TextEdit::singleline(&mut ln_form.open_amount_sats).desired_width(120.0),
                 );
             });
             ui.add_space(4.0);
@@ -359,8 +360,7 @@ fn render_lsp_section(
                         .on_hover_text(*node_id);
 
                     if ui.small_button("Connect + Open").clicked() {
-                        let amount_sats: u64 =
-                            ln_form.open_amount_sats.trim().parse().unwrap_or(0);
+                        let amount_sats: u64 = ln_form.open_amount_sats.trim().parse().unwrap_or(0);
                         if amount_sats > 0 {
                             // Connect to the peer, then open the channel. Both commands
                             // already have handlers in the wallet task.
@@ -374,15 +374,19 @@ fn render_lsp_section(
                                 amount_sats,
                                 push_msat: None,
                             });
-                            ln_form.action_status = Some(format!(
-                                "Connecting to {name} and opening a {} sat channel…",
-                                format_sats(amount_sats)
-                            ));
-                            ln_form.action_is_error = false;
+                            ln_form.set_action_status(
+                                format!(
+                                    "Connecting to {name} and opening a {} sat channel…",
+                                    format_sats(amount_sats)
+                                ),
+                                false,
+                            );
                         } else {
-                            ln_form.action_status =
-                                Some("Enter a channel size (sats) before connecting.".to_string());
-                            ln_form.action_is_error = true;
+                            ln_form.set_action_status(
+                                "Enter a valid channel size (whole sats) before connecting."
+                                    .to_string(),
+                                true,
+                            );
                         }
                     }
                 });
@@ -420,11 +424,23 @@ fn render_onchain_send(
             if ln_form.pending_onchain_send.is_none() {
                 if ui.button("Send").clicked() {
                     let address = ln_form.onchain_send_address.trim().to_string();
-                    let amount_sats: u64 =
-                        ln_form.onchain_send_amount_sats.trim().parse().unwrap_or(0);
-                    if !address.is_empty() && amount_sats > 0 {
-                        ln_form.pending_onchain_send =
-                            Some(crate::app::PendingOnchainSend { address, amount_sats });
+                    // Match on the parse result so a genuine 0 and a non-integer
+                    // (e.g. "0.5", "1,000", "1btc") both surface a clear error
+                    // instead of the button silently doing nothing.
+                    match ln_form.onchain_send_amount_sats.trim().parse::<u64>() {
+                        Ok(amount_sats) if amount_sats > 0 && !address.is_empty() => {
+                            ln_form.pending_onchain_send = Some(crate::app::PendingOnchainSend {
+                                address,
+                                amount_sats,
+                            });
+                        }
+                        _ => {
+                            ln_form.set_action_status(
+                                "Enter a valid on-chain address and a whole-number amount in sats."
+                                    .to_string(),
+                                true,
+                            );
+                        }
                     }
                 }
             } else {
@@ -520,10 +536,31 @@ fn render_boltz_swaps(
                             ui.label("Amount (sats):");
                             ui.text_edit_singleline(&mut boltz_state.reverse_amount);
                         });
-                        if ui.button("Create Reverse Swap").clicked() {
-                            if let Ok(amount) = boltz_state.reverse_amount.trim().parse::<u64>() {
-                                let _ = wallet_cmd_tx.send(WalletCommand::BoltzCreateReverse { amount_sats: amount });
-                                boltz_state.loading = true;
+                        // Gate on `loading` so a rapid double-click cannot submit
+                        // two swaps (doubled fees + double liquidity drain) before
+                        // the first create round-trips.
+                        let btn = ui.add_enabled(
+                            !boltz_state.loading,
+                            egui::Button::new("Create Reverse Swap"),
+                        );
+                        if boltz_state.loading {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("Creating swap…");
+                            });
+                        }
+                        if btn.clicked() {
+                            match boltz_state.reverse_amount.trim().parse::<u64>() {
+                                Ok(amount) if amount > 0 && in_boltz_limits(boltz_state, amount) => {
+                                    let _ = wallet_cmd_tx.send(WalletCommand::BoltzCreateReverse {
+                                        amount_sats: amount,
+                                    });
+                                    boltz_state.loading = true;
+                                    boltz_state.error = None;
+                                }
+                                _ => {
+                                    boltz_state.error = Some(boltz_amount_error(boltz_state));
+                                }
                             }
                         }
                     });
@@ -544,11 +581,24 @@ fn render_boltz_swaps(
                             ui.label("Invoice:");
                             ui.text_edit_singleline(&mut boltz_state.submarine_invoice);
                         });
-                        if ui.button("Create Submarine Swap").clicked() {
+                        let btn = ui.add_enabled(
+                            !boltz_state.loading,
+                            egui::Button::new("Create Submarine Swap"),
+                        );
+                        if boltz_state.loading {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("Creating swap…");
+                            });
+                        }
+                        if btn.clicked() {
                             let invoice = boltz_state.submarine_invoice.trim().to_string();
                             if !invoice.is_empty() {
                                 let _ = wallet_cmd_tx.send(WalletCommand::BoltzCreateSubmarine { invoice });
                                 boltz_state.loading = true;
+                                boltz_state.error = None;
+                            } else {
+                                boltz_state.error = Some("Enter a Lightning invoice to swap.".to_string());
                             }
                         }
                     });
@@ -602,6 +652,30 @@ fn render_boltz_swaps(
                 let _ = wallet_cmd_tx.send(WalletCommand::BoltzListSwaps);
             }
         });
+}
+
+/// Whether `amount` is within the Boltz min/max limits (if known). When the
+/// limits have not been loaded yet, we cannot pre-validate, so allow it through
+/// and let the server enforce.
+fn in_boltz_limits(boltz_state: &BoltzViewState, amount: u64) -> bool {
+    match &boltz_state.info {
+        Some(info) if info.min_sats > 0 || info.max_sats > 0 => {
+            amount >= info.min_sats && (info.max_sats == 0 || amount <= info.max_sats)
+        }
+        _ => true,
+    }
+}
+
+/// Build a helpful amount-validation error, including the limit range if known.
+fn boltz_amount_error(boltz_state: &BoltzViewState) -> String {
+    match &boltz_state.info {
+        Some(info) if info.min_sats > 0 || info.max_sats > 0 => format!(
+            "Enter a valid amount between {} and {} sats.",
+            format_sats(info.min_sats),
+            format_sats(info.max_sats),
+        ),
+        _ => "Enter a valid whole-number amount in sats.".to_string(),
+    }
 }
 
 /// Calculate how imbalanced a channel is (0.0 = perfectly balanced, 1.0 = completely one-sided).

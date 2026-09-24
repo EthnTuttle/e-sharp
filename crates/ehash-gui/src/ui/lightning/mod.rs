@@ -34,11 +34,9 @@ impl EhashGui {
             }
             LnTab::Liquidity => {
                 let node_info = self.wallet_state.node_info.as_ref();
-                let liquidity = self.ln_view.liquidity_summary.as_ref();
                 liquidity::render_liquidity(
                     ui,
                     node_info,
-                    liquidity,
                     &mut self.ln_form,
                     &self.wallet_cmd_tx,
                     &mut self.boltz_view,

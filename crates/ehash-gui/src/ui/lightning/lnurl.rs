@@ -13,6 +13,14 @@ pub fn render_lnurl(
     bolt12_offer: Option<&str>,
     wallet_cmd_tx: &tokio_mpsc::UnboundedSender<WalletCommand>,
 ) {
+    // Auto-fetch ONCE on first open. Gate on `loaded` (not on status.is_none())
+    // so an empty/None result does not re-dispatch every frame and busy-loop.
+    if !state.loaded && !state.loading {
+        state.loading = true;
+        let _ = wallet_cmd_tx.send(WalletCommand::FetchLnurlStatus);
+        let _ = wallet_cmd_tx.send(WalletCommand::FetchLnurlInvoices);
+    }
+
     // Loading spinner
     if state.loading {
         ui.horizontal(|ui| {
@@ -21,7 +29,7 @@ pub fn render_lnurl(
         });
     }
 
-    // Status card
+    // Status card / error / empty state
     match &state.status {
         Some(status) => {
             render_status_card(ui, status);
@@ -29,7 +37,11 @@ pub fn render_lnurl(
         }
         None => {
             if !state.loading {
-                ui.label("LNURL not configured or loading...");
+                if let Some(err) = &state.error {
+                    ui.colored_label(egui::Color32::from_rgb(255, 100, 100), err);
+                } else {
+                    ui.label("LNURL not configured.");
+                }
                 ui.add_space(8.0);
             }
         }
@@ -47,6 +59,7 @@ pub fn render_lnurl(
 
     // Refresh button
     if ui.button("Refresh").clicked() {
+        state.loading = true;
         let _ = wallet_cmd_tx.send(WalletCommand::FetchLnurlStatus);
         let _ = wallet_cmd_tx.send(WalletCommand::FetchLnurlInvoices);
     }
@@ -66,9 +79,9 @@ fn render_status_card(ui: &mut egui::Ui, status: &LnurlStatus) {
                 } else {
                     egui::Color32::from_rgb(255, 80, 80)
                 };
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                ui.painter()
-                    .circle_filled(rect.center(), 5.0, dot_color);
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                ui.painter().circle_filled(rect.center(), 5.0, dot_color);
 
                 ui.label(
                     egui::RichText::new(format!("\u{26a1} {}", status.lightning_address))
@@ -91,10 +104,7 @@ fn render_status_card(ui: &mut egui::Ui, status: &LnurlStatus) {
             let min_sats = status.min_sendable_msat / 1000;
             let max_sats = status.max_sendable_msat / 1000;
             ui.horizontal(|ui| {
-                ui.label(format!(
-                    "Min: {} sats | Max: {} sats",
-                    min_sats, max_sats
-                ));
+                ui.label(format!("Min: {} sats | Max: {} sats", min_sats, max_sats));
             });
 
             // Domain
@@ -111,28 +121,26 @@ fn render_status_card(ui: &mut egui::Ui, status: &LnurlStatus) {
 fn render_bolt12_section(ui: &mut egui::Ui, bolt12_offer: Option<&str>) {
     egui::CollapsingHeader::new("BOLT12 Offer")
         .default_open(true)
-        .show(ui, |ui| {
-            match bolt12_offer {
-                Some(offer) => {
-                    let display = if offer.len() > 60 {
-                        format!("{}...", &offer[..60])
-                    } else {
-                        offer.to_string()
-                    };
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(&display).monospace().small());
-                        if ui.small_button("Copy").clicked() {
-                            ui.ctx().copy_text(offer.to_string());
-                        }
-                    });
-                }
-                None => {
-                    ui.label(
-                        egui::RichText::new("No BOLT12 offer available")
-                            .weak()
-                            .italics(),
-                    );
-                }
+        .show(ui, |ui| match bolt12_offer {
+            Some(offer) => {
+                let display = if offer.len() > 60 {
+                    format!("{}...", &offer[..60])
+                } else {
+                    offer.to_string()
+                };
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(&display).monospace().small());
+                    if ui.small_button("Copy").clicked() {
+                        ui.ctx().copy_text(offer.to_string());
+                    }
+                });
+            }
+            None => {
+                ui.label(
+                    egui::RichText::new("No BOLT12 offer available")
+                        .weak()
+                        .italics(),
+                );
             }
         });
 }
@@ -171,17 +179,17 @@ fn render_invoice_table(ui: &mut egui::Ui, invoices: &[LnurlInvoiceEntry]) {
                         ui.colored_label(settled_color, settled_icon);
 
                         // Comment
-                        let comment = invoice
-                            .comment
-                            .as_deref()
-                            .unwrap_or("-");
-                        let display_comment = if comment.len() > 30 {
-                            format!("{}...", &comment[..30])
+                        let comment = invoice.comment.as_deref().unwrap_or("-");
+                        // Truncate on a char boundary, not a byte offset — the
+                        // comment is arbitrary third-party payer text, so a
+                        // multi-byte char straddling byte 30 would panic (and crash
+                        // the whole egui render loop) with a byte slice.
+                        let display_comment = if comment.chars().count() > 30 {
+                            format!("{}...", comment.chars().take(30).collect::<String>())
                         } else {
                             comment.to_string()
                         };
-                        ui.label(&display_comment)
-                            .on_hover_text(comment);
+                        ui.label(&display_comment).on_hover_text(comment);
 
                         ui.end_row();
                     }

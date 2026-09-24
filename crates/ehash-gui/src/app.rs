@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use tokio::sync::mpsc as tokio_mpsc;
@@ -48,6 +48,32 @@ pub struct LnManagementForm {
     pub funding_address: Option<String>,
     pub action_status: Option<String>,
     pub action_is_error: bool,
+    /// When action_status was last set. Feedback is shown for a bounded window
+    /// (see ACTION_STATUS_TTL) then expires, so the routine 5s poll no longer
+    /// wipes it instantly yet it does not linger forever either.
+    pub action_status_at: Option<Instant>,
+}
+
+/// How long an LN action status message stays visible before expiring.
+pub const ACTION_STATUS_TTL: Duration = Duration::from_secs(30);
+
+impl LnManagementForm {
+    /// Set the action status feedback with the current timestamp.
+    pub fn set_action_status(&mut self, msg: String, is_error: bool) {
+        self.action_status = Some(msg);
+        self.action_is_error = is_error;
+        self.action_status_at = Some(Instant::now());
+    }
+
+    /// The action status message if it is still within its TTL, else None.
+    pub fn fresh_action_status(&self) -> Option<(&str, bool)> {
+        match (&self.action_status, self.action_status_at) {
+            (Some(msg), Some(ts)) if ts.elapsed() <= ACTION_STATUS_TTL => {
+                Some((msg.as_str(), self.action_is_error))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// A validated on-chain send held pending a confirmation click.
@@ -145,29 +171,43 @@ impl EhashGui {
         let ctx = cc.egui_ctx.clone();
 
         // Effective data-plane endpoints: supervisor writes, poller + wallet read.
-        let (ep_tx, ep_rx) = tokio::sync::watch::channel(
-            crate::supervisor::endpoints::Endpoints::default(),
-        );
+        let (ep_tx, ep_rx) =
+            tokio::sync::watch::channel(crate::supervisor::endpoints::Endpoints::default());
 
         // Spawn the single supervisor task.
         let (cmd_tx, cmd_rx) = tokio_mpsc::unbounded_channel::<Command>();
         let sup_config = config.clone();
         let sup_event_tx = event_tx.clone();
         let sup_ctx = ctx.clone();
-        runtime.spawn(supervisor_task(sup_config, sup_event_tx, cmd_rx, sup_ctx, ep_tx));
+        runtime.spawn(supervisor_task(
+            sup_config,
+            sup_event_tx,
+            cmd_rx,
+            sup_ctx,
+            ep_tx,
+        ));
 
         // Spawn wallet background task. It reads its mint/LDK endpoints from the
         // shared endpoints watch channel (no hardcoded localhost fallback).
         let (wallet_cmd_tx, wallet_cmd_rx) = tokio_mpsc::unbounded_channel::<WalletCommand>();
         let wallet_event_tx = event_tx.clone();
         let wallet_ctx = ctx.clone();
-        runtime.spawn(wallet_task(ep_rx, wallet_event_tx, wallet_cmd_rx, wallet_ctx));
+        runtime.spawn(wallet_task(
+            ep_rx,
+            wallet_event_tx,
+            wallet_cmd_rx,
+            wallet_ctx,
+        ));
 
         // Spawn config file watcher task.
         let watcher_event_tx = event_tx.clone();
         let watcher_ctx = ctx.clone();
         let config_path = persistence.config_path();
-        runtime.spawn(config_watcher_task(config_path, watcher_event_tx, watcher_ctx));
+        runtime.spawn(config_watcher_task(
+            config_path,
+            watcher_event_tx,
+            watcher_ctx,
+        ));
 
         // Trigger setup detection on startup.
         let _ = cmd_tx.send(Command::RunSetupDetection);
@@ -256,22 +296,29 @@ impl EhashGui {
                     self.log_buffer.push(service, line);
                 }
                 Event::WalletUpdate(mut state) => {
+                    // Only touch action feedback when this update actually carries a
+                    // result. Routine 5s polls always have ldk_action_result: None —
+                    // clearing here would wipe success/error messages (including an
+                    // irreversible on-chain send's txid) within one poll tick. Instead
+                    // feedback expires on its own TTL (fresh_action_status).
                     if let Some(result) = state.ldk_action_result.take() {
                         match &result {
                             crate::channels::LdkActionResult::Success(msg) => {
-                                self.ln_form.action_status = Some(msg.clone());
-                                self.ln_form.action_is_error = false;
-                                if msg.starts_with("bc1") || msg.starts_with("tb1") {
+                                self.ln_form.set_action_status(msg.clone(), false);
+                                // Persist bech32 funding addresses (mainnet bc1,
+                                // testnet/signet tb1, regtest bcrt1) for the copyable
+                                // display. bcrt1 does NOT start with "bc1".
+                                if msg.starts_with("bc1")
+                                    || msg.starts_with("tb1")
+                                    || msg.starts_with("bcrt1")
+                                {
                                     self.ln_form.funding_address = Some(msg.clone());
                                 }
                             }
                             crate::channels::LdkActionResult::Error(msg) => {
-                                self.ln_form.action_status = Some(msg.clone());
-                                self.ln_form.action_is_error = true;
+                                self.ln_form.set_action_status(msg.clone(), true);
                             }
                         }
-                    } else {
-                        self.ln_form.action_status = None;
                     }
                     self.wallet_state = state;
                 }
@@ -418,9 +465,10 @@ impl EhashGui {
                         if let Err(e) = result {
                             // Mark all launch items as failed
                             for (_name, status) in &mut wizard.launch_status {
-                                *status = crate::ui::setup_wizard::AsyncStatus::Failed(
-                                    format!("Unit write failed: {}", e),
-                                );
+                                *status = crate::ui::setup_wizard::AsyncStatus::Failed(format!(
+                                    "Unit write failed: {}",
+                                    e
+                                ));
                             }
                         }
                     }
@@ -513,7 +561,10 @@ impl eframe::App for EhashGui {
                     crate::ui::setup_wizard::WizardAction::TestBitcoindRpc { url, cookie_path } => {
                         self.send_command(Command::TestBitcoindRpc { url, cookie_path });
                     }
-                    crate::ui::setup_wizard::WizardAction::TestIrohConnection { node_id, relay_url } => {
+                    crate::ui::setup_wizard::WizardAction::TestIrohConnection {
+                        node_id,
+                        relay_url,
+                    } => {
                         self.send_command(Command::TestIrohConnection { node_id, relay_url });
                     }
                     crate::ui::setup_wizard::WizardAction::TestTpConnection { address } => {
@@ -522,11 +573,20 @@ impl eframe::App for EhashGui {
                     crate::ui::setup_wizard::WizardAction::TestTpIpc { network, data_dir } => {
                         self.send_command(Command::TestTpIpc { network, data_dir });
                     }
-                    crate::ui::setup_wizard::WizardAction::CheckBitcoinIpc { network, data_dir } => {
+                    crate::ui::setup_wizard::WizardAction::CheckBitcoinIpc {
+                        network,
+                        data_dir,
+                    } => {
                         self.send_command(Command::CheckBitcoinIpc { network, data_dir });
                     }
-                    crate::ui::setup_wizard::WizardAction::EnableBitcoinIpc { service_path, bitcoin_node_bin } => {
-                        self.send_command(Command::EnableBitcoinIpc { service_path, bitcoin_node_bin });
+                    crate::ui::setup_wizard::WizardAction::EnableBitcoinIpc {
+                        service_path,
+                        bitcoin_node_bin,
+                    } => {
+                        self.send_command(Command::EnableBitcoinIpc {
+                            service_path,
+                            bitcoin_node_bin,
+                        });
                     }
                     crate::ui::setup_wizard::WizardAction::RestartBitcoinNode => {
                         self.send_command(Command::RestartBitcoinNode);
@@ -574,10 +634,7 @@ impl eframe::App for EhashGui {
                     );
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
-                        if ui
-                            .button(egui::RichText::new("Cancel").strong())
-                            .clicked()
-                        {
+                        if ui.button(egui::RichText::new("Cancel").strong()).clicked() {
                             dismissed = true;
                         }
                         ui.add_space(20.0);

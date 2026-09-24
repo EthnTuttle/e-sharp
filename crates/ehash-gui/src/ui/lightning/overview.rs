@@ -92,45 +92,64 @@ impl EhashGui {
 
                 ui.add_space(8.0);
 
-                // Liquidity ratio bar
-                if total_capacity > 0 {
-                    let total_local: u64 =
+                // Liquidity ratio bar. These are LDK's *spendable* capacities
+                // (outbound_capacity / inbound_capacity), which exclude channel
+                // reserve, commitment-fee overhead and in-flight HTLCs — so they
+                // are labelled "Sendable / Receivable" rather than "Local / Remote"
+                // (which would imply full channel balance) and do NOT sum to
+                // capacity. The leftover is reserve/overhead, shown as the muted
+                // bar background rather than attributed to either side.
+                //
+                // Gated on ldk_reachable (not just total_capacity>0) so a PARTIAL
+                // LDK failure — reachable=false but channels already populated —
+                // does not present authoritative Sendable/Receivable figures while
+                // the Balance Summary above shows those same values as
+                // "unavailable". Matches balance_cell and liquidity.rs gating.
+                if info.ldk_reachable && total_capacity > 0 {
+                    let total_sendable: u64 =
                         info.ldk_channels.iter().map(|c| c.local_balance_sats).sum();
-                    let ratio = total_local as f32 / total_capacity as f32;
+                    let total_receivable: u64 = info
+                        .ldk_channels
+                        .iter()
+                        .map(|c| c.remote_balance_sats)
+                        .sum();
+                    let send_ratio = total_sendable as f32 / total_capacity as f32;
+                    let recv_ratio = total_receivable as f32 / total_capacity as f32;
 
                     ui.label(format!(
-                        "Local: {} sats ({:.0}%) / Remote: {} sats ({:.0}%)",
-                        total_local,
-                        ratio * 100.0,
-                        total_capacity - total_local,
-                        (1.0 - ratio) * 100.0,
+                        "Sendable: {} sats ({:.0}%) / Receivable: {} sats ({:.0}%)",
+                        total_sendable,
+                        send_ratio * 100.0,
+                        total_receivable,
+                        recv_ratio * 100.0,
                     ));
 
                     let bar_width = ui.available_width().min(400.0);
                     let bar_height = 16.0;
-                    let (rect, _response) =
-                        ui.allocate_exact_size(egui::vec2(bar_width, bar_height), egui::Sense::hover());
+                    let (rect, _response) = ui.allocate_exact_size(
+                        egui::vec2(bar_width, bar_height),
+                        egui::Sense::hover(),
+                    );
 
                     let painter = ui.painter();
 
-                    // Background (remote portion — blue)
-                    painter.rect_filled(
-                        rect,
-                        4.0,
-                        egui::Color32::from_rgb(60, 120, 200),
-                    );
+                    // Muted background = reserve / commitment overhead (belongs to
+                    // neither spendable side).
+                    painter.rect_filled(rect, 4.0, egui::Color32::from_rgb(60, 60, 60));
 
-                    // Local portion (green)
-                    let local_width = rect.width() * ratio;
-                    let local_rect = egui::Rect::from_min_size(
-                        rect.min,
-                        egui::vec2(local_width, bar_height),
+                    // Sendable portion (green), from the left.
+                    let send_width = rect.width() * send_ratio;
+                    let send_rect =
+                        egui::Rect::from_min_size(rect.min, egui::vec2(send_width, bar_height));
+                    painter.rect_filled(send_rect, 4.0, egui::Color32::from_rgb(80, 200, 120));
+
+                    // Receivable portion (blue), from the right.
+                    let recv_width = rect.width() * recv_ratio;
+                    let recv_rect = egui::Rect::from_min_size(
+                        egui::pos2(rect.max.x - recv_width, rect.min.y),
+                        egui::vec2(recv_width, bar_height),
                     );
-                    painter.rect_filled(
-                        local_rect,
-                        4.0,
-                        egui::Color32::from_rgb(80, 200, 120),
-                    );
+                    painter.rect_filled(recv_rect, 4.0, egui::Color32::from_rgb(60, 120, 200));
                 }
 
                 ui.add_space(16.0);

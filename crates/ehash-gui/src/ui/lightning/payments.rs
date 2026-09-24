@@ -45,7 +45,10 @@ pub fn render_payments(
     ui.add_space(8.0);
 
     // Payments table
-    if state.entries.is_empty() {
+    if let Some(err) = &state.error {
+        // A failed fetch must read as "unavailable", never as an empty history.
+        ui.colored_label(egui::Color32::from_rgb(255, 100, 100), err);
+    } else if state.entries.is_empty() {
         ui.label("No payments found.");
     } else {
         render_payments_table(ui, &state.entries);
@@ -155,8 +158,8 @@ fn render_payments_table(ui: &mut egui::Ui, entries: &[PaymentEntry]) {
             for entry in entries {
                 // Direction arrow
                 let dir_label = match entry.direction.as_str() {
-                    "inbound" | "incoming" | "receive" => "\u{2193}",  // down arrow
-                    "outbound" | "outgoing" | "send" => "\u{2191}",    // up arrow
+                    "inbound" | "incoming" | "receive" => "\u{2193}", // down arrow
+                    "outbound" | "outgoing" | "send" => "\u{2191}",   // up arrow
                     _ => "?",
                 };
                 let dir_color = match entry.direction.as_str() {
@@ -179,12 +182,8 @@ fn render_payments_table(ui: &mut egui::Ui, entries: &[PaymentEntry]) {
                     "succeeded" | "complete" | "success" => {
                         (egui::Color32::from_rgb(80, 220, 120), "succeeded")
                     }
-                    "pending" | "inflight" => {
-                        (egui::Color32::from_rgb(255, 220, 50), "pending")
-                    }
-                    "failed" | "error" => {
-                        (egui::Color32::from_rgb(255, 80, 80), "failed")
-                    }
+                    "pending" | "inflight" => (egui::Color32::from_rgb(255, 220, 50), "pending"),
+                    "failed" | "error" => (egui::Color32::from_rgb(255, 80, 80), "failed"),
                     _ => (egui::Color32::GRAY, entry.status.as_str()),
                 };
                 ui.colored_label(status_color, status_text);
@@ -232,7 +231,10 @@ fn render_pagination(
 
     ui.horizontal(|ui| {
         let can_prev = state.page > 0;
-        if ui.add_enabled(can_prev, egui::Button::new("< Prev")).clicked() {
+        if ui
+            .add_enabled(can_prev, egui::Button::new("< Prev"))
+            .clicked()
+        {
             state.page = state.page.saturating_sub(1);
             let _ = wallet_cmd_tx.send(WalletCommand::FetchPayments {
                 filter: state.filter.clone(),
@@ -243,7 +245,10 @@ fn render_pagination(
         ui.label(format!("Page {} / {}", state.page + 1, total_pages));
 
         let can_next = (state.page as usize + 1) < total_pages;
-        if ui.add_enabled(can_next, egui::Button::new("Next >")).clicked() {
+        if ui
+            .add_enabled(can_next, egui::Button::new("Next >"))
+            .clicked()
+        {
             state.page += 1;
             let _ = wallet_cmd_tx.send(WalletCommand::FetchPayments {
                 filter: state.filter.clone(),

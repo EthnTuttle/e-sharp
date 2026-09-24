@@ -5,6 +5,15 @@ use crate::wallet::task::WalletCommand;
 
 impl EhashGui {
     pub fn render_ln_channels(&mut self, ui: &mut egui::Ui) {
+        // Auto-fetch peers once on first open so the panel doesn't misleadingly
+        // show "No peers connected" until a manual Refresh. Gated on a flag, not
+        // on peers.is_empty(), so a genuinely empty list doesn't re-dispatch every
+        // frame.
+        if !self.ln_view.peers_loaded {
+            self.ln_view.peers_loaded = true;
+            self.send_wallet_command(WalletCommand::FetchPeers);
+        }
+
         egui::ScrollArea::vertical().show(ui, |ui| {
             self.render_channel_list(ui);
             ui.add_space(16.0);
@@ -87,11 +96,7 @@ impl EhashGui {
 
                             let painter = ui.painter();
                             // Remote (blue) background
-                            painter.rect_filled(
-                                rect,
-                                3.0,
-                                egui::Color32::from_rgb(60, 120, 200),
-                            );
+                            painter.rect_filled(rect, 3.0, egui::Color32::from_rgb(60, 120, 200));
                             // Local (green) foreground
                             let local_width = rect.width() * local_ratio;
                             let local_rect = egui::Rect::from_min_size(
@@ -281,6 +286,11 @@ impl EhashGui {
             let address = self.ln_form.connect_address.trim().to_string();
             if !node_id.is_empty() && !address.is_empty() {
                 self.send_wallet_command(WalletCommand::ConnectPeer { node_id, address });
+            } else {
+                self.ln_form.set_action_status(
+                    "Enter both a node ID and address to connect.".to_string(),
+                    true,
+                );
             }
         }
     }
@@ -318,31 +328,46 @@ impl EhashGui {
                         .desired_width(120.0),
                 );
                 ui.end_row();
-
-                ui.label("Announce:");
-                ui.checkbox(&mut self.ln_view.announce_channel, "");
-                ui.end_row();
             });
+
+        // The backend (cdk-ldk-node /api/channels/open) always opens an announced
+        // (public) channel, so no "Announce" toggle is offered — it would be a
+        // control with no effect.
 
         ui.add_space(4.0);
         if ui.button("Open Channel").clicked() {
             let node_id = self.ln_form.open_node_id.trim().to_string();
             let address = self.ln_form.open_address.trim().to_string();
-            let amount_sats: u64 = self.ln_form.open_amount_sats.trim().parse().unwrap_or(0);
-            let push_msat: Option<u64> = {
-                let s = self.ln_form.open_push_msat.trim();
-                if s.is_empty() {
-                    None
-                } else {
-                    s.parse().ok()
-                }
+            let amount_parse = self.ln_form.open_amount_sats.trim().parse::<u64>();
+            // A non-empty push that fails to parse is an error, not silently "no push".
+            let push_str = self.ln_form.open_push_msat.trim().to_string();
+            let push_parse: Result<Option<u64>, ()> = if push_str.is_empty() {
+                Ok(None)
+            } else {
+                push_str.parse::<u64>().map(Some).map_err(|_| ())
             };
-            if !node_id.is_empty() && !address.is_empty() && amount_sats > 0 {
+
+            if node_id.is_empty() || address.is_empty() {
+                self.ln_form.set_action_status(
+                    "Enter a peer node ID and address to open a channel.".to_string(),
+                    true,
+                );
+            } else if !matches!(amount_parse, Ok(a) if a > 0) {
+                self.ln_form.set_action_status(
+                    "Enter a valid channel amount (whole sats > 0).".to_string(),
+                    true,
+                );
+            } else if push_parse.is_err() {
+                self.ln_form.set_action_status(
+                    "Push amount is not a valid whole number of msat.".to_string(),
+                    true,
+                );
+            } else {
                 self.send_wallet_command(WalletCommand::OpenChannel {
                     node_id,
                     address,
-                    amount_sats,
-                    push_msat,
+                    amount_sats: amount_parse.unwrap(),
+                    push_msat: push_parse.unwrap(),
                 });
             }
         }
@@ -372,7 +397,11 @@ impl EhashGui {
 
                     for peer in &self.ln_view.peers {
                         let short_id = if peer.node_id.len() > 16 {
-                            format!("{}...{}", &peer.node_id[..8], &peer.node_id[peer.node_id.len() - 8..])
+                            format!(
+                                "{}...{}",
+                                &peer.node_id[..8],
+                                &peer.node_id[peer.node_id.len() - 8..]
+                            )
                         } else {
                             peer.node_id.clone()
                         };
@@ -392,8 +421,8 @@ impl EhashGui {
     }
 
     fn render_ln_action_status(&self, ui: &mut egui::Ui) {
-        if let Some(ref status) = self.ln_form.action_status {
-            let color = if self.ln_form.action_is_error {
+        if let Some((status, is_error)) = self.ln_form.fresh_action_status() {
+            let color = if is_error {
                 egui::Color32::from_rgb(255, 80, 80)
             } else {
                 egui::Color32::from_rgb(80, 220, 80)

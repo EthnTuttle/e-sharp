@@ -51,7 +51,10 @@ pub enum BitcoinIpcDiagnosis {
     /// IPC socket already exists and is connectable.
     SocketReady,
     /// Service found but uses `bitcoind` — `bitcoin-node` is available at this path.
-    NeedsSwitch { service_path: PathBuf, bitcoin_node_bin: PathBuf },
+    NeedsSwitch {
+        service_path: PathBuf,
+        bitcoin_node_bin: PathBuf,
+    },
     /// No bitcoin service found at all.
     NoServiceFound,
     /// Service found but binary is not from an IPC-capable build.
@@ -73,10 +76,7 @@ pub struct JdcUpstream {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TranslatorUpstream {
     /// Connect to a local JDC instance.
-    LocalJdc {
-        port: u16,
-        authority_pubkey: String,
-    },
+    LocalJdc { port: u16, authority_pubkey: String },
     /// Connect via iroh tunnel to a remote pool.
     RemoteTunnel {
         tunnel_port: u16,
@@ -177,14 +177,33 @@ pub enum Command {
 
     // Wizard commands
     RunSetupDetection,
-    DiscoverBinaries { names: Vec<String> },
+    DiscoverBinaries {
+        names: Vec<String>,
+    },
     DetectCookiePath,
-    TestBitcoindRpc { url: String, cookie_path: Option<PathBuf> },
-    TestIrohConnection { node_id: String, relay_url: String },
-    TestTpConnection { address: String },
-    TestTpIpc { network: String, data_dir: String },
-    CheckBitcoinIpc { network: String, data_dir: String },
-    EnableBitcoinIpc { service_path: PathBuf, bitcoin_node_bin: PathBuf },
+    TestBitcoindRpc {
+        url: String,
+        cookie_path: Option<PathBuf>,
+    },
+    TestIrohConnection {
+        node_id: String,
+        relay_url: String,
+    },
+    TestTpConnection {
+        address: String,
+    },
+    TestTpIpc {
+        network: String,
+        data_dir: String,
+    },
+    CheckBitcoinIpc {
+        network: String,
+        data_dir: String,
+    },
+    EnableBitcoinIpc {
+        service_path: PathBuf,
+        bitcoin_node_bin: PathBuf,
+    },
     RestartBitcoinNode,
     WriteUnitsAndLaunch {
         role: Role,
@@ -205,14 +224,28 @@ pub enum Command {
 
 #[derive(Debug, Clone)]
 pub enum Event {
-    ServiceStateChanged { service: ServiceId, state: ServiceState },
-    LogLine { service: ServiceId, line: String },
+    ServiceStateChanged {
+        service: ServiceId,
+        state: ServiceState,
+    },
+    LogLine {
+        service: ServiceId,
+        line: String,
+    },
     WalletUpdate(WalletState),
-    Error { msg: String },
-    ResourceUpdate { service: ServiceId, stats: ProcessStats },
+    Error {
+        msg: String,
+    },
+    ResourceUpdate {
+        service: ServiceId,
+        stats: ProcessStats,
+    },
     ConfigReloaded(AppConfig),
     /// Reachability of the remote SSH host changed (edge-debounced by the supervisor).
-    RemoteHostHealth { host: String, reachable: bool },
+    RemoteHostHealth {
+        host: String,
+        reachable: bool,
+    },
     SetupDetection {
         mint_unit: UnitFileState,
         translator_unit: UnitFileState,
@@ -232,13 +265,19 @@ pub enum Event {
 
     // Boltz swap events
     BoltzInfoUpdate(BoltzInfo),
-    BoltzSwapsUpdate { active: Vec<BoltzSwapEntry>, history: Vec<BoltzSwapEntry> },
+    BoltzSwapsUpdate {
+        active: Vec<BoltzSwapEntry>,
+        history: Vec<BoltzSwapEntry>,
+    },
     BoltzSwapCreated(String),
     BoltzError(String),
 
     // Wizard events
     SetupNeeded(bool),
-    BinaryDiscovered { name: String, info: Option<BinaryInfo> },
+    BinaryDiscovered {
+        name: String,
+        info: Option<BinaryInfo>,
+    },
     CookiePathDetected(Option<PathBuf>),
     BitcoindRpcResult(Result<BitcoindStatus, String>),
     IrohConnectionResult(Result<(), String>),
@@ -246,11 +285,17 @@ pub enum Event {
     BitcoinIpcCheckResult(BitcoinIpcDiagnosis),
     BitcoinIpcEnableResult(Result<(), String>),
     UnitWriteResult(Result<(), String>),
-    ServiceLaunchProgress { service: String, success: bool },
+    ServiceLaunchProgress {
+        service: String,
+        success: bool,
+    },
     SetupComplete,
 
     // Database reset results
-    DbResetResult { success: bool, message: String },
+    DbResetResult {
+        success: bool,
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -367,11 +412,13 @@ pub struct LightningViewState {
     pub active_tab: LnTab,
     pub payments_state: PaymentsState,
     pub lnurl_state: LnurlViewState,
-    pub liquidity_summary: Option<LiquiditySummary>,
     pub peers: Vec<PeerInfo>,
+    /// True once peers have been fetched at least once, so the Channels tab
+    /// auto-fetches exactly once on first open instead of showing a misleading
+    /// "No peers connected" until the operator clicks Refresh.
+    pub peers_loaded: bool,
     pub selected_channel_id: Option<String>,
     pub confirm_force_close: Option<String>,
-    pub announce_channel: bool,
 }
 
 // ─── Payments ───────────────────────────────────────────────────────────────
@@ -390,17 +437,6 @@ impl Default for PaymentFilter {
     }
 }
 
-impl PaymentFilter {
-    pub fn as_query(&self) -> &'static str {
-        match self {
-            Self::All => "all",
-            Self::Inbound => "inbound",
-            Self::Outbound => "outbound",
-            Self::Failed => "failed",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct PaymentsState {
     pub entries: Vec<PaymentEntry>,
@@ -413,6 +449,9 @@ pub struct PaymentsState {
     /// "never fetched" from "fetched, empty" so the view auto-fetches exactly
     /// once instead of busy-looping every frame while the list is empty.
     pub loaded: bool,
+    /// Set when the last fetch failed (endpoint unreachable / error). Lets the
+    /// view show "unavailable" instead of a misleading "No payments found."
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -442,6 +481,13 @@ pub struct LnurlViewState {
     pub status: Option<LnurlStatus>,
     pub invoices: Vec<LnurlInvoiceEntry>,
     pub loading: bool,
+    /// True once a status fetch has completed (even on error), so the tab
+    /// auto-fetches exactly once on first open rather than sitting on the
+    /// "not configured or loading" placeholder until a manual Refresh.
+    pub loaded: bool,
+    /// Set when the last status fetch failed, to distinguish "unavailable"
+    /// from "not configured".
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -462,18 +508,6 @@ pub struct LnurlInvoiceEntry {
     pub created_at: u64,
     pub comment: Option<String>,
     pub settled: bool,
-}
-
-// ─── Liquidity ──────────────────────────────────────────────────────────────
-
-#[derive(Debug, Clone)]
-pub struct LiquiditySummary {
-    pub total_capacity_sats: u64,
-    pub total_local_sats: u64,
-    pub total_remote_sats: u64,
-    pub outbound_ratio: f32,
-    pub channels_low_local: u32,
-    pub channels_low_remote: u32,
 }
 
 // ─── Boltz Swaps ───────────────────────────────────────────────────────────

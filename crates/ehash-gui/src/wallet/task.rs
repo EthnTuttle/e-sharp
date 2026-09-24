@@ -11,18 +11,16 @@ use tracing::{debug, error, info, warn};
 
 use crate::supervisor::endpoints::Endpoints;
 
-use ehash_cli::{
-    MintClient, TokenStore, select_proofs_for_amount, stored_proof_to_melt,
-};
 use ehash_cli::melt::{calculate_meltable_balance, KeysetLifecycleInfo, TrancheConfigResponse};
 use ehash_cli::mint::token_store_path;
 use ehash_cli::wallet::wallet_path;
+use ehash_cli::{select_proofs_for_amount, stored_proof_to_melt, MintClient, TokenStore};
 
 use crate::channels::{
-    BoltzInfo, BoltzSwapEntry, ChannelInfo, Event, KeysetBalance, KeysetLifecycle,
-    LdkActionResult, LiquiditySummary, LnurlInvoiceEntry, LnurlStatus, LnurlViewState,
-    NodeInfo, PaymentEntry, PaymentFilter, PaymentsSummary, PaymentsState, PeerInfo,
-    PendingMelt, TrancheConfig, TrancheDisplay, WalletState,
+    BoltzInfo, BoltzSwapEntry, ChannelInfo, Event, KeysetBalance, KeysetLifecycle, LdkActionResult,
+    LnurlInvoiceEntry, LnurlStatus, LnurlViewState, NodeInfo, PaymentEntry, PaymentFilter,
+    PaymentsState, PaymentsSummary, PeerInfo, PendingMelt, TrancheConfig, TrancheDisplay,
+    WalletState,
 };
 
 /// Commands sent from the UI to the wallet background task.
@@ -182,7 +180,13 @@ pub async fn wallet_task(
                         // once and does not busy-loop while the list stays empty.
                         let state = match ldk_web_port {
                             Some(p) => fetch_payments(p, filter, page).await,
-                            None => PaymentsState { filter, page, loaded: true, ..Default::default() },
+                            None => PaymentsState {
+                                filter,
+                                page,
+                                loaded: true,
+                                error: Some("Payment history unavailable (LDK endpoint unreachable)".to_string()),
+                                ..Default::default()
+                            },
                         };
                         let _ = event_tx.send(Event::PaymentsUpdate(state));
                         ctx.request_repaint();
@@ -196,16 +200,22 @@ pub async fn wallet_task(
                         ctx.request_repaint();
                     }
                     Some(WalletCommand::FetchLnurlStatus) => {
-                        let state = match ldk_web_port {
-                            Some(p) => fetch_lnurl_status(p).await,
-                            None => LnurlViewState::default(),
+                        // LNURL routes are served by the MINT HTTP server, not the
+                        // cdk-ldk-node admin port — query via the mint client base URL.
+                        let state = match client.as_ref() {
+                            Some(c) => fetch_lnurl_status(c).await,
+                            None => LnurlViewState {
+                                loaded: true,
+                                error: Some("Mint unavailable (remote tunnel down)".to_string()),
+                                ..Default::default()
+                            },
                         };
                         let _ = event_tx.send(Event::LnurlUpdate(state));
                         ctx.request_repaint();
                     }
                     Some(WalletCommand::FetchLnurlInvoices) => {
-                        let invoices = match ldk_web_port {
-                            Some(p) => fetch_lnurl_invoices(p).await,
+                        let invoices = match client.as_ref() {
+                            Some(c) => fetch_lnurl_invoices(c).await,
                             None => Vec::new(),
                         };
                         let _ = event_tx.send(Event::LnurlInvoicesUpdate(invoices));
@@ -229,11 +239,15 @@ pub async fn wallet_task(
                     Some(WalletCommand::BoltzGetInfo) => {
                         if let Some(c) = client.as_ref() {
                             handle_boltz_get_info(c, &event_tx, &ctx).await;
+                        } else {
+                            send_mint_unavailable(&event_tx, &ctx);
                         }
                     }
                     Some(WalletCommand::BoltzListSwaps) => {
                         if let Some(c) = client.as_ref() {
                             handle_boltz_list_swaps(c, &event_tx, &ctx).await;
+                        } else {
+                            send_mint_unavailable(&event_tx, &ctx);
                         }
                     }
                     Some(WalletCommand::BoltzCreateReverse { amount_sats }) => {
@@ -311,9 +325,7 @@ async fn refresh_wallet_state(
 
     // Try to get keyset lifecycle info from the mint
     let keysets = match client.get_keysets_lifecycle().await {
-        Ok(lifecycle_infos) => {
-            build_keyset_balances(&token_store, &lifecycle_infos)
-        }
+        Ok(lifecycle_infos) => build_keyset_balances(&token_store, &lifecycle_infos),
         Err(e) => {
             debug!("Could not reach mint for keyset lifecycle: {}", e);
             build_keyset_balances_local(&token_store)
@@ -381,7 +393,11 @@ async fn fetch_node_info(
         .send()
         .await
     {
-        Ok(resp) => resp.json().await.unwrap_or_default(),
+        // reqwest does not treat 4xx/5xx as errors, so gate on status explicitly —
+        // otherwise an erroring mint yields a half-populated "Unknown" NodeInfo
+        // instead of the honest "unavailable" state.
+        Ok(resp) if resp.status().is_success() => resp.json().await.unwrap_or_default(),
+        Ok(_) => return None,
         Err(_) => return None,
     };
 
@@ -499,10 +515,8 @@ async fn fetch_ldk_info(web_port: u16) -> (bool, Option<String>, Vec<ChannelInfo
                 .map(|arr| {
                     arr.iter()
                         .map(|ch| {
-                            let outbound_msat =
-                                ch["outbound_capacity_msat"].as_u64().unwrap_or(0);
-                            let inbound_msat =
-                                ch["inbound_capacity_msat"].as_u64().unwrap_or(0);
+                            let outbound_msat = ch["outbound_capacity_msat"].as_u64().unwrap_or(0);
+                            let inbound_msat = ch["inbound_capacity_msat"].as_u64().unwrap_or(0);
                             ChannelInfo {
                                 user_channel_id: ch["user_channel_id"]
                                     .as_str()
@@ -562,7 +576,10 @@ fn build_keyset_balances(
     }
 
     // Also include any tokens from keysets not in the lifecycle list
-    let known_ids: Vec<&str> = lifecycle_infos.iter().map(|i| i.keyset_id.as_str()).collect();
+    let known_ids: Vec<&str> = lifecycle_infos
+        .iter()
+        .map(|i| i.keyset_id.as_str())
+        .collect();
     let mut extra_keysets = std::collections::HashMap::<String, u64>::new();
     for proof in &token_store.proofs {
         if !known_ids.contains(&proof.keyset_id.as_str()) {
@@ -653,14 +670,15 @@ async fn handle_melt(
     };
 
     let total_needed = quote.amount + quote.fee_reserve;
-    let (proof_indices, _overage) = match select_proofs_for_amount(&token_store, &keyset_id, total_needed) {
-        Ok(result) => result,
-        Err(e) => {
-            error!("Insufficient proofs for melt: {}", e);
-            send_melt_error(event_tx, ctx, &format!("Insufficient balance: {}", e));
-            return;
-        }
-    };
+    let (proof_indices, _overage) =
+        match select_proofs_for_amount(&token_store, &keyset_id, total_needed) {
+            Ok(result) => result,
+            Err(e) => {
+                error!("Insufficient proofs for melt: {}", e);
+                send_melt_error(event_tx, ctx, &format!("Insufficient balance: {}", e));
+                return;
+            }
+        };
 
     // Convert selected proofs to melt format
     let proofs_for_melt: Vec<_> = proof_indices
@@ -690,12 +708,9 @@ async fn handle_melt(
             }
 
             // Refresh and send updated state
-            let state = refresh_wallet_state(
-                Some(client),
-                ldk_web_port,
-                mint_http_display,
-                token_path,
-            ).await;
+            let state =
+                refresh_wallet_state(Some(client), ldk_web_port, mint_http_display, token_path)
+                    .await;
             let _ = event_tx.send(Event::WalletUpdate(state));
             ctx.request_repaint();
         }
@@ -724,8 +739,7 @@ async fn send_ldk_result(
     ctx: &egui::Context,
     result: LdkActionResult,
 ) {
-    let mut state =
-        refresh_wallet_state(client, ldk_web_port, mint_http_display, token_path).await;
+    let mut state = refresh_wallet_state(client, ldk_web_port, mint_http_display, token_path).await;
     state.ldk_action_result = Some(result);
     let _ = event_tx.send(Event::WalletUpdate(state));
     ctx.request_repaint();
@@ -743,9 +757,10 @@ async fn handle_ldk_connect(web_port: u16, node_id: &str, address: &str) -> LdkA
         .send()
         .await
     {
-        Ok(resp) if resp.status().is_success() => {
-            LdkActionResult::Success(format!("Connected to {}", &node_id[..12.min(node_id.len())]))
-        }
+        Ok(resp) if resp.status().is_success() => LdkActionResult::Success(format!(
+            "Connected to {}",
+            &node_id[..12.min(node_id.len())]
+        )),
         Ok(resp) => {
             let text = resp.text().await.unwrap_or_default();
             LdkActionResult::Error(format!("Connect failed: {}", text))
@@ -867,13 +882,13 @@ async fn handle_ldk_get_address(web_port: u16) -> LdkActionResult {
 
 async fn fetch_payments(web_port: u16, filter: PaymentFilter, page: u32) -> PaymentsState {
     // cdk-ldk-node GET /api/payments?page=&per_page=&filter= (1-indexed page).
-    // Direction filters are applied SERVER-side (so rows and total_count agree);
-    // cdk has no status filter, so `Failed` is filtered client-side (its page
-    // count may then be approximate, which is acceptable for the rare view).
+    // All filters (direction AND failed-status) are applied SERVER-side, so the
+    // returned rows and total_count agree and pagination is exact.
     let server_filter = match filter {
         PaymentFilter::Inbound => "incoming",
         PaymentFilter::Outbound => "outgoing",
-        PaymentFilter::All | PaymentFilter::Failed => "all",
+        PaymentFilter::Failed => "failed",
+        PaymentFilter::All => "all",
     };
     let url = format!(
         "http://127.0.0.1:{}/api/payments?page={}&per_page=25&filter={}",
@@ -903,11 +918,6 @@ async fn fetch_payments(web_port: u16, filter: PaymentFilter, page: u32) -> Paym
                     timestamp: p["timestamp"].as_u64(),
                     payment_hash: p["payment_hash"].as_str().map(|s| s.to_string()),
                 })
-                // Direction is handled server-side; only Failed needs client filtering.
-                .filter(|e| match filter {
-                    PaymentFilter::Failed => e.status.eq_ignore_ascii_case("failed"),
-                    _ => true,
-                })
                 .collect();
             let total_count = body["total_count"].as_u64().unwrap_or(0) as usize;
 
@@ -919,6 +929,7 @@ async fn fetch_payments(web_port: u16, filter: PaymentFilter, page: u32) -> Paym
                 total_count,
                 loading: false,
                 loaded: true,
+                error: None,
             }
         }
         _ => PaymentsState {
@@ -929,6 +940,7 @@ async fn fetch_payments(web_port: u16, filter: PaymentFilter, page: u32) -> Paym
             total_count: 0,
             loading: false,
             loaded: true,
+            error: Some("Payment history unavailable (LDK endpoint unreachable)".to_string()),
         },
     }
 }
@@ -961,8 +973,11 @@ async fn fetch_payments_summary(web_port: u16) -> Option<PaymentsSummary> {
     }
 }
 
-async fn fetch_lnurl_status(web_port: u16) -> LnurlViewState {
-    let url = format!("http://127.0.0.1:{}/v1/lnurl/status", web_port);
+async fn fetch_lnurl_status(client: &MintClient) -> LnurlViewState {
+    // LNURL management routes (/v1/lnurl/*) are mounted on the MINT HTTP server,
+    // NOT the cdk-ldk-node admin web server (which only serves /api/*). Query the
+    // mint base URL, mirroring the Boltz handlers.
+    let url = format!("{}/v1/lnurl/status", client.base_url());
 
     match reqwest::Client::new()
         .get(&url)
@@ -984,14 +999,25 @@ async fn fetch_lnurl_status(web_port: u16) -> LnurlViewState {
                 }),
                 invoices: vec![],
                 loading: false,
+                loaded: true,
+                error: None,
             }
         }
-        _ => LnurlViewState::default(),
+        Ok(resp) => LnurlViewState {
+            loaded: true,
+            error: Some(format!("LNURL status unavailable (HTTP {})", resp.status())),
+            ..Default::default()
+        },
+        Err(e) => LnurlViewState {
+            loaded: true,
+            error: Some(format!("LNURL status unavailable: {}", e)),
+            ..Default::default()
+        },
     }
 }
 
-async fn fetch_lnurl_invoices(web_port: u16) -> Vec<LnurlInvoiceEntry> {
-    let url = format!("http://127.0.0.1:{}/v1/lnurl/invoices?limit=50", web_port);
+async fn fetch_lnurl_invoices(client: &MintClient) -> Vec<LnurlInvoiceEntry> {
+    let url = format!("{}/v1/lnurl/invoices?limit=50", client.base_url());
 
     match reqwest::Client::new()
         .get(&url)
@@ -1079,11 +1105,7 @@ async fn fetch_peers(web_port: u16) -> Vec<PeerInfo> {
 
 // ─── Boltz swap handlers ───────────────────────────────────────────────────
 
-async fn handle_boltz_get_info(
-    client: &MintClient,
-    event_tx: &Sender<Event>,
-    ctx: &egui::Context,
-) {
+async fn handle_boltz_get_info(client: &MintClient, event_tx: &Sender<Event>, ctx: &egui::Context) {
     let url = format!("{}/v1/boltz/info", client.base_url());
     match reqwest::Client::new()
         .get(&url)
@@ -1180,7 +1202,9 @@ async fn handle_boltz_create_reverse(
         Ok(resp) => {
             let status = resp.status();
             let msg = resp.text().await.unwrap_or_default();
-            let _ = event_tx.send(Event::BoltzError(format!("Reverse swap failed ({status}): {msg}")));
+            let _ = event_tx.send(Event::BoltzError(format!(
+                "Reverse swap failed ({status}): {msg}"
+            )));
             ctx.request_repaint();
         }
         Err(e) => {
@@ -1215,7 +1239,9 @@ async fn handle_boltz_create_submarine(
         Ok(resp) => {
             let status = resp.status();
             let msg = resp.text().await.unwrap_or_default();
-            let _ = event_tx.send(Event::BoltzError(format!("Submarine swap failed ({status}): {msg}")));
+            let _ = event_tx.send(Event::BoltzError(format!(
+                "Submarine swap failed ({status}): {msg}"
+            )));
             ctx.request_repaint();
         }
         Err(e) => {

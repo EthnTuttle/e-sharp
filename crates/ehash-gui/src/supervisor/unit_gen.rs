@@ -6,7 +6,9 @@ use anyhow::{Context, Result};
 use tokio::process::Command;
 use tracing::{debug, info, warn};
 
-use crate::channels::{JdcConfig, JdcMode, JdcTpType, MinerTranslatorConfig, OperatorMintConfig, TranslatorUpstream};
+use crate::channels::{
+    JdcConfig, JdcMode, JdcTpType, MinerTranslatorConfig, OperatorMintConfig, TranslatorUpstream,
+};
 
 /// Configuration for generating a systemd unit file.
 pub struct UnitConfig {
@@ -61,7 +63,10 @@ pub fn generate_operator_units(config: &OperatorMintConfig) -> GeneratedUnits {
         "authority_secret_key = \"{}\"\n",
         config.sv2_authority_secret_key
     ));
-    toml.push_str(&format!("max_connections = {}\n", config.sv2_max_connections));
+    toml.push_str(&format!(
+        "max_connections = {}\n",
+        config.sv2_max_connections
+    ));
     toml.push('\n');
 
     toml.push_str("[mint]\n");
@@ -97,12 +102,24 @@ pub fn generate_operator_units(config: &OperatorMintConfig) -> GeneratedUnits {
     toml.push_str("coinbase_maturity_blocks = 100\n");
     toml.push_str("state_check_interval_secs = 60\n");
     toml.push_str("melting_expiry_blocks = 144\n");
+    // Difficulty-epoch separation: rotate keysets at each retarget so pre- and
+    // post-retarget shares never share a payout pool. Mainnet only changes nBits
+    // on 2016-block boundaries, so require one.
+    toml.push_str("retarget_detection_enabled = true\n");
+    toml.push_str("retarget_require_epoch_boundary = true\n");
+    toml.push_str("retarget_poll_interval_secs = 600\n");
     toml.push('\n');
 
     for tranche in &config.tranches {
         toml.push_str("[[tranches]]\n");
-        toml.push_str(&format!("floor = {}\n", format_tranche_float(tranche.floor)));
-        toml.push_str(&format!("ceiling = {}\n", format_tranche_float(tranche.ceiling)));
+        toml.push_str(&format!(
+            "floor = {}\n",
+            format_tranche_float(tranche.floor)
+        ));
+        toml.push_str(&format!(
+            "ceiling = {}\n",
+            format_tranche_float(tranche.ceiling)
+        ));
         toml.push_str(&format!("base_reward = {}\n", tranche.base_reward));
         toml.push_str(&format!("weight = {}\n", tranche.weight));
         toml.push_str("\n");
@@ -169,16 +186,31 @@ pub fn generate_miner_units(
     // Determine upstream address and after-dependency based on config
     let (upstream_addr, upstream_port, authority_pubkey, after_dep) = match translator_config {
         Some(cfg) => match &cfg.upstream {
-            TranslatorUpstream::LocalJdc { port, authority_pubkey } => {
-                ("127.0.0.1".to_string(), *port, authority_pubkey.clone(), "ehash-jdc.service".to_string())
-            }
-            TranslatorUpstream::RemoteTunnel { tunnel_port, authority_pubkey } => {
-                ("127.0.0.1".to_string(), *tunnel_port, authority_pubkey.clone(), "iroh-tunnel.service".to_string())
-            }
+            TranslatorUpstream::LocalJdc {
+                port,
+                authority_pubkey,
+            } => (
+                "127.0.0.1".to_string(),
+                *port,
+                authority_pubkey.clone(),
+                "ehash-jdc.service".to_string(),
+            ),
+            TranslatorUpstream::RemoteTunnel {
+                tunnel_port,
+                authority_pubkey,
+            } => (
+                "127.0.0.1".to_string(),
+                *tunnel_port,
+                authority_pubkey.clone(),
+                "iroh-tunnel.service".to_string(),
+            ),
         },
-        None => {
-            ("127.0.0.1".to_string(), 33333, String::new(), "iroh-tunnel.service".to_string())
-        }
+        None => (
+            "127.0.0.1".to_string(),
+            33333,
+            String::new(),
+            "iroh-tunnel.service".to_string(),
+        ),
     };
 
     let needs_tunnel = match translator_config {
@@ -208,9 +240,7 @@ pub fn generate_miner_units(
     let user_identity = translator_config
         .map(|c| c.user_identity.clone())
         .unwrap_or_default();
-    let downstream_port = translator_config
-        .map(|c| c.downstream_port)
-        .unwrap_or(3333);
+    let downstream_port = translator_config.map(|c| c.downstream_port).unwrap_or(3333);
 
     let mut toml = String::new();
     toml.push_str(&format!("downstream_address = \"0.0.0.0\"\n"));
@@ -272,7 +302,10 @@ pub fn generate_jdc_unit(config: &JdcConfig) -> GeneratedUnits {
     let mut toml = String::new();
 
     // Top-level JDC config
-    toml.push_str(&format!("listening_address = \"{}\"\n", config.listening_address));
+    toml.push_str(&format!(
+        "listening_address = \"{}\"\n",
+        config.listening_address
+    ));
     toml.push_str("max_supported_version = 2\n");
     toml.push_str("min_supported_version = 2\n");
     toml.push_str(&format!(
@@ -289,9 +322,7 @@ pub fn generate_jdc_unit(config: &JdcConfig) -> GeneratedUnits {
     toml.push_str(&format!("mode = \"{}\"\n", config.mode.as_str()));
     toml.push_str("jdc_signature = \"ehash-jdc\"\n");
     toml.push_str("supported_extensions = [0x0002]\n");
-    toml.push_str(&format!(
-        "monitoring_address = \"0.0.0.0:9091\"\n"
-    ));
+    toml.push_str(&format!("monitoring_address = \"0.0.0.0:9091\"\n"));
     toml.push_str("monitoring_cache_refresh_secs = 15\n");
     toml.push('\n');
 
@@ -310,10 +341,7 @@ pub fn generate_jdc_unit(config: &JdcConfig) -> GeneratedUnits {
             toml.push_str(&format!("pool_port = {}\n", upstream.pool_port));
             toml.push_str(&format!("jds_address = \"{}\"\n", upstream.jds_address));
             toml.push_str(&format!("jds_port = {}\n", upstream.jds_port));
-            toml.push_str(&format!(
-                "user_identity = \"{}\"\n",
-                upstream.user_identity
-            ));
+            toml.push_str(&format!("user_identity = \"{}\"\n", upstream.user_identity));
             toml.push('\n');
         }
     }
@@ -438,7 +466,10 @@ pub async fn write_units(units: &GeneratedUnits) -> Result<()> {
             .mode(0o600)
             .open(&config_file.path)
             .with_context(|| {
-                format!("failed to create config file {}", config_file.path.display())
+                format!(
+                    "failed to create config file {}",
+                    config_file.path.display()
+                )
             })?;
         f.write_all(config_file.contents.as_bytes())
             .with_context(|| {
@@ -528,7 +559,8 @@ pub fn generate_authority_key() -> String {
 
     let mut buf = [0u8; 32];
     let mut file = fs::File::open("/dev/urandom").expect("failed to open /dev/urandom");
-    file.read_exact(&mut buf).expect("failed to read from /dev/urandom");
+    file.read_exact(&mut buf)
+        .expect("failed to read from /dev/urandom");
 
     buf.iter().map(|b| format!("{:02x}", b)).collect()
 }
