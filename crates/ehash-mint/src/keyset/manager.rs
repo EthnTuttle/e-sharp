@@ -7,7 +7,7 @@ use crate::bitcoin::{BitcoinRpcClient, BitcoinRpcError, ChainTipInfo};
 use crate::config::TrancheConfig;
 use ehash_sv2::HEIGHT_UNKNOWN;
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use tracing::{debug, error, info, warn};
 
 /// Bitcoin's difficulty adjustment interval, in blocks.
@@ -58,6 +58,19 @@ pub struct KeysetLifecycleManager {
     /// handed to [`tokio::task::spawn_blocking`], which needs an owned `'static`
     /// handle. See [`Self::rpc_call`].
     bitcoin_rpc: Option<Arc<BitcoinRpcClient>>,
+    /// Serializes issuance against rotation and payout.
+    ///
+    /// Share ingestion and block/LN/retarget handling run on separate tasks.
+    /// Without this lock a share could be credited to a keyset after its
+    /// cohort was snapshotted for rotation (or payout), so its issuance would
+    /// land on neither the old cohort's payout nor the new cohort. Holding it
+    /// makes every credit land wholly on the cohort that was Active at the
+    /// time, and makes the rotation itself atomic: there is never a moment
+    /// where a tranche has no Active keyset to credit.
+    ///
+    /// Never held across a Bitcoin RPC call (those run on `spawn_blocking`
+    /// and can take seconds), or share ingestion would stall behind them.
+    rotation_lock: Mutex<()>,
 }
 
 /// Callback type for rotating CDK keysets.
@@ -77,6 +90,7 @@ impl KeysetLifecycleManager {
             store,
             rotate_callback: Arc::new(RwLock::new(None)),
             bitcoin_rpc: None,
+            rotation_lock: Mutex::new(()),
         }
     }
 
@@ -93,6 +107,7 @@ impl KeysetLifecycleManager {
             store,
             rotate_callback: Arc::new(RwLock::new(None)),
             bitcoin_rpc: Some(Arc::new(bitcoin_rpc)),
+            rotation_lock: Mutex::new(()),
         }
     }
 
@@ -161,11 +176,16 @@ impl KeysetLifecycleManager {
     }
 
     /// Record ehash tokens issued against the active keyset for a specific tranche.
+    ///
+    /// Returns the keyset that was credited and its new issuance total. The
+    /// tokens for this issuance must be signed on that keyset and no other:
+    /// its payout slice is sized by exactly this issuance.
     pub async fn record_issued_for_tranche(
         &self,
         tranche_index: usize,
         amount: u64,
-    ) -> Result<u64, ManagerError> {
+    ) -> Result<(KeysetId, u64), ManagerError> {
+        let _guard = self.rotation_lock.lock().await;
         let active = self
             .store
             .get_active_for_tranche(tranche_index)
@@ -182,11 +202,12 @@ impl KeysetLifecycleManager {
             "Recorded issued ehash"
         );
 
-        Ok(total)
+        Ok((active.keyset_id, total))
     }
 
     /// Record ehash tokens issued against the first active keyset (backward compat).
     pub async fn record_issued(&self, amount: u64) -> Result<u64, ManagerError> {
+        let _guard = self.rotation_lock.lock().await;
         let active = self
             .store
             .get_active()
@@ -221,6 +242,9 @@ impl KeysetLifecycleManager {
             "Handling block found event"
         );
 
+        // Held for the whole rotation, so the snapshot below is current and no
+        // share is credited to a keyset between its snapshot and its transition.
+        let _guard = self.rotation_lock.lock().await;
         let actives = self.store.get_all_active().await;
         if actives.is_empty() {
             return Err(ManagerError::NoActiveKeyset);
@@ -302,6 +326,7 @@ impl KeysetLifecycleManager {
             "Handling LN payment event - triggering keyset rotation"
         );
 
+        let _guard = self.rotation_lock.lock().await;
         let actives = self.store.get_all_active().await;
         if actives.is_empty() {
             return Err(ManagerError::NoActiveKeyset);
@@ -342,7 +367,8 @@ impl KeysetLifecycleManager {
 
         // The LN amount is known up front, so the cohort melts immediately —
         // one pool, split across the whole cohort plus any bucketed keysets.
-        self.distribute_payout(&rotated_ids, amount_sats).await?;
+        self.distribute_payout_locked(&rotated_ids, amount_sats)
+            .await?;
 
         info!("LN payment rotation complete");
         Ok(first_new_id)
@@ -381,6 +407,7 @@ impl KeysetLifecycleManager {
             "Handling difficulty retarget - rotating and bucketing forward"
         );
 
+        let _guard = self.rotation_lock.lock().await;
         let actives = self.store.get_all_active().await;
         if actives.is_empty() {
             return Err(ManagerError::NoActiveKeyset);
@@ -863,6 +890,20 @@ impl KeysetLifecycleManager {
         trigger_keyset_ids: &[KeysetId],
         payout_sats: u64,
     ) -> Result<(), ManagerError> {
+        let _guard = self.rotation_lock.lock().await;
+        self.distribute_payout_locked(trigger_keyset_ids, payout_sats)
+            .await
+    }
+
+    /// [`Self::distribute_payout`] for callers already holding `rotation_lock`.
+    ///
+    /// Claimants are read under the lock, so each slice is sized by the
+    /// keyset's issuance as committed — no share can be credited in between.
+    async fn distribute_payout_locked(
+        &self,
+        trigger_keyset_ids: &[KeysetId],
+        payout_sats: u64,
+    ) -> Result<(), ManagerError> {
         // Collect claimants: the trigger cohort plus every bucketed keyset.
         // Dedup by id — a keyset must never appear twice or it would be
         // allocated two slices of the same pool.
@@ -993,6 +1034,7 @@ impl KeysetLifecycleManager {
         keyset_id: &KeysetId,
         block_hash: [u8; 32],
     ) -> Result<(), ManagerError> {
+        let _guard = self.rotation_lock.lock().await;
         let mut lifecycle = self
             .store
             .get(keyset_id)
@@ -1018,6 +1060,7 @@ impl KeysetLifecycleManager {
     /// Expiry is block-height-based: keysets expire after `melting_expiry_blocks`
     /// blocks have passed since they entered the Melting state.
     pub async fn check_expiry(&self) -> Result<Vec<KeysetId>, ManagerError> {
+        let _guard = self.rotation_lock.lock().await;
         let current_height = self.latest_chain_tip().await.map(|(h, _)| h).unwrap_or(0);
 
         let melting = self.store.get_melting().await;
@@ -1071,14 +1114,34 @@ impl KeysetLifecycleManager {
         ehash_amount: u64,
         sat_amount: u64,
     ) -> Result<(), ManagerError> {
-        let mut lifecycle = self
+        let lifecycle = self
             .store
             .get(keyset_id)
             .await
             .ok_or_else(|| ManagerError::KeysetNotFound(keyset_id.clone()))?;
 
-        lifecycle.record_redemption(ehash_amount, sat_amount)?;
-        self.store.update(lifecycle).await?;
+        // Validate against the current row for a descriptive error, then apply
+        // with the store's atomic check-and-increment. Writing the lifecycle
+        // back would clobber a concurrent `try_record_redemption` and let the
+        // keyset pay out more than its slice.
+        let mut check = lifecycle;
+        check.record_redemption(ehash_amount, sat_amount)?;
+        if !self
+            .store
+            .try_record_redemption(keyset_id, ehash_amount, sat_amount)
+            .await?
+        {
+            return Err(StateTransitionError::InsufficientLiquidity {
+                requested: sat_amount,
+                available: self
+                    .store
+                    .get(keyset_id)
+                    .await
+                    .and_then(|lc| lc.remaining_sats())
+                    .unwrap_or(0),
+            }
+            .into());
+        }
 
         debug!(
             keyset_id = %keyset_id,
@@ -2086,6 +2149,84 @@ mod tests {
             panic!("expected Melting");
         };
         assert_eq!(*available_sats, 980_000, "the whole pool, once — not twice");
+    }
+
+    // ---- Issuance vs rotation races ----
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn test_concurrent_issuance_and_block_found_lose_nothing() {
+        use std::collections::HashMap;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        let store = Arc::new(KeysetStore::new_in_memory());
+        let manager = Arc::new(KeysetLifecycleManager::new(
+            test_config(),
+            store,
+            crate::config::default_tranches(),
+        ));
+        // A rotation that yields widens the window between a keyset leaving
+        // Active and its replacement appearing.
+        let counter = Arc::new(AtomicU64::new(100));
+        let rotate_cb: RotateCallback = Box::new(move || {
+            let counter = Arc::clone(&counter);
+            Box::pin(async move {
+                tokio::task::yield_now().await;
+                let n = counter.fetch_add(1, Ordering::SeqCst);
+                tokio::task::yield_now().await;
+                Ok(format!("keyset_rotated_{n}"))
+            })
+        });
+        manager.set_rotate_callback(rotate_cb).await;
+        manager
+            .initialize_active_keysets("keyset0".to_string())
+            .await
+            .unwrap();
+
+        let mut credited: HashMap<KeysetId, u64> = HashMap::new();
+        let mut recorded = 0u64;
+
+        for round in 0..20u64 {
+            let mut shares = Vec::new();
+            for i in 0..50u64 {
+                let manager = Arc::clone(&manager);
+                shares.push(tokio::spawn(async move {
+                    let amount = 1 + i % 7;
+                    let tranche = (i % 5) as usize;
+                    manager
+                        .record_issued_for_tranche(tranche, amount)
+                        .await
+                        .map(|(id, _)| (id, amount))
+                }));
+            }
+            let mut hash = [0u8; 32];
+            hash[..8].copy_from_slice(&round.to_le_bytes());
+            let block = {
+                let manager = Arc::clone(&manager);
+                tokio::spawn(async move { manager.handle_block_found(hash, [0; 32], round).await })
+            };
+
+            for share in shares {
+                let (id, amount) = share
+                    .await
+                    .unwrap()
+                    .expect("a tranche must always have an Active keyset to credit");
+                *credited.entry(id).or_default() += amount;
+                recorded += amount;
+            }
+            block.await.unwrap().unwrap();
+        }
+
+        let all = manager.store.get_all().await;
+        let stored: u64 = all.iter().map(|lc| lc.total_issued_ehash).sum();
+        assert_eq!(stored, recorded, "no issuance may be lost across rotations");
+        for lc in &all {
+            assert_eq!(
+                lc.total_issued_ehash,
+                credited.get(&lc.keyset_id).copied().unwrap_or(0),
+                "keyset {} must hold exactly what was credited to it",
+                lc.keyset_id
+            );
+        }
     }
 
     // ---- Height plausibility guard ----
