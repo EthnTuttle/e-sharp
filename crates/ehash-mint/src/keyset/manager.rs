@@ -1291,6 +1291,27 @@ impl KeysetLifecycleManager {
         self.store.latest_chain_tip().await.ok().flatten()
     }
 
+    /// Height and parent hash of a block just found by a miner.
+    ///
+    /// Recorded tips are `(tip height, tip block hash)`, from both JDC and the
+    /// mint's own node. The block-found report usually arrives before any tip
+    /// that includes the block, so the block sits one above the latest tip and
+    /// its parent is that tip. If a tip naming the block itself was already
+    /// recorded, the block is at that tip's height and its parent is the tip
+    /// below it. `None` when no chain tip has been recorded yet.
+    pub async fn found_block_position(&self, block_hash: &[u8; 32]) -> Option<(u64, [u8; 32])> {
+        let (tip_height, tip_hash) = self.latest_chain_tip().await?;
+        if &tip_hash == block_hash {
+            let parent = match tip_height.checked_sub(1) {
+                Some(h) => self.store.get_chain_tip(h).await.unwrap_or([0u8; 32]),
+                None => [0u8; 32],
+            };
+            Some((tip_height, parent))
+        } else {
+            Some((tip_height + 1, tip_hash))
+        }
+    }
+
     /// Run periodic maintenance tasks.
     /// Should be called from a background task.
     pub async fn run_maintenance(&self) -> Result<MaintenanceReport, ManagerError> {
@@ -2528,5 +2549,27 @@ mod tests {
         assert!(difficulty_from_n_bits(N_BITS_EPOCH_B) > difficulty_from_n_bits(N_BITS_EPOCH_A));
         // An nBits that decodes to a zero target cannot be divided by.
         assert_eq!(difficulty_from_n_bits(0), 0.0);
+    }
+
+    #[tokio::test]
+    async fn test_found_block_position_relative_to_recorded_tip() {
+        let manager = test_manager().await;
+        let found = [0xf0; 32];
+        assert_eq!(manager.found_block_position(&found).await, None);
+
+        manager.store.record_chain_tip(99, [0x99; 32], None).await.unwrap();
+        manager.store.record_chain_tip(100, [0xaa; 32], None).await.unwrap();
+        // Report before the tip that includes the block: the block extends the tip.
+        assert_eq!(
+            manager.found_block_position(&found).await,
+            Some((101, [0xaa; 32]))
+        );
+
+        // A tip naming the block itself was recorded first.
+        manager.store.record_chain_tip(101, found, None).await.unwrap();
+        assert_eq!(
+            manager.found_block_position(&found).await,
+            Some((101, [0xaa; 32]))
+        );
     }
 }

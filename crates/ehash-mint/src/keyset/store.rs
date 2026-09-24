@@ -448,7 +448,7 @@ impl KeysetStore {
         })
     }
 
-    #[cfg(test)]
+    /// Block hash recorded for the chain tip at `height`, if any.
     pub async fn get_chain_tip(&self, height: u64) -> Option<[u8; 32]> {
         let conn = self.conn.lock().unwrap();
         let blob: Vec<u8> = conn

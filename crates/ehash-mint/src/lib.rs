@@ -911,11 +911,11 @@ impl EhashMintDaemon {
             // The share hash IS the block hash for a winning share that met the difficulty threshold.
             let block_hash = event.share_hash;
 
-            // Look up the latest known chain tip for prev_hash and height.
-            // BlockFoundReport arrives before ChainTipUpdate (miner submits share before
-            // SetNewPrevHash propagates), so this will correctly reflect the pre-block chain state.
+            // Recorded tips are (tip height, tip hash); the found block usually
+            // extends the latest one, but a tip that already includes it may
+            // have been recorded first.
             let (height, prev_hash) = keyset_manager
-                .latest_chain_tip()
+                .found_block_position(&block_hash)
                 .await
                 .unwrap_or((0u64, [0u8; 32]));
 
