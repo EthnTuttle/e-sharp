@@ -197,3 +197,41 @@ impl Service for JdcService {
         Some(self.config.port)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::pool::PoolService;
+
+    #[tokio::test]
+    async fn jdc_upstream_targets_pool_embedded_jds_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let jds_port = 45678;
+        let jdc = JdcService::new(
+            JdcConfig::default(),
+            dir.path().to_path_buf(),
+            34255,
+            jds_port,
+            dir.path().join("bitcoin"),
+        );
+        let path = jdc.write_jdc_config().await.unwrap();
+        let parsed: toml::Value =
+            toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let upstream = &parsed["upstreams"][0];
+        assert_eq!(upstream["pool_port"].as_integer(), Some(34255));
+        assert_eq!(upstream["jds_port"].as_integer(), Some(i64::from(jds_port)));
+
+        // The pool generated from the same port listens for JD on it.
+        let pool = PoolService::new(
+            crate::config::PoolConfig::default(),
+            jds_port,
+            dir.path().to_path_buf(),
+            dir.path().join("bitcoin"),
+        );
+        let pool_toml: toml::Value = toml::from_str(&pool.pool_config_toml()).unwrap();
+        assert_eq!(
+            pool_toml["jds"]["listen_address"].as_str(),
+            Some(format!("127.0.0.1:{jds_port}").as_str())
+        );
+    }
+}

@@ -14,9 +14,14 @@ use crate::test_keys::{
     TEST_AUTHORITY_PUBLIC_KEY, TEST_AUTHORITY_SECRET_KEY, TEST_COINBASE_ADDRESS,
 };
 
-/// SV2 Pool service from sv2-apps.
+/// SV2 Pool service from sv2-apps, with its embedded Job Declaration Server.
+///
+/// Since sv2-apps v0.8 the JDS is a library that the pool runs when its config
+/// has a `[jds]` section; there is no standalone `jd_server` binary.
 pub struct PoolService {
     config: PoolConfig,
+    /// Listen port for the embedded JDS (the JDC's `jds_port`).
+    jds_port: u16,
     data_dir: PathBuf,
     /// Bitcoin data directory (contains regtest/node.sock for IPC)
     bitcoin_data_dir: PathBuf,
@@ -24,16 +29,27 @@ pub struct PoolService {
 
 impl PoolService {
     /// Creates a new pool service.
-    pub fn new(config: PoolConfig, data_dir: PathBuf, bitcoin_data_dir: PathBuf) -> Self {
+    pub fn new(
+        config: PoolConfig,
+        jds_port: u16,
+        data_dir: PathBuf,
+        bitcoin_data_dir: PathBuf,
+    ) -> Self {
         Self {
             config,
+            jds_port,
             data_dir,
             bitcoin_data_dir,
         }
     }
 
     async fn write_pool_config(&self) -> anyhow::Result<PathBuf> {
-        let config_content = format!(
+        write_config_file(&self.data_dir, "pool", &self.pool_config_toml()).await
+    }
+
+    /// Renders the pool TOML config (including the embedded `[jds]` section).
+    pub(crate) fn pool_config_toml(&self) -> String {
+        format!(
             r#"# Pool configuration for ehash-dev
 authority_public_key = "{pub_key}"
 authority_secret_key = "{sec_key}"
@@ -64,15 +80,21 @@ network = "regtest"
 data_dir = "{bitcoin_data_dir}"
 fee_threshold = 0
 min_interval = 5
+
+# Embedded Job Declaration Server. Authority keys, cert_validity_sec and
+# coinbase_reward_script are inherited from the pool config above.
+[jds]
+listen_address = "127.0.0.1:{jds_port}"
+supported_extensions = []
+required_extensions = []
 "#,
             pub_key = TEST_AUTHORITY_PUBLIC_KEY,
             sec_key = TEST_AUTHORITY_SECRET_KEY,
             port = self.config.port,
             coinbase = TEST_COINBASE_ADDRESS,
             bitcoin_data_dir = self.bitcoin_data_dir.display(),
-        );
-
-        write_config_file(&self.data_dir, "pool", &config_content).await
+            jds_port = self.jds_port,
+        )
     }
 }
 
@@ -91,15 +113,47 @@ impl Service for PoolService {
             .spawn(self.name(), &bin, &["-c", &config_path_str], &[], None)
             .await?;
 
-        info!("Pool started on port {}", self.config.port);
+        info!(
+            "Pool started on port {} (embedded JDS on port {})",
+            self.config.port, self.jds_port
+        );
         Ok(())
     }
 
     async fn wait_ready(&self, timeout: Duration) -> anyhow::Result<()> {
-        poll_tcp_port(self.name(), "127.0.0.1", self.config.port, timeout).await
+        let deadline = tokio::time::Instant::now() + timeout;
+        poll_tcp_port(self.name(), "127.0.0.1", self.config.port, timeout).await?;
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        poll_tcp_port("pool-jds", "127.0.0.1", self.jds_port, remaining).await
     }
 
     fn port(&self) -> Option<u16> {
         Some(self.config.port)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pool_config_has_embedded_jds_on_configured_port() {
+        let pool = PoolService::new(
+            PoolConfig::default(),
+            45678,
+            PathBuf::from("/tmp/data"),
+            PathBuf::from("/tmp/bitcoin"),
+        );
+        let parsed: toml::Value = toml::from_str(&pool.pool_config_toml()).unwrap();
+
+        assert_eq!(
+            parsed["jds"]["listen_address"].as_str(),
+            Some("127.0.0.1:45678")
+        );
+        // The embedded JDS needs the IPC template provider.
+        assert!(parsed["template_provider_type"].get("BitcoinCoreIpc").is_some());
+        // Shared JDS fields come from the top-level pool config.
+        assert!(parsed.get("authority_public_key").is_some());
+        assert!(parsed.get("coinbase_reward_script").is_some());
     }
 }

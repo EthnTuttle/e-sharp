@@ -32,10 +32,7 @@ build-all:
     cargo build --release --manifest-path forks/sv2-apps/pool-apps/Cargo.toml -p pool_sv2 --features developer_mode
     cp -f forks/sv2-apps/pool-apps/target/release/pool_sv2 target/release/
     
-    echo ""
-    echo "Building sv2-apps (jd-server)..."
-    cargo build --release --manifest-path forks/sv2-apps/pool-apps/jd-server/Cargo.toml
-    cp -f forks/sv2-apps/pool-apps/jd-server/target/release/jd_server target/release/
+    # jd-server is library-only since sv2-apps v0.8: the pool embeds the JDS ([jds] section).
     
     echo ""
     echo "Building sv2-apps (miner-apps: ehash-jdc, ehash-translator with developer_mode)..."
@@ -47,7 +44,7 @@ build-all:
     
     echo ""
     echo "All binaries built successfully!"
-    ls -la target/release/{ehash-mint,ehash-dev,ehash-jdc,ehash-translator,pool_sv2,jd_server} 2>/dev/null || true
+    ls -la target/release/{ehash-mint,ehash-dev,ehash-jdc,ehash-translator,pool_sv2} 2>/dev/null || true
 
 # ============================================================================
 # Development Environment Commands
@@ -64,10 +61,6 @@ dev-build:
     # Build pool with developer_mode feature for testing with simulated miners
     cargo build --release --manifest-path forks/sv2-apps/pool-apps/Cargo.toml -p pool_sv2 --features developer_mode
     cp -f forks/sv2-apps/pool-apps/target/release/pool_sv2 target/release/
-    
-    echo "Building sv2-apps (jd-server)..."
-    cargo build --release --manifest-path forks/sv2-apps/pool-apps/jd-server/Cargo.toml
-    cp -f forks/sv2-apps/pool-apps/jd-server/target/release/jd_server target/release/
     
     echo "Building sv2-apps (miner-apps: ehash-jdc, ehash-translator with developer_mode)..."
     # Build ehash-translator and ehash-jdc with developer_mode feature for testing with simulated miners
@@ -478,7 +471,6 @@ check-deps:
     check_cmd ehash-jdc
     check_cmd ehash-translator
     check_cmd pool_sv2
-    check_cmd jd_server
     check_cmd ehash-mint
     check_cmd ehash-dev
 

@@ -413,13 +413,12 @@ fn default_pool_port() -> u16 {
 }
 
 /// JDS configuration.
+///
+/// The JDS runs embedded in the pool (sv2-apps v0.8+ `[jds]` section); only
+/// its listen port is configurable. A legacy `bin` key is ignored.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JdsConfig {
-    /// Path to JDS binary
-    #[serde(default = "default_jds_bin")]
-    pub bin: String,
-
-    /// Listening port
+    /// Listening port of the pool's embedded JDS
     #[serde(default = "default_jds_port")]
     pub port: u16,
 }
@@ -427,14 +426,9 @@ pub struct JdsConfig {
 impl Default for JdsConfig {
     fn default() -> Self {
         Self {
-            bin: default_jds_bin(),
             port: default_jds_port(),
         }
     }
-}
-
-fn default_jds_bin() -> String {
-    "jd_server".to_string()
 }
 
 fn default_jds_port() -> u16 {

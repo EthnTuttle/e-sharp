@@ -7,7 +7,6 @@ pub mod bitcoind;
 pub mod cln;
 pub mod ehash_mint;
 pub mod jdc;
-pub mod jds;
 pub mod lnd;
 pub mod mujina;
 pub mod pool;

@@ -13,7 +13,6 @@ use crate::services::{
     cln::ClnService,
     ehash_mint::EhashMintService,
     jdc::JdcService,
-    jds::JdsService,
     lnd::LndService,
     pool::PoolService,
     translator::TranslatorService,
@@ -128,7 +127,8 @@ impl DevEnvironment {
             self.cln_service = Some(cln);
         }
 
-        // 4. Start pool and JDS (skipped in solo mode — JDC connects directly to Bitcoin Core IPC)
+        // 4. Start pool with its embedded JDS (skipped in solo mode — JDC connects
+        //    directly to Bitcoin Core IPC)
         if !self.config.solo_mode {
             // Wait for bitcoind IPC socket to be ready (pool connects immediately on startup)
             let ipc_socket = self.config.bitcoind_data_dir().join("regtest/node.sock");
@@ -143,21 +143,14 @@ impl DevEnvironment {
 
             let pool = PoolService::new(
                 self.config.pool.clone(),
+                self.config.jds.port,
                 self.config.data_dir.clone(),
                 self.config.bitcoind_data_dir(),
             );
             self.start_service(&pool).await?;
-
-            // 5. Start JDS
-            let jds = JdsService::new(
-                self.config.jds.clone(),
-                self.config.bitcoind.clone(),
-                self.config.data_dir.clone(),
-            );
-            self.start_service(&jds).await?;
         }
 
-        // 6. Start ehash-jdc (connects to bitcoin-node via IPC)
+        // 5. Start ehash-jdc (connects to bitcoin-node via IPC)
         let mut jdc = JdcService::new(
             self.config.jdc.clone(),
             self.config.data_dir.clone(),
@@ -169,7 +162,7 @@ impl DevEnvironment {
             jdc = jdc.with_solo_mode();
         }
 
-        // 7. Start ehash-mint (receives share reports from JDC)
+        // 6. Start ehash-mint (receives share reports from JDC)
         if self.config.ehash_mint.enabled {
             let mint = EhashMintService::new(
                 self.config.ehash_mint.clone(),
@@ -183,7 +176,7 @@ impl DevEnvironment {
             jdc = jdc.with_mint(self.config.ehash_mint.sv2_port);
         }
 
-        // 8. Start JDC and translator first (so mining can begin)
+        // 7. Start JDC and translator first (so mining can begin)
         self.start_service(&jdc).await?;
 
         let mut translator = TranslatorService::new(
@@ -202,7 +195,7 @@ impl DevEnvironment {
         info!("All services started successfully!");
         self.print_status();
 
-        // 9. Setup LND Lightning channel if enabled WITHOUT CLN.
+        // 8. Setup LND Lightning channel if enabled WITHOUT CLN.
         //    When CLN is also enabled, defer LND channel setup (see setup_lnd_channel()).
         //    Reason: LDK's BOLT12 blinded path generation picks the LND peer as the intro
         //    node when both channels exist, but CLN (the BOLT12 payer) can't route to LND
@@ -214,7 +207,7 @@ impl DevEnvironment {
             info!("LND Lightning channel ready for payouts!");
         }
 
-        // 10. Setup CLN channel if enabled (for BOLT12 tests)
+        // 9. Setup CLN channel if enabled (for BOLT12 tests)
         if self.config.ehash_mint.enabled && self.config.cln.enabled {
             // Fund LDK on-chain before CLN opens its channel.
             // CLN 25+ opens anchor channels by default; ldk-node rejects inbound anchor
@@ -722,7 +715,7 @@ impl DevEnvironment {
             self.config.bitcoind.zmq_tx_port
         );
         println!("Pool:               127.0.0.1:{}", self.config.pool.port);
-        println!("JDS:                127.0.0.1:{}", self.config.jds.port);
+        println!("JDS (in pool):      127.0.0.1:{}", self.config.jds.port);
         println!("ehash-jdc:          127.0.0.1:{}", self.config.jdc.port);
         println!(
             "ehash-translator:   127.0.0.1:{} (SV1)",
