@@ -16,6 +16,7 @@
 //!   ehash_orphan_bucket        — keysets detected orphaned, waiting to be bucketed
 //!   ehash_chain_tips           — block height → prev_hash for orphan detection
 //!   ehash_chain_epoch          — single row: last observed difficulty epoch (nBits)
+//!   ehash_payout_carryover     — single row: payout sats no claimant could take yet
 
 use super::state::{KeysetId, KeysetLifecycle, KeysetState, PayoutTrigger};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -391,6 +392,31 @@ impl KeysetStore {
         Ok(())
     }
 
+    /// Payout sats carried over from a payout no claimant could take (pre-fee).
+    pub async fn get_payout_carryover(&self) -> Result<u64, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT sats FROM ehash_payout_carryover WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map(|v| v.unwrap_or(0))
+        .map_err(StoreError::from_db)
+    }
+
+    /// Replace the carried-over payout amount.
+    pub async fn set_payout_carryover(&self, sats: u64) -> Result<(), StoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO ehash_payout_carryover (id, sats) VALUES (1, ?1)
+             ON CONFLICT(id) DO UPDATE SET sats = excluded.sats",
+            params![sats],
+        )
+        .map_err(StoreError::from_db)?;
+        Ok(())
+    }
+
     pub async fn current_height(&self) -> u64 {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -621,6 +647,13 @@ fn create_tables(conn: &Connection) -> Result<(), StoreError> {
             n_bits         INTEGER NOT NULL,
             observed_at    INTEGER NOT NULL,
             observed_height INTEGER NOT NULL
+        );
+
+        -- Payout sats that had no claimant with issuance. Exactly one row
+        -- (id = 1); added to the next payout so they are never dropped.
+        CREATE TABLE IF NOT EXISTS ehash_payout_carryover (
+            id   INTEGER PRIMARY KEY CHECK (id = 1),
+            sats INTEGER NOT NULL
         );
 
         CREATE INDEX IF NOT EXISTS idx_ehash_keysets_state
@@ -1405,6 +1438,30 @@ mod tests {
         let loaded = store.get(&id).await.unwrap();
         assert_eq!(loaded.total_issued_ehash, 1500);
         assert_eq!(loaded.state.name(), "calculating");
+    }
+
+    #[tokio::test]
+    async fn test_payout_carryover_persists_across_reopen() {
+        let dir = std::env::temp_dir().join(format!(
+            "ehash-carryover-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("store.db");
+
+        {
+            let store = KeysetStore::new(path.clone()).unwrap();
+            assert_eq!(store.get_payout_carryover().await.unwrap(), 0);
+            store.set_payout_carryover(980).await.unwrap();
+            store.set_payout_carryover(1960).await.unwrap();
+        }
+        let store = KeysetStore::new(path).unwrap();
+        assert_eq!(store.get_payout_carryover().await.unwrap(), 1960);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

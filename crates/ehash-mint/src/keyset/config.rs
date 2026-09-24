@@ -141,16 +141,34 @@ impl KeysetLifecycleConfig {
     ///
     /// # Returns
     ///
-    /// Vec of `(ehash_to_sat_ratio, available_sats)` in input order.
-    /// Rounding remainder sats go unclaimed (operator keeps them).
+    /// Vec of `(ehash_to_sat_ratio, available_sats)` in input order. The
+    /// slices sum to at most the post-fee pool; see [`Self::split_weighted_pool`]
+    /// for the rounding remainder and the all-zero case.
     pub fn calculate_weighted_ratios(
         &self,
         total_sats: u64,
         tranche_issuances: &[(usize, u64)],
         tranche_weights: &[u64],
     ) -> Vec<(f64, u64)> {
-        let available_sats = self.calculate_available_sats(total_sats);
+        Self::split_weighted_pool(
+            self.calculate_available_sats(total_sats),
+            tranche_issuances,
+            tranche_weights,
+        )
+    }
 
+    /// Split an already fee-deducted pool of `available_sats` by weighted
+    /// issuance, as described on [`Self::calculate_weighted_ratios`].
+    ///
+    /// Floor division leaves a remainder, and when no keyset has weighted
+    /// issuance every slice is zero. In both cases the unallocated sats are the
+    /// caller's to keep track of — the payout path carries them forward rather
+    /// than dropping them.
+    pub fn split_weighted_pool(
+        available_sats: u64,
+        tranche_issuances: &[(usize, u64)],
+        tranche_weights: &[u64],
+    ) -> Vec<(f64, u64)> {
         // Calculate weighted total: sum(weight_i * issued_ehash_i)
         let weighted_total: u128 = tranche_issuances
             .iter()
@@ -623,5 +641,53 @@ mod tests {
             total_allocated,
             available
         );
+    }
+
+    /// Randomized check of the split's invariants (a fixed-seed LCG keeps it
+    /// deterministic without a property-testing dependency).
+    #[test]
+    fn test_split_weighted_pool_random_invariants() {
+        let mut seed: u64 = 0x5eed_1234_abcd_ef01;
+        let mut next = move |bound: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % bound
+        };
+
+        for _ in 0..5_000 {
+            let n = 1 + next(12) as usize;
+            let weights: Vec<u64> = (0..5).map(|_| next(20_000)).collect();
+            let issuances: Vec<(usize, u64)> = (0..n)
+                .map(|_| {
+                    // Zero issuance is common in practice (idle tranches).
+                    let issued = if next(3) == 0 { 0 } else { next(1_000_000) };
+                    (next(6) as usize, issued) // index 5 is out of bounds → weight 0
+                })
+                .collect();
+            let available = next(5_000_000_000);
+
+            let slices =
+                KeysetLifecycleConfig::split_weighted_pool(available, &issuances, &weights);
+            assert_eq!(slices.len(), issuances.len());
+
+            let weighted_total: u128 = issuances
+                .iter()
+                .map(|(t, i)| weights.get(*t).copied().unwrap_or(0) as u128 * *i as u128)
+                .sum();
+            let allocated: u64 = slices.iter().map(|(_, sats)| *sats).sum();
+            assert!(allocated <= available, "{allocated} > {available}");
+
+            for ((t, issued), (ratio, sats)) in issuances.iter().zip(&slices) {
+                let contribution = weights.get(*t).copied().unwrap_or(0) as u128 * *issued as u128;
+                if *issued == 0 {
+                    assert_eq!(*sats, 0, "no slice without issuance");
+                    assert_eq!(*ratio, 0.0);
+                }
+                if weighted_total > 0 && contribution * available as u128 >= weighted_total {
+                    assert!(*sats > 0, "a keyset owed at least one sat must get one");
+                }
+            }
+        }
     }
 }

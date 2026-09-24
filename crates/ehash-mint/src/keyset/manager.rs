@@ -924,11 +924,20 @@ impl KeysetLifecycleManager {
             }
         }
 
+        // The pool is this payout after fees plus whatever earlier payouts could
+        // not allocate (no claimant with issuance, skipped claimants, rounding).
+        let carry_in = self.store.get_payout_carryover().await?;
+        let pool_sats = self
+            .config
+            .calculate_available_sats(payout_sats)
+            .saturating_add(carry_in);
+
         if claimants.is_empty() {
             warn!(
                 payout_sats,
-                "No claimants for payout — nothing to distribute"
+                pool_sats, "No claimants for payout — carrying the pool to the next payout"
             );
+            self.store.set_payout_carryover(pool_sats).await?;
             return Ok(());
         }
 
@@ -938,9 +947,8 @@ impl KeysetLifecycleManager {
             .map(|lc| (lc.tranche_index, lc.total_issued_ehash))
             .collect();
         let weights: Vec<u64> = self.tranches.iter().map(|t| t.weight).collect();
-        let allocations = self
-            .config
-            .calculate_weighted_ratios(payout_sats, &issuances, &weights);
+        let allocations =
+            KeysetLifecycleConfig::split_weighted_pool(pool_sats, &issuances, &weights);
 
         // Current chain tip height anchors block-based expiry.
         let current_height = self.latest_chain_tip().await.map(|(h, _)| h).unwrap_or(0);
@@ -948,8 +956,31 @@ impl KeysetLifecycleManager {
         let pool_ehash: u64 = claimants.iter().map(|lc| lc.total_issued_ehash).sum();
         let allocated_sats: u64 = allocations.iter().map(|(_, sats)| *sats).sum();
 
+        // Disjoint slices must never back more than the pool. Checked before any
+        // write so a broken split cannot commit an over-backed payout.
+        if allocated_sats > pool_sats {
+            error!(
+                allocated_sats,
+                pool_sats, "Payout slices exceed the pool — refusing to distribute"
+            );
+            return Err(ManagerError::PayoutExceedsPool {
+                allocated_sats,
+                pool_sats,
+            });
+        }
+
+        // Release the carry-over before the slices that consume it are written.
+        // A crash part-way then under-pays (the sats stay with the mint) instead
+        // of paying the carry-over out a second time on retry.
+        if carry_in > 0 {
+            self.store.set_payout_carryover(0).await?;
+        }
+        let mut unallocated_sats = pool_sats - allocated_sats;
+
         info!(
             payout_sats,
+            carry_in,
+            pool_sats,
             claimants = claimants.len(),
             pool_ehash,
             allocated_sats,
@@ -999,6 +1030,7 @@ impl KeysetLifecycleManager {
                     error = %e,
                     "Skipping claimant that cannot enter Melting"
                 );
+                unallocated_sats += available_sats;
                 continue;
             }
             self.store.update(lifecycle).await?;
@@ -1006,6 +1038,16 @@ impl KeysetLifecycleManager {
 
         // The bucket has been paid out; clear it so the next round starts fresh.
         self.store.clear_orphan_bucket().await?;
+
+        // Nothing is dropped: sats no claimant took (no issuance anywhere in the
+        // pool, a skipped claimant, floor rounding) back the next payout.
+        if unallocated_sats > 0 {
+            info!(
+                unallocated_sats,
+                "Carrying unallocated payout sats to the next payout"
+            );
+            self.store.set_payout_carryover(unallocated_sats).await?;
+        }
 
         Ok(())
     }
@@ -1324,6 +1366,9 @@ pub enum ManagerError {
 
     #[error("Bitcoin RPC error: {0}")]
     BitcoinRpc(#[from] BitcoinRpcError),
+
+    #[error("Payout slices ({allocated_sats} sats) exceed the pool ({pool_sats} sats)")]
+    PayoutExceedsPool { allocated_sats: u64, pool_sats: u64 },
 }
 
 #[cfg(test)]
@@ -2149,6 +2194,165 @@ mod tests {
             panic!("expected Melting");
         };
         assert_eq!(*available_sats, 980_000, "the whole pool, once — not twice");
+    }
+
+    // ---- Payout pool accounting ----
+
+    fn calculating_ids(all: &[KeysetLifecycle]) -> Vec<KeysetId> {
+        all.iter()
+            .filter(|lc| matches!(lc.state, KeysetState::Calculating { .. }))
+            .map(|lc| lc.keyset_id.clone())
+            .collect()
+    }
+
+    fn melting_sats(lc: &KeysetLifecycle) -> u64 {
+        match &lc.state {
+            KeysetState::Melting { available_sats, .. } => *available_sats,
+            other => panic!("expected Melting, got {}", other.name()),
+        }
+    }
+
+    /// Regression for payout-zero: the keyset credited with the cohort's
+    /// issuance must be the one that receives the coinbase slice.
+    #[tokio::test]
+    async fn test_matured_block_pays_the_credited_tranche_keyset() {
+        let coinbase = 2_500_000_000;
+        let store = Arc::new(KeysetStore::new_in_memory());
+        let config = KeysetLifecycleConfig {
+            mock_coinbase_sats: Some(coinbase),
+            ..test_config()
+        };
+        let manager = KeysetLifecycleManager::new(config, store, crate::config::default_tranches());
+        let counter = Arc::new(std::sync::atomic::AtomicU64::new(100));
+        let rotate_cb: RotateCallback = Box::new(move || {
+            let n = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move { Ok(format!("keyset_rotated_{n}")) })
+        });
+        manager.set_rotate_callback(rotate_cb).await;
+        manager
+            .initialize_active_keysets("keyset0".to_string())
+            .await
+            .unwrap();
+
+        manager
+            .record_chain_tip(100, [0x01; 32], None)
+            .await
+            .unwrap();
+        let (credited, _) = manager.record_issued_for_tranche(4, 500).await.unwrap();
+        manager
+            .handle_block_found([0xbb; 32], [0x01; 32], 100)
+            .await
+            .unwrap();
+        manager
+            .record_chain_tip(200, [0x02; 32], None)
+            .await
+            .unwrap();
+
+        let all = manager.store.get_all().await;
+        let cohort: Vec<&KeysetLifecycle> = all
+            .iter()
+            .filter(|lc| matches!(lc.state, KeysetState::Melting { .. }))
+            .collect();
+        assert_eq!(cohort.len(), 5, "the whole tranche cohort melts");
+
+        let lc = manager.store.get(&credited).await.unwrap();
+        assert_eq!(lc.total_issued_ehash, 500);
+        let pool = manager.config.calculate_available_sats(coinbase);
+        assert_eq!(
+            melting_sats(&lc),
+            pool,
+            "sole claimant with issuance takes the pool"
+        );
+        let total: u64 = cohort.iter().map(|lc| melting_sats(lc)).sum();
+        assert!(
+            total <= pool,
+            "slices {total} exceed the post-fee pool {pool}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_payout_with_no_issuance_carries_pool_forward() {
+        let manager = test_manager_multi_tranche().await;
+        manager
+            .initialize_active_keysets("keyset0".to_string())
+            .await
+            .unwrap();
+        let pool = manager.config.calculate_available_sats(1_000_000);
+
+        // Round 1: nobody issued anything. The pool must not vanish.
+        manager
+            .handle_block_found([0x11; 32], [0; 32], 10)
+            .await
+            .unwrap();
+        let round1 = calculating_ids(&manager.store.get_all().await);
+        manager.distribute_payout(&round1, 1_000_000).await.unwrap();
+        for id in &round1 {
+            assert_eq!(melting_sats(&manager.store.get(id).await.unwrap()), 0);
+        }
+        assert_eq!(manager.store.get_payout_carryover().await.unwrap(), pool);
+
+        // Round 2: one keyset issued. It is paid this pool plus the carry-over.
+        let (credited, _) = manager.record_issued_for_tranche(2, 100).await.unwrap();
+        manager
+            .handle_block_found([0x22; 32], [0; 32], 11)
+            .await
+            .unwrap();
+        let round2 = calculating_ids(&manager.store.get_all().await);
+        manager.distribute_payout(&round2, 1_000_000).await.unwrap();
+
+        assert_eq!(
+            melting_sats(&manager.store.get(&credited).await.unwrap()),
+            2 * pool
+        );
+        assert_eq!(manager.store.get_payout_carryover().await.unwrap(), 0);
+
+        let paid: u64 = manager
+            .store
+            .get_melting()
+            .await
+            .iter()
+            .map(melting_sats)
+            .sum();
+        assert!(
+            paid <= 2 * pool,
+            "Σ slices {paid} exceed Σ pools {}",
+            2 * pool
+        );
+    }
+
+    #[tokio::test]
+    async fn test_payout_carries_rounding_remainder() {
+        let manager = test_manager_multi_tranche().await;
+        manager
+            .initialize_active_keysets("keyset0".to_string())
+            .await
+            .unwrap();
+        // Weighted claims 1 : 10 : 100 on 980 sats floor to 8 + 88 + 882 = 978.
+        for tranche in 0..3 {
+            manager.record_issued_for_tranche(tranche, 1).await.unwrap();
+        }
+        manager
+            .handle_block_found([0x33; 32], [0; 32], 10)
+            .await
+            .unwrap();
+        let cohort = calculating_ids(&manager.store.get_all().await);
+        manager.distribute_payout(&cohort, 1_000).await.unwrap();
+
+        let pool = manager.config.calculate_available_sats(1_000);
+        let paid: u64 = manager
+            .store
+            .get_melting()
+            .await
+            .iter()
+            .map(melting_sats)
+            .sum();
+        let carry = manager.store.get_payout_carryover().await.unwrap();
+        assert_eq!(carry, 2, "this split leaves a remainder");
+        assert_eq!(
+            paid + carry,
+            pool,
+            "every pool sat is either paid or carried"
+        );
     }
 
     // ---- Issuance vs rotation races ----
