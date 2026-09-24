@@ -13,7 +13,7 @@
 //! Run with:
 //! cargo test -p ehash-tests --test e2e_lnurl_proxy -- --nocapture --ignored
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -78,9 +78,9 @@ async fn mint_pair_token(mint_url: &str) -> Result<String> {
 /// `iroh_dir` gives the proxy a persistent Iroh key; `pair_token` makes it pair
 /// with the mint at startup.
 async fn start_proxy(
-    data_dir: &PathBuf,
+    data_dir: &Path,
     mint_node_id: &str,
-    iroh_dir: Option<&PathBuf>,
+    iroh_dir: Option<&Path>,
     pair_token: Option<&str>,
 ) -> Result<Child> {
     let mut config_content = format!(
