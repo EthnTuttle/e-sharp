@@ -6,6 +6,7 @@
 //!
 //! Lightning Address: mint@ln.virginiafreedom.tech
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -38,6 +39,17 @@ struct Config {
     max_sendable_msat: u64,
     /// Maximum comment length (0 = disabled).
     comment_allowed: u16,
+    /// Directory holding the proxy's persistent Iroh secret key. When set, the
+    /// proxy keeps a stable NodeId so the mint's persisted allowlist entry
+    /// (admission.json) survives proxy restarts. Without it every restart gets
+    /// a fresh throwaway key and must pair again.
+    #[serde(default)]
+    iroh_config_dir: Option<PathBuf>,
+    /// One-time pair token (from the mint's `POST /v1/iroh/pair-token`) used to
+    /// get admitted at startup. Tokens are single-use and short-lived: pair
+    /// once with `iroh_config_dir` set, then remove it from the config.
+    #[serde(default)]
+    pair_token: Option<String>,
 }
 
 // ─── App State ──────────────────────────────────────────────────────────────
@@ -112,6 +124,8 @@ impl LnurlErrorResponse {
 struct HealthResponse {
     status: String,
     mint_reachable: bool,
+    /// Whether the mint accepts RPCs from this proxy (it is on the allowlist).
+    admitted: bool,
 }
 
 // ─── RPC protocol types (JSON-over-QUIC-stream) ─────────────────────────────
@@ -123,13 +137,52 @@ struct RpcRequest {
     params: serde_json::Value,
 }
 
+/// NUT-00 style error code the mint returns to peers not on its allowlist.
+const EHASH_ERR_UNAUTHORIZED: u64 = 40009;
+
+/// LNURL error reason returned when the mint rejects this proxy as unadmitted.
+const NOT_ADMITTED_REASON: &str = "mint has not admitted this proxy (pair required)";
+
 /// Response received from the mint over the Iroh QUIC stream.
+///
+/// Errors come back as `{"detail": "...", "code": <int>}` (NUT-00); the legacy
+/// `{"error": "..."}` shape is still accepted.
 #[derive(Debug, Deserialize)]
 struct RpcResponse {
     #[serde(default)]
     error: Option<String>,
+    #[serde(default)]
+    detail: Option<String>,
+    #[serde(default)]
+    code: Option<u64>,
     #[serde(flatten)]
     data: serde_json::Value,
+}
+
+type HandlerError = (StatusCode, Json<LnurlErrorResponse>);
+
+impl RpcResponse {
+    /// Convert into the success payload, or the HTTP error to return.
+    fn into_result(self, method: &str) -> Result<serde_json::Value, HandlerError> {
+        if let Some(detail) = self.detail.or(self.error) {
+            warn!(method, code = ?self.code, error = %detail, "Mint returned error");
+            return Err(match self.code {
+                Some(EHASH_ERR_UNAUTHORIZED) => (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(LnurlErrorResponse::new(NOT_ADMITTED_REASON)),
+                ),
+                Some(code) => (
+                    StatusCode::BAD_GATEWAY,
+                    Json(LnurlErrorResponse::new(format!("Mint error ({code}): {detail}"))),
+                ),
+                None => (
+                    StatusCode::BAD_GATEWAY,
+                    Json(LnurlErrorResponse::new(format!("Mint error: {detail}"))),
+                ),
+            });
+        }
+        Ok(self.data)
+    }
 }
 
 // ─── Main ───────────────────────────────────────────────────────────────────
@@ -172,10 +225,20 @@ async fn main() -> Result<()> {
         .parse()
         .with_context(|| "parsing mint_endpoint_id")?;
 
-    // Create the Iroh client
-    let iroh_client = IrohClient::new()
-        .await
-        .context("creating Iroh client")?;
+    // Create the Iroh client. A persistent key keeps the NodeId (and so the
+    // mint's allowlist entry) stable across restarts.
+    let iroh_client = match &config.iroh_config_dir {
+        Some(dir) => {
+            std::fs::create_dir_all(dir)
+                .with_context(|| format!("creating iroh_config_dir {}", dir.display()))?;
+            IrohClient::new_persistent_with_relay(dir).await
+        }
+        None => {
+            warn!("No iroh_config_dir set; using an ephemeral Iroh key (pairing will not survive restarts)");
+            IrohClient::new().await
+        }
+    }
+    .context("creating Iroh client")?;
 
     info!(client_id = %iroh_client.id(), "Iroh client ready");
 
@@ -184,6 +247,33 @@ async fn main() -> Result<()> {
         iroh_client: Arc::new(iroh_client),
         mint_endpoint_id,
     };
+
+    if let Some(token) = &config.pair_token {
+        // Dialing before the endpoint has a home relay can stall the first
+        // connection until it times out; give it a moment to come online.
+        let online = state.iroh_client.inner().online();
+        if tokio::time::timeout(std::time::Duration::from_secs(10), online)
+            .await
+            .is_err()
+        {
+            warn!("Iroh endpoint not online after 10s; attempting to pair anyway");
+        }
+        match pair_with_mint(&state, token).await {
+            Ok(()) => info!(client_id = %state.iroh_client.id(), "Paired with mint"),
+            // Tokens are single-use: a restart with the same config re-sends a
+            // spent token. That is fine if the persistent key is already admitted.
+            Err(err) if mint_rpc(&state, "health_check", serde_json::Value::Null)
+                .await
+                .is_ok() =>
+            {
+                warn!(
+                    error = %err,
+                    "pair_token rejected but proxy is already admitted; remove pair_token from config"
+                );
+            }
+            Err(err) => return Err(err.context("pairing with mint using configured pair_token")),
+        }
+    }
 
     let app = build_router(state);
 
@@ -285,92 +375,20 @@ async fn get_callback(
     let metadata_hash = Sha256::digest(metadata.as_bytes());
     let metadata_hash_hex = hex::encode(metadata_hash);
 
-    // Connect to mint via Iroh and request invoice generation
-    let conn = state
-        .iroh_client
-        .connect(state.mint_endpoint_id)
-        .await
-        .map_err(|e| {
-            error!(error = %e, "Failed to connect to mint via Iroh");
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(LnurlErrorResponse::new("Mint is unreachable")),
-            )
-        })?;
-
-    // Open a bidirectional QUIC stream
-    let (mut send, recv) = conn.open_bi().await.map_err(|e| {
-        error!(error = %e, "Failed to open bi stream to mint");
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(LnurlErrorResponse::new("Failed to open stream to mint")),
-        )
-    })?;
-
-    // Send JSON request over the stream (newline-delimited)
-    let rpc_req = RpcRequest {
-        method: "generate_bolt11".to_string(),
-        params: serde_json::json!({
+    let data = mint_rpc(
+        &state,
+        "generate_bolt11",
+        serde_json::json!({
             "amount_msat": amount_msat,
             "metadata_hash_hex": metadata_hash_hex,
             "expiry_secs": 600,
             "description": metadata
         }),
-    };
-
-    let mut req_bytes = serde_json::to_vec(&rpc_req).map_err(|e| {
-        error!(error = %e, "Failed to serialize RPC request");
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(LnurlErrorResponse::new("Internal error")),
-        )
-    })?;
-    req_bytes.push(b'\n');
-
-    send.write_all(&req_bytes).await.map_err(|e| {
-        error!(error = %e, "Failed to write to mint stream");
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(LnurlErrorResponse::new("Failed to communicate with mint")),
-        )
-    })?;
-    send.finish().map_err(|e| {
-        error!(error = %e, "Failed to finish send stream");
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(LnurlErrorResponse::new("Failed to communicate with mint")),
-        )
-    })?;
-
-    // Read JSON response (newline-delimited)
-    let mut reader = BufReader::new(recv);
-    let mut response_line = String::new();
-    reader.read_line(&mut response_line).await.map_err(|e| {
-        error!(error = %e, "Failed to read response from mint");
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(LnurlErrorResponse::new("No response from mint")),
-        )
-    })?;
-
-    let rpc_resp: RpcResponse = serde_json::from_str(&response_line).map_err(|e| {
-        error!(error = %e, response = %response_line, "Failed to parse mint response");
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(LnurlErrorResponse::new("Invalid response from mint")),
-        )
-    })?;
-
-    if let Some(err) = rpc_resp.error {
-        warn!(error = %err, "Mint returned error");
-        return Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(LnurlErrorResponse::new(format!("Mint error: {}", err))),
-        ));
-    }
+    )
+    .await?;
 
     // Extract bolt11 and payment_hash from the response
-    let bolt11 = rpc_resp.data["bolt11"].as_str().ok_or_else(|| {
+    let bolt11 = data["bolt11"].as_str().ok_or_else(|| {
         error!("Mint response missing bolt11 field");
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -378,7 +396,7 @@ async fn get_callback(
         )
     })?;
 
-    let payment_hash = rpc_resp.data["payment_hash"].as_str().ok_or_else(|| {
+    let payment_hash = data["payment_hash"].as_str().ok_or_else(|| {
         error!("Mint response missing payment_hash field");
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -438,35 +456,80 @@ async fn get_verify(
         ));
     }
 
-    // Connect to mint via Iroh
+    let data = mint_rpc(
+        &state,
+        "check_payment",
+        serde_json::json!({ "payment_hash": payment_hash }),
+    )
+    .await?;
+
+    let settled = data["settled"].as_bool().unwrap_or(false);
+    let preimage = data["preimage"].as_str().map(|s| s.to_string());
+
+    Ok(Json(VerifyResponse { settled, preimage }))
+}
+
+/// GET /health
+///
+/// Health check: verifies Iroh connectivity to the mint and that the mint
+/// has admitted this proxy (an RPC round-trip that is not rejected).
+async fn get_health(State(state): State<AppState>) -> Json<HealthResponse> {
+    let (mint_reachable, admitted) =
+        match mint_rpc(&state, "health_check", serde_json::Value::Null).await {
+            Ok(_) => (true, true),
+            Err((StatusCode::SERVICE_UNAVAILABLE, Json(err)))
+                if err.reason == NOT_ADMITTED_REASON =>
+            {
+                (true, false)
+            }
+            // Transport failures are 503 with other reasons; a mint-side
+            // error still proves the proxy is admitted.
+            Err((StatusCode::SERVICE_UNAVAILABLE, _)) => (false, false),
+            Err(_) => (true, true),
+        };
+
+    Json(HealthResponse {
+        status: "ok".to_string(),
+        mint_reachable,
+        admitted,
+    })
+}
+
+// ─── Helpers ────────────────────────────────────────────────────────────────
+
+/// Send one JSON-newline RPC to the mint over a fresh Iroh bi-stream and
+/// return the success payload, mapping transport and mint errors to LNURL
+/// error responses.
+async fn mint_rpc(
+    state: &AppState,
+    method: &str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, HandlerError> {
+    let unavailable = |reason: &str| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(LnurlErrorResponse::new(reason)),
+        )
+    };
+
     let conn = state
         .iroh_client
         .connect(state.mint_endpoint_id)
         .await
         .map_err(|e| {
             error!(error = %e, "Failed to connect to mint via Iroh");
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(LnurlErrorResponse::new("Mint is unreachable")),
-            )
+            unavailable("Mint is unreachable")
         })?;
 
     let (mut send, recv) = conn.open_bi().await.map_err(|e| {
         error!(error = %e, "Failed to open bi stream to mint");
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(LnurlErrorResponse::new("Failed to open stream to mint")),
-        )
+        unavailable("Failed to open stream to mint")
     })?;
 
-    // Send check_payment request
     let rpc_req = RpcRequest {
-        method: "check_payment".to_string(),
-        params: serde_json::json!({
-            "payment_hash": payment_hash
-        }),
+        method: method.to_string(),
+        params,
     };
-
     let mut req_bytes = serde_json::to_vec(&rpc_req).map_err(|e| {
         error!(error = %e, "Failed to serialize RPC request");
         (
@@ -478,69 +541,51 @@ async fn get_verify(
 
     send.write_all(&req_bytes).await.map_err(|e| {
         error!(error = %e, "Failed to write to mint stream");
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(LnurlErrorResponse::new("Failed to communicate with mint")),
-        )
+        unavailable("Failed to communicate with mint")
     })?;
     send.finish().map_err(|e| {
         error!(error = %e, "Failed to finish send stream");
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(LnurlErrorResponse::new("Failed to communicate with mint")),
-        )
+        unavailable("Failed to communicate with mint")
     })?;
 
-    // Read response
     let mut reader = BufReader::new(recv);
     let mut response_line = String::new();
     reader.read_line(&mut response_line).await.map_err(|e| {
         error!(error = %e, "Failed to read response from mint");
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(LnurlErrorResponse::new("No response from mint")),
-        )
+        unavailable("No response from mint")
     })?;
 
-    let rpc_resp: RpcResponse = serde_json::from_str(&response_line).map_err(|e| {
-        error!(error = %e, response = %response_line, "Failed to parse mint response");
+    parse_rpc_response(method, &response_line)
+}
+
+/// Parse a mint RPC response line into its success payload or an HTTP error.
+fn parse_rpc_response(method: &str, line: &str) -> Result<serde_json::Value, HandlerError> {
+    let rpc_resp: RpcResponse = serde_json::from_str(line).map_err(|e| {
+        error!(error = %e, response = %line, "Failed to parse mint response");
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(LnurlErrorResponse::new("Invalid response from mint")),
         )
     })?;
-
-    if let Some(err) = rpc_resp.error {
-        warn!(error = %err, "Mint returned error for check_payment");
-        return Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(LnurlErrorResponse::new(format!("Mint error: {}", err))),
-        ));
-    }
-
-    let settled = rpc_resp.data["settled"].as_bool().unwrap_or(false);
-    let preimage = rpc_resp.data["preimage"].as_str().map(|s| s.to_string());
-
-    Ok(Json(VerifyResponse { settled, preimage }))
+    rpc_resp.into_result(method)
 }
 
-/// GET /health
-///
-/// Health check: verifies Iroh connectivity to the mint.
-async fn get_health(State(state): State<AppState>) -> Json<HealthResponse> {
-    let mint_reachable = state
-        .iroh_client
-        .connect(state.mint_endpoint_id)
-        .await
-        .is_ok();
-
-    Json(HealthResponse {
-        status: "ok".to_string(),
-        mint_reachable,
-    })
+/// Redeem a one-time pair token with the mint so this proxy's NodeId is added
+/// to the mint's allowlist.
+async fn pair_with_mint(state: &AppState, pair_token: &str) -> Result<()> {
+    mint_rpc(
+        state,
+        "pair",
+        serde_json::json!({
+            "pair_token": pair_token,
+            "client_node_id": state.iroh_client.id().to_string(),
+            "hpub": null,
+        }),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|(status, Json(err))| anyhow::anyhow!("pairing failed ({status}): {}", err.reason))
 }
-
-// ─── Helpers ────────────────────────────────────────────────────────────────
 
 /// Build the LUD-06 metadata JSON string.
 ///
@@ -583,6 +628,8 @@ mod tests {
             min_sendable_msat: 1_000,
             max_sendable_msat: 1_000_000_000,
             comment_allowed: 140,
+            iroh_config_dir: None,
+            pair_token: None,
         }
     }
 
@@ -641,6 +688,49 @@ mod tests {
         assert_eq!(hash1.len(), 32);
     }
 
+    // ─── Mint RPC response parsing ─────────────────────────────────────────
+
+    #[test]
+    fn test_rpc_response_unadmitted_is_503() {
+        let line = r#"{"detail":"peer not admitted: pair with a valid token before calling this method","code":40009}"#;
+        let (status, Json(err)) = parse_rpc_response("generate_bolt11", line).unwrap_err();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(err.reason, NOT_ADMITTED_REASON);
+    }
+
+    #[test]
+    fn test_rpc_response_detail_error_is_502() {
+        let line = r#"{"detail":"LDK node not available","code":40002}"#;
+        let (status, Json(err)) = parse_rpc_response("generate_bolt11", line).unwrap_err();
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(err.reason, "Mint error (40002): LDK node not available");
+    }
+
+    #[test]
+    fn test_rpc_response_legacy_error() {
+        let (status, Json(err)) =
+            parse_rpc_response("check_payment", r#"{"error":"boom"}"#).unwrap_err();
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(err.reason, "Mint error: boom");
+    }
+
+    #[test]
+    fn test_rpc_response_success() {
+        let data = parse_rpc_response(
+            "generate_bolt11",
+            r#"{"bolt11":"lnbcrt1...","payment_hash":"00"}"#,
+        )
+        .unwrap();
+        assert_eq!(data["bolt11"], "lnbcrt1...");
+        assert_eq!(data["payment_hash"], "00");
+    }
+
+    #[test]
+    fn test_rpc_response_garbage_is_500() {
+        let (status, _) = parse_rpc_response("generate_bolt11", "not json").unwrap_err();
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
     // ─── Config deserialization tests ──────────────────────────────────────
 
     #[test]
@@ -662,6 +752,29 @@ mod tests {
         assert_eq!(config.max_sendable_msat, 500_000_000);
         assert_eq!(config.comment_allowed, 255);
         assert_eq!(config.mint_endpoint_id.len(), 64);
+        assert!(config.iroh_config_dir.is_none());
+        assert!(config.pair_token.is_none());
+    }
+
+    #[test]
+    fn test_config_deserialize_pairing_fields() {
+        let toml_str = r#"
+            mint_endpoint_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            domain = "ln.test.com"
+            name = "mymint"
+            listen_addr = "0.0.0.0:3080"
+            min_sendable_msat = 1000
+            max_sendable_msat = 500000000
+            comment_allowed = 0
+            iroh_config_dir = "/var/lib/lnurl-proxy/iroh"
+            pair_token = "deadbeef"
+        "#;
+        let config: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(
+            config.iroh_config_dir.as_deref(),
+            Some(std::path::Path::new("/var/lib/lnurl-proxy/iroh"))
+        );
+        assert_eq!(config.pair_token.as_deref(), Some("deadbeef"));
     }
 
     #[test]
@@ -1166,5 +1279,6 @@ mod tests {
         assert_eq!(json["status"], "ok");
         // mint_reachable will be false since we're connecting to self
         assert_eq!(json["mint_reachable"], false);
+        assert_eq!(json["admitted"], false);
     }
 }

@@ -5,7 +5,10 @@
 //! 2. Waits for the mint's Iroh endpoint to publish its NodeId
 //! 3. Starts the ehash-lnurl-proxy binary pointing at the mint
 //! 4. Verifies the LNURL-pay discovery endpoint returns valid LUD-06 JSON
-//! 5. Verifies the callback endpoint generates a real BOLT11 invoice via Iroh RPC
+//! 5. Verifies an unpaired proxy is rejected with a clear "not admitted" error
+//! 6. Pairs a proxy with a one-time token (persistent Iroh key) and verifies the
+//!    callback endpoint generates a real BOLT11 invoice via Iroh RPC
+//! 7. Restarts the paired proxy without a token and verifies it is still admitted
 //!
 //! Run with:
 //! cargo test -p ehash-tests --test e2e_lnurl_proxy -- --nocapture --ignored
@@ -55,9 +58,32 @@ async fn wait_for_http(url: &str, deadline: Duration) -> Result<()> {
     anyhow::bail!("Timeout waiting for HTTP at {}", url)
 }
 
+/// Mint a one-time Iroh pair token via the mint's operator HTTP endpoint.
+async fn mint_pair_token(mint_url: &str) -> Result<String> {
+    let resp: serde_json::Value = reqwest::Client::new()
+        .post(format!("{mint_url}/v1/iroh/pair-token"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    resp["pair_token"]
+        .as_str()
+        .map(str::to_string)
+        .context("pair-token response missing pair_token")
+}
+
 /// Start the ehash-lnurl-proxy binary with a generated config.
-async fn start_proxy(data_dir: &PathBuf, mint_node_id: &str) -> Result<Child> {
-    let config_content = format!(
+///
+/// `iroh_dir` gives the proxy a persistent Iroh key; `pair_token` makes it pair
+/// with the mint at startup.
+async fn start_proxy(
+    data_dir: &PathBuf,
+    mint_node_id: &str,
+    iroh_dir: Option<&PathBuf>,
+    pair_token: Option<&str>,
+) -> Result<Child> {
+    let mut config_content = format!(
         r#"mint_endpoint_id = "{mint_node_id}"
 domain = "{PROXY_DOMAIN}"
 name = "{PROXY_NAME}"
@@ -67,6 +93,12 @@ max_sendable_msat = 10000000000
 comment_allowed = 200
 "#
     );
+    if let Some(dir) = iroh_dir {
+        config_content.push_str(&format!("iroh_config_dir = \"{}\"\n", dir.display()));
+    }
+    if let Some(token) = pair_token {
+        config_content.push_str(&format!("pair_token = \"{token}\"\n"));
+    }
 
     let config_path = data_dir.join("lnurl-proxy.toml");
     tokio::fs::write(&config_path, &config_content).await?;
@@ -74,11 +106,16 @@ comment_allowed = 200
     let bin = find_proxy_binary();
     info!("Starting ehash-lnurl-proxy: {}", bin);
 
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(data_dir.join("lnurl-proxy.log"))?;
     let child = Command::new(&bin)
         .arg(config_path.to_string_lossy().as_ref())
         .env("RUST_LOG", "info,ehash_lnurl_proxy=debug")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .kill_on_drop(true)
         .spawn()
         .with_context(|| format!("spawning {}", bin))?;
 
@@ -127,17 +164,46 @@ async fn test_lnurl_proxy_generates_invoice_via_iroh() -> Result<()> {
             .context("waiting for mint's iroh.node_id")?;
         info!("Mint Iroh NodeId: {}", mint_node_id);
 
-        // Start the LNURL proxy
-        let mut proxy = start_proxy(&env.config().data_dir, &mint_node_id).await?;
+        let data_dir = env.config().data_dir.clone();
         let proxy_base = format!("http://127.0.0.1:{PROXY_PORT}");
+        let client = reqwest::Client::new();
+        let callback_url = format!("{proxy_base}/lnurlp/callback/{PROXY_NAME}?amount=50000");
+
+        // Test 0: an unpaired proxy (ephemeral key, no token) is rejected by
+        // the mint's admission gate, and the proxy reports that clearly.
+        let mut unpaired = start_proxy(&data_dir, &mint_node_id, None, None).await?;
+        wait_for_http(&format!("{proxy_base}/health"), Duration::from_secs(30)).await
+            .context("waiting for unpaired proxy health endpoint")?;
+        let resp = client.get(&callback_url).send().await?;
+        let status = resp.status();
+        let body: serde_json::Value = resp.json().await?;
+        assert_eq!(status, 503, "unpaired callback should be 503, got: {body:?}");
+        let reason = body["reason"].as_str().unwrap_or_default();
+        assert!(
+            reason.contains("not admitted"),
+            "unpaired callback should report 'not admitted', got: {body:?}"
+        );
+        let health: serde_json::Value =
+            client.get(format!("{proxy_base}/health")).send().await?.json().await?;
+        assert_eq!(health["admitted"], false, "unpaired health: {health:?}");
+        unpaired.kill().await.ok();
+        info!("Unpaired proxy correctly rejected as not admitted");
+
+        // Start the LNURL proxy with a persistent key and a fresh pair token
+        let iroh_dir = data_dir.join("lnurl-proxy");
+        let pair_token = mint_pair_token(&mint_url).await?;
+        let mut proxy =
+            start_proxy(&data_dir, &mint_node_id, Some(&iroh_dir), Some(&pair_token)).await?;
 
         // Wait for proxy to be ready
         wait_for_http(&format!("{proxy_base}/health"), Duration::from_secs(30)).await
             .context("waiting for proxy health endpoint")?;
         info!("LNURL proxy is ready");
+        let health: serde_json::Value =
+            client.get(format!("{proxy_base}/health")).send().await?.json().await?;
+        assert_eq!(health["admitted"], true, "paired health: {health:?}");
 
         // Test 1: LUD-16 well-known endpoint
-        let client = reqwest::Client::new();
         let wellknown_url = format!("{proxy_base}/.well-known/lnurlp/{PROXY_NAME}");
         let resp = client.get(&wellknown_url).send().await?;
         assert_eq!(resp.status(), 200, "well-known should return 200");
@@ -154,7 +220,6 @@ async fn test_lnurl_proxy_generates_invoice_via_iroh() -> Result<()> {
         info!("LUD-16 well-known response valid");
 
         // Test 2: Callback generates a real BOLT11 invoice
-        let callback_url = format!("{proxy_base}/lnurlp/callback/{PROXY_NAME}?amount=50000");
         let resp = client.get(&callback_url).send().await?;
         let status = resp.status();
         let body: serde_json::Value = resp.json().await?;
@@ -172,9 +237,13 @@ async fn test_lnurl_proxy_generates_invoice_via_iroh() -> Result<()> {
         );
         info!("BOLT11 invoice generated: {}...", &bolt11[..bolt11.len().min(40)]);
 
-        // Test 3: Verify endpoint returns unsettled for a fresh invoice
-        let verify_url = body["verify"].as_str().unwrap();
-        let resp = client.get(verify_url).send().await?;
+        // Test 3: Verify endpoint returns unsettled for a fresh invoice.
+        // The advertised URL uses https://{domain}; hit the local listener.
+        let verify_url = body["verify"]
+            .as_str()
+            .unwrap()
+            .replacen(&format!("https://{PROXY_DOMAIN}"), &proxy_base, 1);
+        let resp = client.get(&verify_url).send().await?;
         assert_eq!(resp.status(), 200);
         let verify_body: serde_json::Value = resp.json().await?;
         assert_eq!(verify_body["settled"], false, "fresh invoice should not be settled");
@@ -185,6 +254,19 @@ async fn test_lnurl_proxy_generates_invoice_via_iroh() -> Result<()> {
         let resp = client.get(&bad_url).send().await?;
         assert_eq!(resp.status(), 404);
         info!("Unknown user correctly returns 404");
+
+        // Test 5: restart with the same persistent key and no token — the
+        // mint's allowlist entry must still admit the proxy.
+        proxy.kill().await.ok();
+        let mut proxy = start_proxy(&data_dir, &mint_node_id, Some(&iroh_dir), None).await?;
+        wait_for_http(&format!("{proxy_base}/health"), Duration::from_secs(30)).await
+            .context("waiting for restarted proxy health endpoint")?;
+        let resp = client.get(&callback_url).send().await?;
+        let status = resp.status();
+        let body: serde_json::Value = resp.json().await?;
+        assert_eq!(status, 200, "restarted proxy callback should return 200, got: {body:?}");
+        assert!(body["pr"].as_str().is_some(), "restarted proxy should return an invoice");
+        info!("Restarted proxy still admitted via persistent key");
 
         // Cleanup
         proxy.kill().await.ok();

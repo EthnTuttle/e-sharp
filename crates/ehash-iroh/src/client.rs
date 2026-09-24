@@ -53,6 +53,21 @@ impl IrohClient {
         Ok(Self { endpoint })
     }
 
+    /// Create a client with a persistent identity and full N0 discovery
+    /// (includes relay), for peers that are not on the local network.
+    ///
+    /// Uses the same `<config_dir>/iroh.key` as [`Self::new_persistent`].
+    pub async fn new_persistent_with_relay(config_dir: &Path) -> Result<Self> {
+        let key = crate::identity::load_or_generate_key(config_dir)?;
+        let endpoint = Endpoint::builder(N0)
+            .secret_key(key)
+            .address_lookup(MdnsAddressLookupBuilder::default().advertise(false))
+            .bind()
+            .await
+            .context("binding relay-enabled client iroh endpoint with persistent key")?;
+        Ok(Self { endpoint })
+    }
+
     /// Get this client's EndpointId (public key / node identity).
     pub fn id(&self) -> EndpointId {
         self.endpoint.id()
