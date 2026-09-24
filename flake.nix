@@ -1,6 +1,10 @@
 {
   description = "e# - ehash implementation for SV2 mining with ecash integration";
 
+  # Copy submodules (forks/mujina) into the flake source so the relative
+  # `mujina` path input resolves without `?submodules=1` (Nix >= 2.27).
+  inputs.self.submodules = true;
+
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     flake-utils.url = "github:numtide/flake-utils";
@@ -115,7 +119,10 @@
         # After changing forks/mujina, refresh the lock hash:
         #   nix flake lock --update-input mujina
         #
-        # Note: mujina doesn't have Cargo.lock in repo, so we provide one
+        # Builds against mujina's own Cargo.lock. If the submodule is not checked
+        # out the package is omitted rather than breaking evaluation.
+        mujinaAvailable = builtins.pathExists "${mujina}/Cargo.lock";
+
         # utoipa-swagger-ui (pulled in by the mujina workspace) downloads swagger-ui
         # at build time. Pre-fetch it so the nix sandbox build succeeds.
         swaggerUiZip = pkgs.fetchurl {
@@ -125,14 +132,12 @@
 
         mujinaMiner = pkgs.rustPlatform.buildRustPackage rec {
           pname = "mujina-miner";
-          version = "unstable-2026-01-28";
+          version = "unstable-2026-09-24";
 
           src = mujina;
 
-          # Copy our generated Cargo.lock into the source since upstream doesn't ship one.
           # Stage the swagger-ui zip inside the source tree for the build script.
           postPatch = ''
-            cp ${./nix/mujina-Cargo.lock} Cargo.lock
             cp ${swaggerUiZip} swagger-ui.zip
           '';
 
@@ -159,9 +164,7 @@
           '';
 
           cargoLock = {
-            lockFile = ./nix/mujina-Cargo.lock;
-            # Allow building without checking the lock file against Cargo.toml
-            # since mujina doesn't ship one
+            lockFile = "${mujina}/Cargo.lock";
             allowBuiltinFetchGit = true;
           };
 
@@ -231,7 +234,7 @@
       in
       {
         # Packages - can be built with `nix build .#<name>`
-        packages = {
+        packages = pkgs.lib.optionalAttrs mujinaAvailable {
           mujina-miner = mujinaMiner;
         };
 
@@ -322,9 +325,9 @@
             lnd
             clightning
 
-            # Mining software (for testing)
-            mujinaMiner
-          ];
+          ]
+          # Mining software (for testing)
+          ++ pkgs.lib.optional mujinaAvailable mujinaMiner;
 
           # Environment variables
           PKG_CONFIG_PATH = "${pkgs.openssl.dev}/lib/pkgconfig";
