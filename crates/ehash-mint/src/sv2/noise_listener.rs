@@ -33,10 +33,9 @@ use async_channel::Sender;
 use binary_sv2::B0255;
 use cdk_ldk_node::CdkLdkNode;
 use codec_sv2::{
-    HandshakeRole, NoiseEncoder, StandardEitherFrame, StandardNoiseDecoder, StandardSv2Frame, State,
+    Decoded, Decrypted, Handshake, MessageFrame, NoiseDecoder, NoiseEncoder, SerializedFrame,
 };
 use ehash_sv2::{MintConnectionSetup, EHASH_EXTENSION_TYPE, MSG_TYPE_MINT_CONNECTION_SETUP};
-use framing_sv2::framing::{HandShakeFrame, Sv2Frame};
 use noise_sv2::{Responder, ELLSWIFT_ENCODING_SIZE};
 use std::convert::TryInto;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -299,17 +298,12 @@ where
 {
     info!(connection_id, "Starting Noise handshake");
 
-    // Initialize decoder for handshake phase
-    let mut decoder = StandardNoiseDecoder::<EhashMessage<'static>>::new();
-
-    // Create responder state for handshake
-    let role = HandshakeRole::Responder(responder.clone());
-    let mut state = State::initialized(role.clone());
-    let mut initiator_state = State::not_initialized(&role);
-
-    // Buffer for accumulating partial reads
-    let mut frame_buf = Vec::new();
-    let mut bytes_read = 0usize;
+    // One decoder for the whole connection: it tracks how many encrypted bytes
+    // it still needs, first for the handshake message and then for transport
+    // frames. `writable()` hands out exactly `writable_len()` bytes, which must
+    // be filled completely before the next decode attempt.
+    let mut decoder = NoiseDecoder::new();
+    let mut encoder = NoiseEncoder::new();
 
     // ===== Noise Handshake (Responder side) =====
     // As responder, we:
@@ -319,83 +313,33 @@ where
     //
     // The handshake is wrapped in a timeout to protect against slowloris attacks.
 
-    let transport_state = {
+    let transport = {
         let handshake_fut = async {
+            let handshake = Handshake::responder(responder);
             loop {
-                let expected_len = decoder.writable_len();
-
-                // Resize buffer if needed
-                if frame_buf.len() != expected_len {
-                    frame_buf.resize(expected_len, 0);
-                    bytes_read = 0;
-                }
-
-                // Read until we have enough bytes
-                while bytes_read < expected_len {
-                    tokio::select! {
-                        biased;
-
-                        _ = shutdown_rx.recv() => {
-                            info!(connection_id, "Shutdown during handshake");
-                            return Ok(None);
-                        }
-
-                        read_result = reader.read(&mut frame_buf[bytes_read..]) => {
-                            match read_result {
-                                Ok(0) => {
-                                    debug!(connection_id, "Connection closed during handshake");
-                                    return Ok(None);
-                                }
-                                Ok(n) => {
-                                    bytes_read += n;
-                                    debug!(connection_id, bytes_read, expected_len, "Handshake read progress");
-                                }
-                                Err(e) => {
-                                    if e.kind() == std::io::ErrorKind::UnexpectedEof {
-                                        debug!(connection_id, "Connection closed during handshake");
-                                        return Ok(None);
-                                    }
-                                    return Err(Error::Io(e));
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Copy to decoder and try to decode
-                decoder.writable().copy_from_slice(&frame_buf[..]);
-                bytes_read = 0;
-
-                match decoder.next_frame(&mut initiator_state) {
-                    Ok(frame) => {
+                match decoder.next_handshake_frame::<Responder>() {
+                    Ok(Decoded::Frame(message)) => {
                         debug!(connection_id, "Received initiator handshake message");
 
-                        // Convert to handshake frame
-                        let handshake_frame: HandShakeFrame = frame.try_into().map_err(|_| {
-                            Error::NoiseHandshake("Invalid handshake frame".to_string())
-                        })?;
-
                         // Extract the ElligatorSwift-encoded ephemeral public key
-                        let payload: [u8; ELLSWIFT_ENCODING_SIZE] = handshake_frame
-                            .get_payload_when_handshaking()
-                            .try_into()
-                            .map_err(|_| {
+                        let payload: [u8; ELLSWIFT_ENCODING_SIZE] =
+                            message.payload().try_into().map_err(|_| {
                                 Error::NoiseHandshake(format!(
                                     "Invalid handshake payload size: expected {}, got {}",
                                     ELLSWIFT_ENCODING_SIZE,
-                                    handshake_frame.get_payload_when_handshaking().len()
+                                    message.payload().len()
                                 ))
                             })?;
 
                         // Process step_1: generate response and transition to transport state
-                        let (response_frame, transport_state) =
-                            state.step_1(payload).map_err(|e| {
-                                Error::NoiseHandshake(format!("Noise step_1 failed: {:?}", e))
-                            })?;
+                        let (response, transport) = handshake.step_1(payload).map_err(|e| {
+                            Error::NoiseHandshake(format!("Noise step_1 failed: {:?}", e))
+                        })?;
 
                         // Send response to initiator
-                        let response_bytes = response_frame.get_payload_when_handshaking();
-                        writer.write_all(&response_bytes).await.map_err(Error::Io)?;
+                        let response_bytes = encoder.encode_handshake(response);
+                        let response_bytes: &[u8] = response_bytes.as_ref();
+                        writer.write_all(response_bytes).await.map_err(Error::Io)?;
                         writer.flush().await.map_err(Error::Io)?;
 
                         debug!(
@@ -405,15 +349,28 @@ where
                         );
 
                         // Transition to transport mode
-                        return Ok(Some(transport_state));
+                        return Ok(Some(transport));
                     }
-                    Err(codec_sv2::Error::MissingBytes(n)) => {
+                    Ok(Decoded::Incomplete(missing)) => {
                         debug!(
                             connection_id,
-                            missing_bytes = n,
+                            missing_bytes = missing,
                             "Need more handshake bytes"
                         );
-                        // Continue reading
+                        match read_exact_or_shutdown(
+                            connection_id,
+                            &mut reader,
+                            decoder.writable_len(),
+                            shutdown_rx,
+                        )
+                        .await?
+                        {
+                            Some(bytes) => decoder.writable().copy_from_slice(&bytes),
+                            None => {
+                                debug!(connection_id, "Connection closed during handshake");
+                                return Ok(None);
+                            }
+                        }
                     }
                     Err(e) => {
                         return Err(Error::NoiseHandshake(format!(
@@ -427,13 +384,13 @@ where
 
         match tokio::time::timeout(Duration::from_secs(handshake_timeout_secs), handshake_fut).await
         {
-            Ok(Ok(Some(ts))) => ts,
+            Ok(Ok(Some(transport))) => transport,
             Ok(Ok(None)) => return Ok(()), // Clean shutdown or peer disconnected
             Ok(Err(e)) => return Err(e),
             Err(_) => return Err(Error::NoiseHandshake("Handshake timed out".to_string())),
         }
     };
-    state = transport_state;
+    let (mut encrypt_state, mut decrypt_state) = transport.split();
 
     info!(
         connection_id,
@@ -450,26 +407,30 @@ where
             Ok(script) => {
                 let script_bytes = script.as_bytes().to_vec();
                 let script_len = script_bytes.len();
-                match B0255::try_from(script_bytes) {
+                match B0255::new(&script_bytes) {
                     Ok(b0255) => {
                         let setup_msg = MintConnectionSetup::new(b0255);
-                        let message: EhashMessage<'static> = setup_msg.into_static().into();
-                        let mut encoder = NoiseEncoder::<EhashMessage<'static>>::new();
-                        let frame: Sv2Frame<EhashMessage<'static>, _> = Sv2Frame::from_message(
+                        let message: EhashMessage<'_> = setup_msg.into();
+                        let frame = MessageFrame::from_message(
                             message,
                             MSG_TYPE_MINT_CONNECTION_SETUP,
                             EHASH_EXTENSION_TYPE,
                             false,
                         )
-                        .ok_or_else(|| {
-                            Error::Sv2Protocol("MintConnectionSetup frame too large".to_string())
-                        })?;
-                        let buf = encoder.encode(frame.into(), &mut state).map_err(|e| {
+                        .map_err(|e| {
                             Error::Sv2Protocol(format!(
-                                "Failed to encode MintConnectionSetup: {:?}",
+                                "MintConnectionSetup frame too large: {:?}",
                                 e
                             ))
                         })?;
+                        let buf = encoder
+                            .encode_transport(frame, &mut encrypt_state)
+                            .map_err(|e| {
+                                Error::Sv2Protocol(format!(
+                                    "Failed to encode MintConnectionSetup: {:?}",
+                                    e
+                                ))
+                            })?;
                         writer.write_all(buf.as_ref()).await.map_err(Error::Io)?;
                         writer.flush().await.map_err(Error::Io)?;
                         info!(connection_id, script_len, "Sent MintConnectionSetup to JDC");
@@ -496,60 +457,15 @@ where
         }
     }
 
-    // Reset decoder and buffer for transport mode
-    let mut decoder = StandardNoiseDecoder::<EhashMessage<'static>>::new();
-    let mut frame_buf = Vec::new();
-    let mut bytes_read = 0usize;
-
     // ===== Transport Mode =====
     // Read encrypted Sv2 frames containing ehash messages
     loop {
-        let expected_len = decoder.writable_len();
-
-        // Resize buffer if needed
-        if frame_buf.len() != expected_len {
-            frame_buf.resize(expected_len, 0);
-            bytes_read = 0;
-        }
-
-        // Read until we have enough bytes
-        while bytes_read < expected_len {
-            tokio::select! {
-                biased;
-
-                _ = shutdown_rx.recv() => {
-                    info!(connection_id, "Shutdown signal received");
-                    return Ok(());
-                }
-
-                read_result = reader.read(&mut frame_buf[bytes_read..]) => {
-                    match read_result {
-                        Ok(0) => {
-                            debug!(connection_id, "Connection closed by peer");
-                            return Ok(());
-                        }
-                        Ok(n) => {
-                            bytes_read += n;
-                        }
-                        Err(e) => {
-                            if e.kind() == std::io::ErrorKind::UnexpectedEof {
-                                debug!(connection_id, "Connection closed by peer (EOF)");
-                                return Ok(());
-                            }
-                            error!(connection_id, error = %e, "Read error");
-                            return Err(Error::Io(e));
-                        }
-                    }
-                }
-            }
-        }
-
-        // Copy to decoder and try to decode
-        decoder.writable().copy_from_slice(&frame_buf[..]);
-        bytes_read = 0;
-
-        match decoder.next_frame(&mut state) {
-            Ok(frame) => {
+        // The decoder takes the decrypt state by value and hands it back on
+        // success. A decode/decrypt error consumes it: the Noise nonce stream is
+        // then out of sync, so the connection cannot continue and is closed.
+        match decoder.next_transport_frame(decrypt_state) {
+            Ok(Decrypted::Frame(frame, next_state)) => {
+                decrypt_state = next_state;
                 // Process the decoded frame
                 if let Err(e) = process_frame(
                     connection_id,
@@ -565,16 +481,74 @@ where
                     // Continue processing other frames
                 }
             }
-            Err(codec_sv2::Error::MissingBytes(_)) => {
-                // Need more data, continue reading
-                continue;
+            Ok(Decrypted::Incomplete(_, next_state)) => {
+                decrypt_state = next_state;
+                match read_exact_or_shutdown(
+                    connection_id,
+                    &mut reader,
+                    decoder.writable_len(),
+                    shutdown_rx,
+                )
+                .await?
+                {
+                    Some(bytes) => decoder.writable().copy_from_slice(&bytes),
+                    None => return Ok(()),
+                }
             }
             Err(e) => {
-                warn!(connection_id, error = ?e, "Frame decode error");
-                // Non-fatal: continue trying to read more frames
+                warn!(connection_id, error = ?e, "Frame decode error, closing connection");
+                return Err(Error::Sv2Protocol(format!("Frame decode error: {:?}", e)));
             }
         }
     }
+}
+
+/// Read exactly `len` bytes from `reader`, aborting early on shutdown.
+///
+/// Returns `Ok(None)` when the peer closed the connection (EOF) or shutdown was
+/// signalled, `Ok(Some(bytes))` once `len` bytes have been read.
+async fn read_exact_or_shutdown<R>(
+    connection_id: u64,
+    reader: &mut R,
+    len: usize,
+    shutdown_rx: &mut broadcast::Receiver<()>,
+) -> Result<Option<Vec<u8>>>
+where
+    R: tokio::io::AsyncRead + Unpin + Send,
+{
+    let mut buf = vec![0u8; len];
+    let mut bytes_read = 0usize;
+    while bytes_read < len {
+        tokio::select! {
+            biased;
+
+            _ = shutdown_rx.recv() => {
+                info!(connection_id, "Shutdown signal received");
+                return Ok(None);
+            }
+
+            read_result = reader.read(&mut buf[bytes_read..]) => {
+                match read_result {
+                    Ok(0) => {
+                        debug!(connection_id, "Connection closed by peer");
+                        return Ok(None);
+                    }
+                    Ok(n) => {
+                        bytes_read += n;
+                    }
+                    Err(e) => {
+                        if e.kind() == std::io::ErrorKind::UnexpectedEof {
+                            debug!(connection_id, "Connection closed by peer (EOF)");
+                            return Ok(None);
+                        }
+                        error!(connection_id, error = %e, "Read error");
+                        return Err(Error::Io(e));
+                    }
+                }
+            }
+        }
+    }
+    Ok(Some(buf))
 }
 
 /// Process a decoded Sv2 frame containing an ehash message.
@@ -585,21 +559,14 @@ where
 /// If `chain_tip_tx` is provided, chain tip update events will be sent to that channel.
 async fn process_frame(
     connection_id: u64,
-    frame: StandardEitherFrame<EhashMessage<'static>>,
+    mut frame: SerializedFrame,
     share_tx: &Sender<ShareReportEvent>,
     block_found_tx: Option<&Sender<BlockFoundEvent>>,
     chain_tip_tx: Option<&Sender<ChainTipUpdateEvent>>,
     min_difficulty_ratio: f64,
 ) -> Result<()> {
-    // Convert to Sv2Frame
-    let mut sv2_frame: StandardSv2Frame<EhashMessage<'static>> = frame
-        .try_into()
-        .map_err(|_| Error::Sv2Protocol("Failed to convert to Sv2Frame".to_string()))?;
-
     // Get header info for logging
-    let header = sv2_frame
-        .get_header()
-        .ok_or_else(|| Error::Sv2Protocol("Missing frame header".to_string()))?;
+    let header = frame.header();
 
     let msg_type = header.msg_type();
     let ext_type = header.ext_type();
@@ -607,7 +574,7 @@ async fn process_frame(
     debug!(connection_id, msg_type, ext_type, "Processing Sv2 frame");
 
     // Parse payload into EhashMessage
-    let mut payload_bytes = sv2_frame.payload().to_vec();
+    let mut payload_bytes = frame.payload().to_vec();
     let message: EhashMessage<'_> = (msg_type, payload_bytes.as_mut_slice())
         .try_into()
         .map_err(|e| Error::Sv2Protocol(format!("Failed to parse EhashMessage: {:?}", e)))?;
@@ -775,6 +742,123 @@ async fn process_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Drive the responder side end-to-end over an in-memory pipe: Noise NX
+    /// handshake, then transport frames. Checks that a valid ShareReport and a
+    /// ChainTipUpdate (absolute height + n_bits) come through, and that a
+    /// non-finite difficulty_ratio is dropped by the fund-safety gate.
+    #[tokio::test]
+    async fn noise_handshake_and_transport_roundtrip() {
+        use codec_sv2::{Handshake, MessageFrame, NoiseEncoder};
+        use ehash_sv2::{ChainTipUpdate, ShareReport};
+        use noise_sv2::{Initiator, INITIATOR_EXPECTED_HANDSHAKE_MESSAGE_SIZE};
+        use secp256k1::{Keypair, Secp256k1};
+
+        let secp = Secp256k1::new();
+        let kp = Keypair::from_seckey_slice(&secp, &[0x11u8; 32]).unwrap();
+        let authority_pub = kp.x_only_public_key().0.serialize();
+        let authority_priv = kp.secret_bytes();
+
+        let responder = Responder::from_authority_kp(
+            &authority_pub,
+            &authority_priv,
+            Duration::from_secs(CERT_VALIDITY_SECS),
+        )
+        .unwrap();
+
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (server_r, server_w) = tokio::io::split(server_io);
+        let (share_tx, share_rx) = async_channel::unbounded();
+        let (ct_tx, ct_rx) = async_channel::unbounded();
+        let (_shutdown_tx, mut shutdown_rx) = broadcast::channel(1);
+
+        let server = tokio::spawn(async move {
+            handle_noise_connection(
+                7,
+                server_r,
+                server_w,
+                responder,
+                share_tx,
+                None,
+                Some(ct_tx),
+                None,
+                &mut shutdown_rx,
+                5,
+                1e-11,
+            )
+            .await
+        });
+
+        // ----- Initiator handshake -----
+        let (mut client_r, mut client_w) = tokio::io::split(client_io);
+        let mut encoder = NoiseEncoder::new();
+        let initiator = Initiator::from_raw_k(authority_pub).unwrap();
+        let (msg0, handshake) = Handshake::initiator(initiator).step_0().unwrap();
+        let msg0 = encoder.encode_handshake(msg0);
+        let msg0: &[u8] = msg0.as_ref();
+        client_w.write_all(msg0).await.unwrap();
+
+        let mut msg1 = [0u8; INITIATOR_EXPECTED_HANDSHAKE_MESSAGE_SIZE];
+        client_r.read_exact(&mut msg1).await.unwrap();
+        let (mut enc, _dec) = handshake.step_2(msg1).unwrap().split();
+
+        // ----- Transport frames -----
+        let send = |msg: EhashMessage<'_>,
+                    encoder: &mut NoiseEncoder,
+                    enc: &mut codec_sv2::TransportEncryptState|
+         -> Vec<u8> {
+            let frame: MessageFrame<EhashMessage<'_>> = msg.try_into().unwrap();
+            let bytes = encoder.encode_transport(frame, enc).unwrap();
+            let bytes: &[u8] = bytes.as_ref();
+            bytes.to_vec()
+        };
+
+        let pubkey = [0x02u8; 33];
+        let good_hash = [0xabu8; 32];
+        let bad_hash = [0xcdu8; 32];
+        let tip_hash = [0xefu8; 32];
+
+        let good = ShareReport::new((&pubkey).into(), (&good_hash).into(), 1e-6);
+        let bad = ShareReport::new((&pubkey).into(), (&bad_hash).into(), f64::INFINITY);
+        let tip = ChainTipUpdate::new((&tip_hash).into(), 840_000, 0x1703_4e12);
+
+        for msg in [good.into(), bad.into(), tip.into()] {
+            let bytes = send(msg, &mut encoder, &mut enc);
+            client_w.write_all(&bytes).await.unwrap();
+        }
+        client_w.flush().await.unwrap();
+
+        let event = tokio::time::timeout(Duration::from_secs(5), share_rx.recv())
+            .await
+            .expect("share report timed out")
+            .unwrap();
+        assert_eq!(event.connection_id, 7);
+        assert_eq!(event.report.share_hash, good_hash.to_vec());
+        assert_eq!(event.report.pubkey, pubkey.to_vec());
+        assert_eq!(event.report.difficulty_ratio, 1e-6);
+        assert!(!event.report.block_found);
+
+        let tip_event = tokio::time::timeout(Duration::from_secs(5), ct_rx.recv())
+            .await
+            .expect("chain tip timed out")
+            .unwrap();
+        assert_eq!(tip_event.height, 840_000);
+        assert_eq!(tip_event.n_bits, 0x1703_4e12);
+        assert_eq!(tip_event.prev_hash, tip_hash);
+
+        // Frames are processed in order, so the non-finite share (sent before
+        // the chain tip) has already been handled — and must have been dropped.
+        assert!(share_rx.try_recv().is_err(), "non-finite ratio must be dropped");
+
+        // Peer hangs up: the handler returns cleanly.
+        drop(client_w);
+        drop(client_r);
+        let result = tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .expect("handler did not exit")
+            .unwrap();
+        assert!(result.is_ok(), "handler error: {:?}", result);
+    }
 
     #[test]
     fn test_noise_listener_creation() {
