@@ -30,7 +30,7 @@ use ehash_iroh::types::{
     KeysetState, MeltExecuteRequest, MeltQuoteRequest, MeltQuoteResponse, MeltResult, PairAck,
     PairRequest, ServiceHealth, TokenBalance,
 };
-use ehash_iroh::conn::{Connection, Endpoint, SendStream, RecvStream, VarInt};
+use ehash_iroh::conn::{Connection, Endpoint, Incoming, SendStream, RecvStream, VarInt};
 use ehash_iroh::{IrohConfig, IrohEndpoint};
 
 use ldk_node::bitcoin::hashes::Hash;
@@ -272,8 +272,6 @@ pub async fn run_iroh_accept_loop(
     handler: Arc<MintRpcHandler>,
     sv2_handler: Option<Sv2IrohHandler>,
 ) {
-    static IROH_SV2_CONN_ID: AtomicU64 = AtomicU64::new(1_000_000);
-
     // The admission policy is the ONLY gate on who may mint ehash or reach
     // fund-adjacent RPCs. Noise NX authenticates only the mint's static key,
     // never the client, so client identity is enforced here via the Iroh
@@ -300,82 +298,101 @@ pub async fn run_iroh_accept_loop(
             }
         };
 
-        // Accept the connection (complete the QUIC handshake).
-        let mut accepting = match incoming.accept() {
-            Ok(accepting) => accepting,
-            Err(err) => {
-                warn!("Failed to accept incoming connection: {err:#}");
-                continue;
+        // Handshake and dispatch off the accept loop, so one slow or stalled
+        // QUIC handshake cannot block every other peer from connecting.
+        tokio::spawn(handle_incoming(
+            incoming,
+            Arc::clone(&admission),
+            Arc::clone(&handler),
+            sv2_handler.clone(),
+        ));
+    }
+}
+
+static IROH_SV2_CONN_ID: AtomicU64 = AtomicU64::new(1_000_000);
+
+/// Complete the handshake for one incoming connection and dispatch it by ALPN.
+async fn handle_incoming(
+    incoming: Incoming,
+    admission: Arc<Mutex<AdmissionPolicy>>,
+    handler: Arc<MintRpcHandler>,
+    sv2_handler: Option<Sv2IrohHandler>,
+) {
+    // Accept the connection (complete the QUIC handshake).
+    let mut accepting = match incoming.accept() {
+        Ok(accepting) => accepting,
+        Err(err) => {
+            warn!("Failed to accept incoming connection: {err:#}");
+            return;
+        }
+    };
+
+    // Determine the ALPN before completing the full handshake.
+    let alpn = match accepting.alpn().await {
+        Ok(alpn) => alpn,
+        Err(err) => {
+            warn!("Failed to read ALPN from connection: {err:#}");
+            return;
+        }
+    };
+
+    // Complete the handshake to get a full Connection.
+    let conn: Connection = match accepting.await {
+        Ok(conn) => conn,
+        Err(err) => {
+            warn!("Connection handshake failed: {err:#}");
+            return;
+        }
+    };
+
+    let remote_id = conn.remote_id();
+    let remote_id_str = remote_id.to_string();
+    debug!(remote = %remote_id, alpn = %String::from_utf8_lossy(&alpn), "Accepted connection");
+
+    if alpn == ALPN_EHASH_RPC_V1 {
+        // RPC connections carry the `pair` bootstrap method, which lets an
+        // as-yet-unadmitted peer present a valid pair token to add itself to
+        // the allowlist. We therefore admit the CONNECTION and gate each
+        // method inside `dispatch_rpc_request`: everything except `pair`
+        // requires the peer to already be admitted.
+        let handler = Arc::clone(&handler);
+        let admission = Arc::clone(&admission);
+        tokio::spawn(async move {
+            if let Err(err) = handle_rpc_connection(conn, handler, admission, remote_id_str).await {
+                debug!(remote = %remote_id, "RPC connection ended: {err:#}");
             }
-        };
-
-        // Determine the ALPN before completing the full handshake.
-        let alpn = match accepting.alpn().await {
-            Ok(alpn) => alpn,
-            Err(err) => {
-                warn!("Failed to read ALPN from connection: {err:#}");
-                continue;
-            }
-        };
-
-        // Complete the handshake to get a full Connection.
-        let conn: Connection = match accepting.await {
-            Ok(conn) => conn,
-            Err(err) => {
-                warn!("Connection handshake failed: {err:#}");
-                continue;
-            }
-        };
-
-        let remote_id = conn.remote_id();
-        let remote_id_str = remote_id.to_string();
-        debug!(remote = %remote_id, alpn = %String::from_utf8_lossy(&alpn), "Accepted connection");
-
-        if alpn == ALPN_EHASH_RPC_V1 {
-            // RPC connections carry the `pair` bootstrap method, which lets an
-            // as-yet-unadmitted peer present a valid pair token to add itself to
-            // the allowlist. We therefore admit the CONNECTION and gate each
-            // method inside `dispatch_rpc_request`: everything except `pair`
-            // requires the peer to already be admitted.
-            let handler = Arc::clone(&handler);
-            let admission = Arc::clone(&admission);
+        });
+    } else if alpn == ALPN_EHASH_SV2_V1 {
+        // SV2 connections submit ShareReport/BlockFoundReport frames that
+        // mint ehash. There is no in-band pairing on this path, so the peer
+        // MUST already be admitted (allowlist) or in Open dev mode. Enforce
+        // BEFORE handing off to the Noise handshake / share pipeline.
+        let admitted = admission.lock().await.allows(&remote_id_str);
+        if !admitted {
+            warn!(remote = %remote_id, "SV2 over Iroh: peer not admitted, rejecting");
+            conn.close(VarInt::from_u32(3), b"unauthorized");
+            return;
+        }
+        if let Some(ref sv2) = sv2_handler {
+            let sv2 = sv2.clone();
+            let connection_id = IROH_SV2_CONN_ID.fetch_add(1, Ordering::Relaxed);
+            info!(remote = %remote_id, connection_id, "SV2 connection over Iroh (admitted)");
             tokio::spawn(async move {
-                if let Err(err) = handle_rpc_connection(conn, handler, admission, remote_id_str).await {
-                    debug!(remote = %remote_id, "RPC connection ended: {err:#}");
+                if let Err(e) = handle_sv2_iroh_connection(conn, connection_id, sv2).await {
+                    debug!(connection_id, "Iroh SV2 connection ended: {e:#}");
                 }
             });
-        } else if alpn == ALPN_EHASH_SV2_V1 {
-            // SV2 connections submit ShareReport/BlockFoundReport frames that
-            // mint ehash. There is no in-band pairing on this path, so the peer
-            // MUST already be admitted (allowlist) or in Open dev mode. Enforce
-            // BEFORE handing off to the Noise handshake / share pipeline.
-            let admitted = admission.lock().await.allows(&remote_id_str);
-            if !admitted {
-                warn!(remote = %remote_id, "SV2 over Iroh: peer not admitted, rejecting");
-                conn.close(VarInt::from_u32(3), b"unauthorized");
-                continue;
-            }
-            if let Some(ref sv2) = sv2_handler {
-                let sv2 = sv2.clone();
-                let connection_id = IROH_SV2_CONN_ID.fetch_add(1, Ordering::Relaxed);
-                info!(remote = %remote_id, connection_id, "SV2 connection over Iroh (admitted)");
-                tokio::spawn(async move {
-                    if let Err(e) = handle_sv2_iroh_connection(conn, connection_id, sv2).await {
-                        debug!(connection_id, "Iroh SV2 connection ended: {e:#}");
-                    }
-                });
-            } else {
-                info!(remote = %remote_id, "SV2 over Iroh not configured, rejecting");
-                conn.close(VarInt::from_u32(1), b"sv2 not configured");
-            }
         } else {
-            warn!(
-                remote = %remote_id,
-                alpn = %String::from_utf8_lossy(&alpn),
-                "Unknown ALPN protocol, closing connection"
-            );
-            conn.close(VarInt::from_u32(2), b"unknown alpn");
+            info!(remote = %remote_id, "SV2 over Iroh not configured, rejecting");
+            conn.close(VarInt::from_u32(1), b"sv2 not configured");
         }
+    } else {
+        warn!(
+            remote = %remote_id,
+            alpn = %String::from_utf8_lossy(&alpn),
+            "Unknown ALPN protocol, closing connection"
+        );
+        conn.close(VarInt::from_u32(2), b"unknown alpn");
     }
 }
 
