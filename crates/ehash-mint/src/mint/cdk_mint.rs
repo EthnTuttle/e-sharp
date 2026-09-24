@@ -317,6 +317,11 @@ impl EhashCdkMint {
     ///
     /// This is the batched counterpart to `process_share` — instead of one
     /// transaction per share, it commits all accumulated shares in one go.
+    /// Create one paid quote per epoch flush in a single transaction.
+    ///
+    /// A flush bound to a keyset (see [`EpochFlush::keyset_id`]) records that
+    /// keyset, and the tranche it belongs to, in the quote's `extra_json`, so
+    /// the quote can only be minted on the keyset its issuance was credited to.
     pub async fn batch_create_quotes(&self, flushes: Vec<EpochFlush>) -> Result<Vec<MintQuote>> {
         if flushes.is_empty() {
             return Ok(vec![]);
@@ -363,11 +368,7 @@ impl EhashCdkMint {
                 now, // updated_at
                 vec![],
                 vec![],
-                if flush.block_found {
-                    Some(serde_json::json!({"block_found": true, "batch_size": flush.share_hashes.len()}))
-                } else {
-                    Some(serde_json::json!({"batch_size": flush.share_hashes.len()}))
-                },
+                Some(quote_extra_json(flush)),
             );
 
             let mut acquired = tx
@@ -470,6 +471,23 @@ fn parse_compressed_pubkey(bytes: &[u8]) -> Option<PublicKey> {
             None
         }
     }
+}
+
+/// Build the `extra_json` stored with an epoch-batch quote.
+fn quote_extra_json(flush: &EpochFlush) -> serde_json::Value {
+    let mut extra = serde_json::Map::new();
+    if flush.block_found {
+        extra.insert("block_found".into(), true.into());
+    }
+    extra.insert("batch_size".into(), flush.share_hashes.len().into());
+    if let Some(keyset_id) = &flush.keyset_id {
+        extra.insert("keyset_id".into(), keyset_id.clone().into());
+    }
+    // A keyset belongs to exactly one tranche, so a bound flush has one tranche.
+    if let [(tranche_index, _)] = flush.tranche_amounts.as_slice() {
+        extra.insert("tranche_index".into(), (*tranche_index).into());
+    }
+    serde_json::Value::Object(extra)
 }
 
 #[cfg(test)]

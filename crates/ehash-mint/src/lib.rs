@@ -246,14 +246,33 @@ impl EhashMintDaemon {
 
         info!("CDK mint initialized: {}", cdk_mint.info().0);
 
-        // Connect the CDK mint to the QuoteManager for share processing
+        // Connect the CDK mint to the QuoteManager for share processing, and
+        // credit each share's issuance to (and bind its quote to) a keyset.
         self.quote_manager.set_cdk_mint(Arc::clone(&cdk_mint)).await;
+        self.quote_manager
+            .set_keyset_manager(Arc::clone(&self.keyset_manager))
+            .await;
 
         // Set up the keyset rotate callback before initialization so all tranches can rotate.
+        //
+        // CDK's rotate_keyset deactivates every other ehash keyset. Quotes stay
+        // bound to the keyset credited with their issuance and may be minted
+        // after it leaves Active, so re-activate every non-expired keyset.
         let cdk_mint_for_rotate = Arc::clone(&cdk_mint);
+        let store_for_rotate = Arc::clone(self.keyset_manager.store());
         let rotate_callback: keyset::RotateCallback = Box::new(move || {
             let cdk_mint = Arc::clone(&cdk_mint_for_rotate);
-            Box::pin(async move { cdk_mint.rotate_keyset().await.map_err(|e| e.to_string()) })
+            let store = Arc::clone(&store_for_rotate);
+            Box::pin(async move {
+                let new_id = cdk_mint.rotate_keyset().await.map_err(|e| e.to_string())?;
+                let mut ids = store.get_signable_ids().await.map_err(|e| e.to_string())?;
+                ids.push(new_id.clone());
+                cdk_mint
+                    .activate_all_keysets(&ids)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(new_id)
+            })
         });
         self.keyset_manager
             .set_rotate_callback(rotate_callback)
@@ -274,12 +293,14 @@ impl EhashMintDaemon {
             } else {
                 info!(keyset_id = %keyset_id_str, "Keyset lifecycles initialized (one per tranche)");
 
-                // Re-activate all tranche keyset IDs in CDK's database.
-                let all_active = self.keyset_manager.store().get_all_active().await;
-                let keyset_ids: Vec<String> =
-                    all_active.iter().map(|lc| lc.keyset_id.clone()).collect();
-                if let Err(e) = cdk_mint.activate_all_keysets(&keyset_ids).await {
-                    warn!(error = %e, "Failed to re-activate tranche keysets in CDK");
+                // Re-activate every keyset whose quotes or tokens CDK must still sign.
+                match self.keyset_manager.store().get_signable_ids().await {
+                    Ok(keyset_ids) => {
+                        if let Err(e) = cdk_mint.activate_all_keysets(&keyset_ids).await {
+                            warn!(error = %e, "Failed to re-activate tranche keysets in CDK");
+                        }
+                    }
+                    Err(e) => warn!(error = %e, "Failed to list signable keysets"),
                 }
             }
         }
@@ -539,23 +560,16 @@ impl EhashMintDaemon {
             }
         });
 
-        // Start the share processing loop (also records issued tokens to keyset manager)
+        // Start the share processing loop
         let quote_manager = self.quote_manager.clone();
-        let keyset_manager_for_shares = self.keyset_manager.clone();
         let processor_handle = tokio::spawn(async move {
-            Self::process_shares(share_rx, quote_manager, keyset_manager_for_shares).await;
+            Self::process_shares(share_rx, quote_manager).await;
         });
 
         // Start block found event processor
         let keyset_manager_for_blocks = self.keyset_manager.clone();
-        let cdk_mint_for_blocks = Arc::clone(&cdk_mint);
         let block_processor_handle = tokio::spawn(async move {
-            Self::process_block_found_events(
-                block_found_rx,
-                keyset_manager_for_blocks,
-                cdk_mint_for_blocks,
-            )
-            .await;
+            Self::process_block_found_events(block_found_rx, keyset_manager_for_blocks).await;
         });
 
         // Start chain tip event processor
@@ -568,14 +582,8 @@ impl EhashMintDaemon {
         let bolt12_handle = if let Some(ref ldk) = ldk_node {
             let ldk_for_payments = Arc::clone(ldk);
             let keyset_manager_for_ln = Arc::clone(&self.keyset_manager);
-            let cdk_mint_for_ln = Arc::clone(&cdk_mint);
             Some(tokio::spawn(async move {
-                Self::process_bolt12_payments(
-                    ldk_for_payments,
-                    keyset_manager_for_ln,
-                    cdk_mint_for_ln,
-                )
-                .await;
+                Self::process_bolt12_payments(ldk_for_payments, keyset_manager_for_ln).await;
             }))
         } else {
             None
@@ -834,12 +842,13 @@ impl EhashMintDaemon {
     async fn process_shares(
         share_rx: async_channel::Receiver<sv2::listener::ShareReportEvent>,
         quote_manager: Arc<QuoteManager>,
-        keyset_manager: Arc<KeysetLifecycleManager>,
     ) {
         info!("Share processor started");
 
         while let Ok(event) = share_rx.recv().await {
             match quote_manager.process_share(&event.report).await {
+                // Issuance is credited to the tranche keyset inside
+                // process_share, which binds the quote to that keyset.
                 Ok(ShareAccepted::Queued {
                     amount,
                     tranche_index,
@@ -851,34 +860,12 @@ impl EhashMintDaemon {
                         block_found = event.report.block_found,
                         "Share queued in epoch"
                     );
-
-                    if let Err(e) = keyset_manager
-                        .record_issued_for_tranche(tranche_index, amount)
-                        .await
-                    {
-                        warn!(
-                            connection_id = event.connection_id,
-                            tranche_index,
-                            amount,
-                            error = %e,
-                            "Failed to record issued tokens in keyset manager"
-                        );
-                    }
                 }
                 Ok(ShareAccepted::AccumulatedAndFlushed { amount }) => {
                     debug!(
                         connection_id = event.connection_id,
                         amount, "Sub-floor threshold crossed, Iron entry queued"
                     );
-
-                    if let Err(e) = keyset_manager.record_issued_for_tranche(0, amount).await {
-                        warn!(
-                            connection_id = event.connection_id,
-                            amount,
-                            error = %e,
-                            "Failed to record sub-floor issued tokens"
-                        );
-                    }
                 }
                 Ok(ShareAccepted::Accumulated) => {
                     debug!(
@@ -910,7 +897,6 @@ impl EhashMintDaemon {
     async fn process_block_found_events(
         block_rx: async_channel::Receiver<BlockFoundEvent>,
         keyset_manager: Arc<KeysetLifecycleManager>,
-        cdk_mint: Arc<crate::mint::cdk_mint::EhashCdkMint>,
     ) {
         info!("Block found processor started");
 
@@ -942,12 +928,6 @@ impl EhashMintDaemon {
                         new_keyset_id = %new_keyset_id,
                         "Keyset rotated after block found"
                     );
-                    let all_active = keyset_manager.store().get_all_active().await;
-                    let ids: Vec<String> =
-                        all_active.iter().map(|lc| lc.keyset_id.clone()).collect();
-                    if let Err(e) = cdk_mint.activate_all_keysets(&ids).await {
-                        warn!(error = %e, "Failed to re-activate tranche keysets after block found");
-                    }
                 }
                 Err(e) => {
                     warn!(
@@ -1003,7 +983,6 @@ impl EhashMintDaemon {
     async fn process_bolt12_payments(
         ldk_node: Arc<cdk_ldk_node::CdkLdkNode>,
         keyset_manager: Arc<KeysetLifecycleManager>,
-        cdk_mint: Arc<crate::mint::cdk_mint::EhashCdkMint>,
     ) {
         use cdk_common::payment::MintPayment;
         use futures::StreamExt;
@@ -1063,12 +1042,6 @@ impl EhashMintDaemon {
                                 amount_sats = amount_sats,
                                 "Keyset rotated after BOLT12 payment - melting now available"
                             );
-                            let all_active = keyset_manager.store().get_all_active().await;
-                            let ids: Vec<String> =
-                                all_active.iter().map(|lc| lc.keyset_id.clone()).collect();
-                            if let Err(e) = cdk_mint.activate_all_keysets(&ids).await {
-                                warn!(error = %e, "Failed to re-activate tranche keysets after LN payment");
-                            }
                         }
                         Ok(None) => {
                             // This shouldn't happen since we removed the threshold

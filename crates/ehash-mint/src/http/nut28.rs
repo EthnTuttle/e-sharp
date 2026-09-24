@@ -93,6 +93,11 @@ pub struct MintQuoteResponse {
     /// Unit of the quote
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
+
+    /// Keyset the quote must be minted on. Outputs on any other keyset are
+    /// rejected by `POST /v1/mint/ehash`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keyset_id: Option<String>,
 }
 
 /// Error response for NUT-28 endpoint.
@@ -121,6 +126,7 @@ impl From<&QuoteRecord> for MintQuoteResponse {
             expiry: record.expires_at,
             amount: Some(record.amount),
             unit: Some("ehash".to_string()),
+            keyset_id: record.keyset_id.clone(),
         }
     }
 }
@@ -560,6 +566,7 @@ mod tests {
             share_hash_hex: "ab".repeat(32),
             block_found: false,
             tranche_index: 0,
+            keyset_id: Some("00abcdef01234567".to_string()),
         };
 
         let response = MintQuoteResponse::from(&record);
@@ -571,6 +578,9 @@ mod tests {
         assert_eq!(response.expiry, 1700086400);
         assert_eq!(response.amount, Some(1000));
         assert_eq!(response.unit, Some("ehash".to_string()));
+        assert_eq!(response.keyset_id.as_deref(), Some("00abcdef01234567"));
+        let json = serde_json::to_value(&response).unwrap();
+        assert_eq!(json["keyset_id"], "00abcdef01234567");
     }
 
     #[test]
@@ -585,6 +595,7 @@ mod tests {
             share_hash_hex: "ab".repeat(32),
             block_found: true,
             tranche_index: 0,
+            keyset_id: None,
         };
 
         let response = MintQuoteResponse::from(&record);

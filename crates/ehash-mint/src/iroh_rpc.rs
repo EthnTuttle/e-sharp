@@ -886,6 +886,17 @@ async fn dispatch_rpc_request(
                         Ok(req_str) => {
                             match cdk_common::nuts::MintRequest::<cdk::mint::QuoteId>::try_from(req_str) {
                                 Ok(req) => {
+                                    let output_ids: Vec<String> =
+                                        req.outputs.iter().map(|o| o.keyset_id.to_string()).collect();
+                                    if let Err(detail) = crate::http::quote_binding::check_quote_binding(
+                                        mint,
+                                        std::slice::from_ref(&req.quote),
+                                        &output_ids,
+                                    )
+                                    .await
+                                    {
+                                        return rpc_error(crate::http::quote_binding::KEYSET_NOT_BOUND_CODE, detail);
+                                    }
                                     match mint.process_mint_request(cdk::mint::MintInput::Single(req)).await {
                                         Ok(resp) => match serde_json::to_value(resp) {
                                             Ok(v) => serde_json::json!({"result": v}),
@@ -967,13 +978,26 @@ async fn dispatch_rpc_request(
             match &handler.cdk_mint {
                 Some(mint) => {
                     match serde_json::from_value::<cdk_common::BatchMintRequest<cdk::mint::QuoteId>>(params) {
-                        Ok(req) => match mint.process_mint_request(cdk::mint::MintInput::Batch(req)).await {
-                            Ok(resp) => match serde_json::to_value(resp) {
-                                Ok(v) => serde_json::json!({"result": v}),
-                                Err(e) => rpc_error(EHASH_ERR_SERIALIZATION, format!("serialization error: {e}")),
-                            },
-                            Err(err) => cdk_error(err),
-                        },
+                        Ok(req) => {
+                            let output_ids: Vec<String> =
+                                req.outputs.iter().map(|o| o.keyset_id.to_string()).collect();
+                            if let Err(detail) = crate::http::quote_binding::check_quote_binding(
+                                mint,
+                                &req.quotes,
+                                &output_ids,
+                            )
+                            .await
+                            {
+                                return rpc_error(crate::http::quote_binding::KEYSET_NOT_BOUND_CODE, detail);
+                            }
+                            match mint.process_mint_request(cdk::mint::MintInput::Batch(req)).await {
+                                Ok(resp) => match serde_json::to_value(resp) {
+                                    Ok(v) => serde_json::json!({"result": v}),
+                                    Err(e) => rpc_error(EHASH_ERR_SERIALIZATION, format!("serialization error: {e}")),
+                                },
+                                Err(err) => cdk_error(err),
+                            }
+                        }
                         Err(err) => rpc_error(EHASH_ERR_INVALID_PARAMS, format!("invalid params: {err}")),
                     }
                 }
