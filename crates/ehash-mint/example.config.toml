@@ -132,6 +132,21 @@ path = "./ehash-mint.db"
 # default_min_melt_sats = 1000       # Minimum melt amount in sats
 # state_check_interval_secs = 60     # How often to check keyset states
 # # mock_coinbase_sats = 5000000000  # For testing: mock coinbase value
+#
+# # Difficulty-epoch separation. When the network retargets, a share worth
+# # difficulty_ratio 1.0 represents different absolute work than it did before,
+# # so pre- and post-retarget shares must not share a payout pool. On a retarget
+# # the mint rotates every active keyset forward and buckets the old one for the
+# # next payout.
+# retarget_detection_enabled = true
+# # Only treat an nBits change as a retarget on a real epoch boundary
+# # (height % 2016 == 0). Keep this true on mainnet/signet. Set it false on
+# # testnet3, where the min-difficulty rule flaps nBits between ordinary blocks
+# # and would otherwise rotate keysets every few minutes.
+# retarget_require_epoch_boundary = true
+# # How often to poll [bitcoin_rpc] for the chain tip, as a backstop so retargets
+# # are still seen when no JDC is connected. Ignored without [bitcoin_rpc].
+# retarget_poll_interval_secs = 600
 
 # ============================================================================
 # LNURL / Lightning Address Configuration (optional)

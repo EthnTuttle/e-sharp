@@ -3,12 +3,35 @@
 use super::config::KeysetLifecycleConfig;
 use super::state::{KeysetId, KeysetLifecycle, KeysetState, PayoutTrigger, StateTransitionError};
 use super::store::{KeysetStore, StoreError};
-use crate::bitcoin::{BitcoinRpcClient, BitcoinRpcError};
+use crate::bitcoin::{BitcoinRpcClient, BitcoinRpcError, ChainTipInfo};
 use crate::config::TrancheConfig;
+use ehash_sv2::HEIGHT_UNKNOWN;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
 use tracing::{debug, error, info, warn};
+
+/// Bitcoin's difficulty adjustment interval, in blocks.
+pub const RETARGET_INTERVAL: u64 = 2016;
+
+/// Largest forward height jump accepted from a chain tip update.
+///
+/// Sized to absorb a long mint outage (~2 weeks of blocks) while still catching
+/// a switch between incompatible height spaces, which would be six orders of
+/// magnitude larger. See [`KeysetLifecycleManager::is_plausible_height`].
+pub const MAX_PLAUSIBLE_HEIGHT_JUMP: u64 = 2016;
+
+/// Convert a compact target (nBits) to a difficulty, relative to difficulty-1.
+///
+/// Recorded on the retarget trigger for operator visibility; nothing in the
+/// payout math depends on it. Returns 0.0 for a target that decodes to zero
+/// (an invalid nBits), which cannot be divided by.
+fn difficulty_from_n_bits(n_bits: u32) -> f64 {
+    let target = bitcoin::Target::from_compact(bitcoin::CompactTarget::from_consensus(n_bits));
+    if target == bitcoin::Target::ZERO {
+        return 0.0;
+    }
+    target.difficulty_float()
+}
 
 /// Manager for keyset lifecycle transitions.
 ///
@@ -29,12 +52,17 @@ pub struct KeysetLifecycleManager {
     store: Arc<KeysetStore>,
     /// Callback to rotate CDK keyset (injected dependency)
     rotate_callback: Arc<RwLock<Option<RotateCallback>>>,
-    /// Bitcoin RPC client for orphan detection (optional)
-    bitcoin_rpc: Option<BitcoinRpcClient>,
+    /// Bitcoin RPC client for orphan detection and chain-tip polling (optional).
+    ///
+    /// `Arc` because `bitcoincore_rpc` is a *blocking* client: every call has to be
+    /// handed to [`tokio::task::spawn_blocking`], which needs an owned `'static`
+    /// handle. See [`Self::rpc_call`].
+    bitcoin_rpc: Option<Arc<BitcoinRpcClient>>,
 }
 
 /// Callback type for rotating CDK keysets.
-pub type RotateCallback = Box<dyn Fn() -> futures::future::BoxFuture<'static, Result<KeysetId, String>> + Send + Sync>;
+pub type RotateCallback =
+    Box<dyn Fn() -> futures::future::BoxFuture<'static, Result<KeysetId, String>> + Send + Sync>;
 
 impl KeysetLifecycleManager {
     /// Create a new lifecycle manager.
@@ -64,8 +92,14 @@ impl KeysetLifecycleManager {
             tranches,
             store,
             rotate_callback: Arc::new(RwLock::new(None)),
-            bitcoin_rpc: Some(bitcoin_rpc),
+            bitcoin_rpc: Some(Arc::new(bitcoin_rpc)),
         }
+    }
+
+    /// Whether a Bitcoin RPC client is available for chain-tip polling and
+    /// orphan detection.
+    pub fn has_bitcoin_rpc(&self) -> bool {
+        self.bitcoin_rpc.is_some()
     }
 
     /// Get the tranche configuration.
@@ -93,7 +127,10 @@ impl KeysetLifecycleManager {
     /// Called at startup. Skips any tranche that already has an active keyset.
     /// The provided `first_keyset_id` is used for tranche 0; additional tranches
     /// are created via `rotate_cdk_keyset()`.
-    pub async fn initialize_active_keysets(&self, first_keyset_id: KeysetId) -> Result<(), ManagerError> {
+    pub async fn initialize_active_keysets(
+        &self,
+        first_keyset_id: KeysetId,
+    ) -> Result<(), ManagerError> {
         let num_tranches = self.tranches.len().max(1);
 
         for tranche_idx in 0..num_tranches {
@@ -244,6 +281,10 @@ impl KeysetLifecycleManager {
     /// Any incoming BOLT12 payment triggers keyset rotation, regardless of amount.
     /// The payment amount determines the ehash:sat ratio for the keysets entering Melting.
     ///
+    /// The payment is a **single** sat pool shared by all rotating tranche keysets,
+    /// so melting is a single `distribute_payout` call after the whole cohort has
+    /// moved to Calculating — not one call per keyset.
+    ///
     /// Returns the ID of the first new active keyset (tranche 0).
     pub async fn handle_ln_payment(
         &self,
@@ -267,6 +308,7 @@ impl KeysetLifecycleManager {
         }
 
         let mut first_new_id = None;
+        let mut rotated_ids = Vec::with_capacity(actives.len());
 
         for mut active in actives {
             let old_keyset_id = active.keyset_id.clone();
@@ -274,15 +316,13 @@ impl KeysetLifecycleManager {
 
             active.transition_to_calculating_ln(payment_hash, amount_sats)?;
             self.store.update(active).await?;
+            rotated_ids.push(old_keyset_id.clone());
 
             info!(
                 keyset_id = %old_keyset_id,
                 tranche_index = tranche_idx,
                 "Transitioned keyset to Calculating (LN payment)"
             );
-
-            // For LN payments, immediately transition to melting since we know the amount
-            self.transition_to_melting(&old_keyset_id, amount_sats).await?;
 
             let new_keyset_id = self.rotate_cdk_keyset().await?;
             let new_lifecycle = KeysetLifecycle::new_active(new_keyset_id.clone(), tranche_idx);
@@ -300,6 +340,10 @@ impl KeysetLifecycleManager {
             }
         }
 
+        // The LN amount is known up front, so the cohort melts immediately —
+        // one pool, split across the whole cohort plus any bucketed keysets.
+        self.distribute_payout(&rotated_ids, amount_sats).await?;
+
         info!("LN payment rotation complete");
         Ok(first_new_id)
     }
@@ -315,6 +359,17 @@ impl KeysetLifecycleManager {
     /// difficulty 50T represents different absolute work than 0.01 under 80T.
     /// Epoch separation ensures the weighted ratio at redemption reflects the
     /// correct economic reality for all shares in the pool.
+    ///
+    /// A retargeted keyset ends up in two places at once: Calculating state (with a
+    /// `DifficultyRetarget` trigger) and the orphan bucket. That is deliberate, and
+    /// the two do not double-count. `check_confirmations` only matures `BlockFound`
+    /// triggers, so it never picks this keyset up directly; the bucket is its only
+    /// route to a payout. And [`Self::distribute_payout`] dedups its claimant list,
+    /// so even if a retargeted keyset were also named in a trigger cohort it would
+    /// receive exactly one slice.
+    ///
+    /// Called from [`Self::detect_and_handle_retarget`], which owns the detection
+    /// guards; call this directly only to force a rotation.
     pub async fn handle_difficulty_retarget(
         &self,
         retarget_height: u64,
@@ -335,7 +390,20 @@ impl KeysetLifecycleManager {
             let old_id = active.keyset_id.clone();
             let tranche_idx = active.tranche_index;
 
-            active.transition_to_calculating_difficulty_retarget(retarget_height, new_difficulty)?;
+            // A keyset that never issued anything has no shares to protect from
+            // commingling. Rotating it would strand an empty keyset in the bucket
+            // and burn a CDK rotation, so leave it Active across the boundary.
+            if active.total_issued_ehash == 0 {
+                debug!(
+                    keyset_id = %old_id,
+                    tranche_index = tranche_idx,
+                    "Keyset issued no ehash this epoch — leaving Active across retarget"
+                );
+                continue;
+            }
+
+            active
+                .transition_to_calculating_difficulty_retarget(retarget_height, new_difficulty)?;
             self.store.update(active).await?;
 
             // Bucket forward: add to per-tranche orphan bucket
@@ -363,16 +431,45 @@ impl KeysetLifecycleManager {
     ///
     /// This is called on each `SetNewPrevHash` forwarded from JDC.
     /// It triggers:
-    /// 1. Orphan detection - check if any blocks we're tracking were orphaned
-    /// 2. Confirmation checking - transition mature keysets to melting
+    /// 1. Difficulty-retarget detection - rotate keysets at epoch boundaries
+    /// 2. Orphan detection - check if any blocks we're tracking were orphaned
+    /// 3. Confirmation checking - transition mature keysets to melting
+    ///
+    /// `n_bits` is the tip's compact target, or `None` if the sender did not
+    /// supply one (older JDC builds, or an RPC path that could not read it).
+    /// A tip with height [`ehash_sv2::HEIGHT_UNKNOWN`] is recorded but drives no
+    /// height-based logic — see [`Self::is_plausible_height`].
     pub async fn record_chain_tip(
         &self,
         height: u64,
         prev_hash: [u8; 32],
+        n_bits: Option<u32>,
     ) -> Result<(), ManagerError> {
-        self.store.record_chain_tip(height, prev_hash).await?;
+        if height == HEIGHT_UNKNOWN {
+            // Without an absolute height, confirmation counts and expiry windows
+            // would both be nonsense. Note the gap and do nothing else.
+            warn!(
+                prev_hash = %hex::encode(prev_hash),
+                "Chain tip has no absolute height — skipping lifecycle checks"
+            );
+            return Ok(());
+        }
 
-        // Check for orphaned blocks first
+        if !self.is_plausible_height(height).await {
+            return Ok(());
+        }
+
+        self.store
+            .record_chain_tip(height, prev_hash, n_bits)
+            .await?;
+
+        // Retarget first: a keyset that crosses an epoch boundary must stop
+        // accruing before anything else looks at the payout pools.
+        if let Some(bits) = n_bits {
+            self.detect_and_handle_retarget(height, bits).await?;
+        }
+
+        // Check for orphaned blocks
         self.check_for_orphans().await?;
 
         // Then check for keysets that may need state transitions
@@ -381,28 +478,217 @@ impl KeysetLifecycleManager {
         Ok(())
     }
 
+    /// Guard against a chain tip whose height is implausible given what we know.
+    ///
+    /// This exists because the mint's expiry clock is the recorded tip height. JDC
+    /// once reported a local counter (0, 1, 2, …) rather than the absolute BIP34
+    /// height; a mint carrying counter-space tips that suddenly receives a real
+    /// mainnet height would see `blocks_elapsed` jump by ~900,000, and every keyset
+    /// in Melting would expire on the spot — permanently forfeiting user tokens.
+    ///
+    /// A forward jump larger than [`MAX_PLAUSIBLE_HEIGHT_JUMP`] is therefore
+    /// rejected, and the operator is told to reset `ehash_chain_tips` deliberately
+    /// rather than have the mint silently choose which interpretation is right.
+    /// A single mint restart against a synced node is unaffected: the stored tip is
+    /// already in absolute space.
+    async fn is_plausible_height(&self, height: u64) -> bool {
+        let Some((last_height, _)) = self.latest_chain_tip().await else {
+            // First tip ever — nothing to compare against, so accept it and let
+            // it establish the height space.
+            return true;
+        };
+
+        if height <= last_height {
+            // Equal (re-send) or lower (reorg / late message) is unremarkable.
+            return true;
+        }
+
+        let jump = height - last_height;
+        if jump > MAX_PLAUSIBLE_HEIGHT_JUMP {
+            error!(
+                last_height,
+                new_height = height,
+                jump,
+                "Chain tip height jumped implausibly — refusing to record it. \
+                 This usually means recorded tips are in a different height space \
+                 (e.g. a legacy relative counter) than the incoming absolute \
+                 heights. Accepting it would instantly expire every Melting keyset \
+                 and forfeit user tokens. Clear the ehash_chain_tips table to adopt \
+                 the new height space."
+            );
+            return false;
+        }
+
+        true
+    }
+
+    /// Detect a difficulty retarget and, if one occurred, rotate every active
+    /// keyset forward so the epochs stay separated.
+    ///
+    /// Detection is a change in the tip's nBits against the last persisted epoch.
+    /// Three guards keep it from firing spuriously:
+    ///
+    /// 1. **No stored epoch** → first observation. Record and return; a mint that
+    ///    has never seen an epoch has no pre-retarget shares to protect.
+    /// 2. **Unchanged nBits** → same epoch, nothing to do.
+    /// 3. **Not on an epoch boundary** → ignored when
+    ///    `retarget_require_epoch_boundary` is set. Mainnet and signet only change
+    ///    difficulty at `height % 2016 == 0`; testnet3's min-difficulty rule flaps
+    ///    nBits between ordinary blocks, and honouring that would rotate keysets
+    ///    every few minutes.
+    ///
+    /// The epoch is persisted before rotating, so a crash mid-rotation cannot
+    /// re-trigger the same retarget on restart. The cost of that ordering is a
+    /// missed rotation if the crash lands in between, which is strictly safer than
+    /// rotating twice.
+    async fn detect_and_handle_retarget(
+        &self,
+        height: u64,
+        n_bits: u32,
+    ) -> Result<(), ManagerError> {
+        if !self.config.retarget_detection_enabled {
+            return Ok(());
+        }
+
+        let stored = self.store.get_chain_epoch().await?;
+
+        let Some((last_n_bits, last_height)) = stored else {
+            info!(
+                n_bits = format_args!("0x{n_bits:08x}"),
+                height, "Recording initial difficulty epoch (no rotation)"
+            );
+            self.store.set_chain_epoch(n_bits, height).await?;
+            return Ok(());
+        };
+
+        if n_bits == last_n_bits {
+            return Ok(());
+        }
+
+        if self.config.retarget_require_epoch_boundary && !height.is_multiple_of(RETARGET_INTERVAL)
+        {
+            debug!(
+                height,
+                old_n_bits = format_args!("0x{last_n_bits:08x}"),
+                new_n_bits = format_args!("0x{n_bits:08x}"),
+                "nBits changed off an epoch boundary — not treating as a retarget"
+            );
+            return Ok(());
+        }
+
+        let new_difficulty = difficulty_from_n_bits(n_bits);
+
+        info!(
+            height,
+            previous_height = last_height,
+            old_n_bits = format_args!("0x{last_n_bits:08x}"),
+            new_n_bits = format_args!("0x{n_bits:08x}"),
+            new_difficulty,
+            "Difficulty retarget detected — rotating keysets for epoch separation"
+        );
+
+        // Persist before rotating: better to miss a rotation on a mid-operation
+        // crash than to replay one and rotate twice.
+        self.store.set_chain_epoch(n_bits, height).await?;
+
+        match self
+            .handle_difficulty_retarget(height, new_difficulty)
+            .await
+        {
+            Ok(()) => Ok(()),
+            Err(ManagerError::NoActiveKeyset) => {
+                // Nothing was accruing, so there is nothing to separate.
+                debug!("Retarget with no active keysets — nothing to rotate");
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Run one Bitcoin RPC call off the async runtime.
+    ///
+    /// `bitcoincore_rpc` is a blocking client with a 15-second default timeout, so
+    /// calling it directly from an async task would stall that runtime worker for up
+    /// to 15 seconds — long enough to stop serving mint HTTP requests and Sv2
+    /// share reports. Every call therefore goes through `spawn_blocking`.
+    ///
+    /// Returns `None` when no RPC client is configured, so callers can distinguish
+    /// "not configured" from "call failed" — a distinction the payout path depends
+    /// on, since it must never fall back to a mock coinbase when RPC is present.
+    async fn rpc_call<T, F>(&self, f: F) -> Option<Result<T, BitcoinRpcError>>
+    where
+        F: FnOnce(&BitcoinRpcClient) -> Result<T, BitcoinRpcError> + Send + 'static,
+        T: Send + 'static,
+    {
+        let rpc = self.bitcoin_rpc.clone()?;
+        Some(
+            match tokio::task::spawn_blocking(move || f(rpc.as_ref())).await {
+                Ok(result) => result,
+                Err(e) => Err(BitcoinRpcError::Connection(format!(
+                    "Bitcoin RPC task failed to complete: {e}"
+                ))),
+            },
+        )
+    }
+
+    /// Poll the mint's own Bitcoin node for the chain tip and feed it into the
+    /// lifecycle, exactly as an Sv2 `ChainTipUpdate` would.
+    ///
+    /// This is the backstop that makes epoch separation independent of JDC: a mint
+    /// with no miners connected, or one talking to a JDC build that predates nBits
+    /// on the wire, still rotates keysets at a retarget. When both sources are live
+    /// they agree, and the duplicate tip is absorbed by `record_chain_tip`'s upsert
+    /// plus the unchanged-nBits guard in [`Self::detect_and_handle_retarget`].
+    ///
+    /// A no-op when Bitcoin RPC is not configured.
+    pub async fn poll_chain_tip(&self) -> Result<Option<ChainTipInfo>, ManagerError> {
+        let Some(result) = self.rpc_call(|rpc| rpc.get_chain_tip_info()).await else {
+            return Ok(None);
+        };
+
+        let tip = result?;
+
+        self.record_chain_tip(tip.height, tip.block_hash, Some(tip.n_bits))
+            .await?;
+
+        Ok(Some(tip))
+    }
+
     /// Check if any blocks associated with Calculating keysets have been orphaned.
     ///
     /// For each keyset in Calculating state with a BlockFound trigger, query
     /// Bitcoin RPC to verify the block is still in the canonical chain.
     async fn check_for_orphans(&self) -> Result<(), ManagerError> {
-        let Some(ref rpc) = self.bitcoin_rpc else {
+        if self.bitcoin_rpc.is_none() {
             // No RPC client configured, skip orphan detection
             return Ok(());
-        };
+        }
 
         let calculating = self.store.get_calculating().await;
 
         for lifecycle in calculating {
             if let KeysetState::Calculating {
-                trigger: PayoutTrigger::BlockFound { block_hash, found_at_height, .. },
+                trigger:
+                    PayoutTrigger::BlockFound {
+                        block_hash,
+                        found_at_height,
+                        ..
+                    },
                 ..
             } = &lifecycle.state
             {
                 // Verify the block is still in the canonical chain by its hash.
                 // Note: `found_at_height` is JDC's internal relative counter (starting at 0),
                 // NOT the absolute Bitcoin block height, so we cannot use get_block_hash(height).
-                match rpc.is_block_in_chain(block_hash) {
+                let block_hash = *block_hash;
+                let Some(status) = self
+                    .rpc_call(move |rpc| rpc.is_block_in_chain(&block_hash))
+                    .await
+                else {
+                    return Ok(());
+                };
+
+                match status {
                     Ok(true) => {
                         // Block is confirmed in main chain — no action needed.
                         debug!(
@@ -419,7 +705,7 @@ impl KeysetLifecycleManager {
                             expected_hash = %hex::encode(block_hash),
                             "Block orphaned - transitioning keyset to Orphaned state"
                         );
-                        self.mark_orphaned(&lifecycle.keyset_id, *block_hash).await?;
+                        self.mark_orphaned(&lifecycle.keyset_id, block_hash).await?;
                     }
                     Err(e) => {
                         // Log but don't fail - orphan detection is best-effort
@@ -437,92 +723,106 @@ impl KeysetLifecycleManager {
     }
 
     /// Check keysets in calculating state for sufficient confirmations.
+    ///
+    /// Keysets are grouped by the block that triggered them: the N tranche keysets
+    /// that rotated on one block found share that block's single coinbase. Each
+    /// group is paid out with one [`Self::distribute_payout`] call so the coinbase
+    /// is split, not duplicated per keyset.
     async fn check_confirmations(&self, current_height: u64) -> Result<(), ManagerError> {
         let calculating = self.store.get_calculating().await;
 
+        // Group matured keysets by block hash, preserving discovery order.
+        let mut matured: Vec<([u8; 32], Vec<KeysetId>)> = Vec::new();
+
         for lifecycle in calculating {
-            if let KeysetState::Calculating {
-                trigger: PayoutTrigger::BlockFound { found_at_height, .. },
+            let KeysetState::Calculating {
+                trigger:
+                    PayoutTrigger::BlockFound {
+                        block_hash,
+                        found_at_height,
+                        ..
+                    },
                 ..
             } = &lifecycle.state
-            {
-                let confirmations = current_height.saturating_sub(*found_at_height);
+            else {
+                // LN-triggered keysets melt immediately in `handle_ln_payment`;
+                // retarget-triggered ones wait in the bucket for the next payout.
+                continue;
+            };
 
-                if confirmations >= self.config.coinbase_maturity_blocks {
-                    info!(
-                        keyset_id = %lifecycle.keyset_id,
-                        confirmations = confirmations,
-                        "Keyset reached maturity, ready for ratio calculation"
-                    );
+            let confirmations = current_height.saturating_sub(*found_at_height);
+            if confirmations < self.config.coinbase_maturity_blocks {
+                continue;
+            }
 
-                    // Query coinbase value based on configuration priority:
-                    // 1. Bitcoin RPC (if configured): Query actual coinbase value
-                    //    - On success: use value
-                    //    - On failure: skip transition, retry on next check (CRITICAL - do not fall back to mock!)
-                    // 2. Mock value (if RPC not configured): Use mock_coinbase_sats for dev/testing
-                    // 3. Neither configured: Skip transition, log error
-                    let coinbase_sats = if let Some(rpc) = &self.bitcoin_rpc {
-                        // Extract block hash from lifecycle trigger
-                        let block_hash = match &lifecycle.state {
-                            KeysetState::Calculating {
-                                trigger: PayoutTrigger::BlockFound { block_hash, .. },
-                                ..
-                            } => block_hash,
-                            _ => {
-                                warn!(
-                                    keyset_id = %lifecycle.keyset_id,
-                                    "Keyset not in expected state for coinbase query"
-                                );
-                                continue;
-                            }
-                        };
+            info!(
+                keyset_id = %lifecycle.keyset_id,
+                confirmations = confirmations,
+                "Keyset reached maturity, ready for ratio calculation"
+            );
 
-                        // Query coinbase value via Bitcoin RPC
-                        match rpc.get_coinbase_value(block_hash) {
-                            Ok(value) => {
-                                info!(
-                                    keyset_id = %lifecycle.keyset_id,
-                                    coinbase_sats = value,
-                                    "Queried coinbase value from Bitcoin RPC"
-                                );
-                                Some(value)
-                            }
-                            Err(e) => {
-                                // CRITICAL: If RPC is configured but fails, do NOT fall back to mock!
-                                // This is a production failure mode - we must retry with real data.
-                                error!(
-                                    keyset_id = %lifecycle.keyset_id,
-                                    error = %e,
-                                    "Failed to query coinbase value from Bitcoin RPC - skipping transition, will retry on next check"
-                                );
-                                None
-                            }
-                        }
-                    } else if let Some(mock_coinbase) = self.config.mock_coinbase_sats {
-                        // Only use mock if RPC is NOT configured (dev/testing only)
+            match matured.iter_mut().find(|(hash, _)| hash == block_hash) {
+                Some((_, ids)) => ids.push(lifecycle.keyset_id.clone()),
+                None => matured.push((*block_hash, vec![lifecycle.keyset_id.clone()])),
+            }
+        }
+
+        for (block_hash, keyset_ids) in matured {
+            // Query coinbase value based on configuration priority:
+            // 1. Bitcoin RPC (if configured): Query actual coinbase value
+            //    - On success: use value
+            //    - On failure: skip transition, retry on next check (CRITICAL - do not fall back to mock!)
+            // 2. Mock value (if RPC not configured): Use mock_coinbase_sats for dev/testing
+            // 3. Neither configured: Skip transition, log error
+            let rpc_result = self
+                .rpc_call(move |rpc| rpc.get_coinbase_value(&block_hash))
+                .await;
+
+            let coinbase_sats = if let Some(result) = rpc_result {
+                match result {
+                    Ok(value) => {
                         info!(
-                            keyset_id = %lifecycle.keyset_id,
-                            mock_coinbase_sats = mock_coinbase,
-                            "Using mock coinbase value for ratio calculation (dev/testing mode)"
+                            block_hash = %hex::encode(block_hash),
+                            coinbase_sats = value,
+                            keysets = keyset_ids.len(),
+                            "Queried coinbase value from Bitcoin RPC"
                         );
-                        Some(mock_coinbase)
-                    } else {
+                        Some(value)
+                    }
+                    Err(e) => {
+                        // CRITICAL: If RPC is configured but fails, do NOT fall back to mock!
+                        // This is a production failure mode - we must retry with real data.
                         error!(
-                            keyset_id = %lifecycle.keyset_id,
-                            "No Bitcoin RPC configured and no mock value - cannot calculate ratio"
+                            block_hash = %hex::encode(block_hash),
+                            error = %e,
+                            "Failed to query coinbase value from Bitcoin RPC - skipping transition, will retry on next check"
                         );
                         None
-                    };
-
-                    if let Some(value) = coinbase_sats {
-                        if let Err(e) = self.transition_to_melting(&lifecycle.keyset_id, value).await {
-                            warn!(
-                                keyset_id = %lifecycle.keyset_id,
-                                error = %e,
-                                "Failed to transition keyset to melting"
-                            );
-                        }
                     }
+                }
+            } else if let Some(mock_coinbase) = self.config.mock_coinbase_sats {
+                // Only use mock if RPC is NOT configured (dev/testing only)
+                info!(
+                    block_hash = %hex::encode(block_hash),
+                    mock_coinbase_sats = mock_coinbase,
+                    "Using mock coinbase value for ratio calculation (dev/testing mode)"
+                );
+                Some(mock_coinbase)
+            } else {
+                error!(
+                    block_hash = %hex::encode(block_hash),
+                    "No Bitcoin RPC configured and no mock value - cannot calculate ratio"
+                );
+                None
+            };
+
+            if let Some(value) = coinbase_sats {
+                if let Err(e) = self.distribute_payout(&keyset_ids, value).await {
+                    warn!(
+                        block_hash = %hex::encode(block_hash),
+                        error = %e,
+                        "Failed to distribute coinbase payout to matured keysets"
+                    );
                 }
             }
         }
@@ -530,83 +830,161 @@ impl KeysetLifecycleManager {
         Ok(())
     }
 
-    /// Transition a keyset from calculating to melting with the given payout amount.
-    /// Called after coinbase query or for LN payments.
+    /// Distribute one payout across every keyset that has a claim on it.
+    ///
+    /// A payout event (a matured coinbase, or an LN top-up) yields exactly one
+    /// sat pool. Every keyset that shares it — the N tranche keysets that rotated
+    /// together, plus anything sitting in the orphan/retarget buckets — gets a
+    /// **disjoint** slice of that pool, sized by its weighted contribution.
+    ///
+    /// Disjointness is not cosmetic. `KeysetStore::try_record_redemption` gates a
+    /// melt on `(available_sats - paid_out_sats) >= amount` **per row**, so if two
+    /// rows both carried the full pool as their `available_sats`, each could pay it
+    /// out in full and the mint would owe N× the sats it actually holds. Every row
+    /// written here therefore gets its own share, and the shares sum to at most the
+    /// post-fee pool.
+    ///
+    /// Weighting comes from `TrancheConfig::weight` via
+    /// [`KeysetLifecycleConfig::calculate_weighted_ratios`]: a keyset's slice is
+    /// proportional to `weight[tranche] * issued_ehash`. Higher tranches pay more
+    /// per ehash, rewarding the variance miners accept by targeting higher
+    /// difficulty. Bucketed keysets are weighted by their own tranche, so an
+    /// orphaned high-tranche keyset keeps its premium when it lands in a later
+    /// payout round.
+    ///
+    /// `trigger_keyset_ids` are the keysets this payout is directly for (the
+    /// tranche cohort that just matured). Bucket contents are added automatically.
+    ///
+    /// Ratio precision note: each keyset's `ehash_to_sat_ratio` is computed against
+    /// its **own** issuance and slice, not the pool total, so the ratio a miner sees
+    /// is the one that actually applies to their tokens.
+    pub async fn distribute_payout(
+        &self,
+        trigger_keyset_ids: &[KeysetId],
+        payout_sats: u64,
+    ) -> Result<(), ManagerError> {
+        // Collect claimants: the trigger cohort plus every bucketed keyset.
+        // Dedup by id — a keyset must never appear twice or it would be
+        // allocated two slices of the same pool.
+        let bucketed = self.store.get_orphan_bucket().await;
+        let mut claimant_ids: Vec<KeysetId> = Vec::new();
+        for id in trigger_keyset_ids.iter().chain(bucketed.iter()) {
+            if !claimant_ids.contains(id) {
+                claimant_ids.push(id.clone());
+            }
+        }
+
+        // Load them, dropping any that vanished from the store.
+        let mut claimants = Vec::with_capacity(claimant_ids.len());
+        for id in &claimant_ids {
+            match self.store.get(id).await {
+                Some(lc) => claimants.push(lc),
+                None => warn!(keyset_id = %id, "Payout claimant not found in store — skipping"),
+            }
+        }
+
+        if claimants.is_empty() {
+            warn!(
+                payout_sats,
+                "No claimants for payout — nothing to distribute"
+            );
+            return Ok(());
+        }
+
+        // Weighted split of the single pool.
+        let issuances: Vec<(usize, u64)> = claimants
+            .iter()
+            .map(|lc| (lc.tranche_index, lc.total_issued_ehash))
+            .collect();
+        let weights: Vec<u64> = self.tranches.iter().map(|t| t.weight).collect();
+        let allocations = self
+            .config
+            .calculate_weighted_ratios(payout_sats, &issuances, &weights);
+
+        // Current chain tip height anchors block-based expiry.
+        let current_height = self.latest_chain_tip().await.map(|(h, _)| h).unwrap_or(0);
+
+        let pool_ehash: u64 = claimants.iter().map(|lc| lc.total_issued_ehash).sum();
+        let allocated_sats: u64 = allocations.iter().map(|(_, sats)| *sats).sum();
+
+        info!(
+            payout_sats,
+            claimants = claimants.len(),
+            pool_ehash,
+            allocated_sats,
+            entered_at_height = current_height,
+            "Distributing payout across keysets"
+        );
+
+        // Every claimant is peer to every other, so each records the rest as its
+        // bucketed set. This is informational (shown in melt quotes); the sats
+        // that back each row are the row's own slice.
+        for (mut lifecycle, (ratio, available_sats)) in
+            claimants.into_iter().zip(allocations.into_iter())
+        {
+            let peers: Vec<KeysetId> = claimant_ids
+                .iter()
+                .filter(|id| **id != lifecycle.keyset_id)
+                .cloned()
+                .collect();
+
+            debug!(
+                keyset_id = %lifecycle.keyset_id,
+                tranche_index = lifecycle.tranche_index,
+                issued_ehash = lifecycle.total_issued_ehash,
+                available_sats,
+                ratio,
+                "Keyset slice of payout"
+            );
+
+            // `total_ehash` is this keyset's own issuance, matching its own slice —
+            // so `available_sats / total_ehash` equals the stored ratio and expiry
+            // reports the right unredeemed figures.
+            let total_ehash = lifecycle.total_issued_ehash;
+
+            if let Err(e) = lifecycle.transition_to_melting(
+                ratio,
+                available_sats,
+                total_ehash,
+                self.config.default_min_melt_sats,
+                peers,
+                current_height,
+            ) {
+                // A claimant in an unexpected state must not abort the whole
+                // payout — the other claimants still have a valid claim.
+                warn!(
+                    keyset_id = %lifecycle.keyset_id,
+                    state = %lifecycle.state.name(),
+                    error = %e,
+                    "Skipping claimant that cannot enter Melting"
+                );
+                continue;
+            }
+            self.store.update(lifecycle).await?;
+        }
+
+        // The bucket has been paid out; clear it so the next round starts fresh.
+        self.store.clear_orphan_bucket().await?;
+
+        Ok(())
+    }
+
+    /// Transition a single keyset from Calculating to Melting with the given payout.
+    ///
+    /// Thin wrapper over [`Self::distribute_payout`] for the single-claimant case.
+    /// Prefer `distribute_payout` when several tranche keysets share one payout —
+    /// calling this once per keyset with the same `payout_sats` would back each
+    /// with the full pool and over-commit the mint N×.
     pub async fn transition_to_melting(
         &self,
         keyset_id: &KeysetId,
         payout_sats: u64,
     ) -> Result<(), ManagerError> {
-        let mut lifecycle = self
-            .store
-            .get(keyset_id)
-            .await
-            .ok_or_else(|| ManagerError::KeysetNotFound(keyset_id.clone()))?;
-
-        // Get orphan bucket - these keysets will share this payout
-        let orphan_bucket = self.store.get_orphan_bucket().await;
-        let mut total_ehash = lifecycle.total_issued_ehash;
-        let mut bucketed_keysets = Vec::new();
-
-        // Add orphaned keysets' ehash to total
-        for orphan_id in &orphan_bucket {
-            if let Some(orphan) = self.store.get(orphan_id).await {
-                total_ehash += orphan.total_issued_ehash;
-                bucketed_keysets.push(orphan_id.clone());
-            }
+        if self.store.get(keyset_id).await.is_none() {
+            return Err(ManagerError::KeysetNotFound(keyset_id.clone()));
         }
-
-        // Calculate ratio
-        let (ratio, available_sats) = self.config.calculate_ratio(payout_sats, total_ehash);
-
-        // Get current chain tip height for block-based expiry
-        let current_height = self
-            .latest_chain_tip()
+        self.distribute_payout(std::slice::from_ref(keyset_id), payout_sats)
             .await
-            .map(|(h, _)| h)
-            .unwrap_or(0);
-
-        info!(
-            keyset_id = %keyset_id,
-            payout_sats = payout_sats,
-            total_ehash = total_ehash,
-            ratio = ratio,
-            available_sats = available_sats,
-            bucketed_count = bucketed_keysets.len(),
-            entered_at_height = current_height,
-            "Transitioning to Melting"
-        );
-
-        // Transition main keyset
-        lifecycle.transition_to_melting(
-            ratio,
-            available_sats,
-            total_ehash,
-            self.config.default_min_melt_sats,
-            bucketed_keysets.clone(),
-            current_height,
-        )?;
-        self.store.update(lifecycle).await?;
-
-        // Transition orphaned keysets too
-        for orphan_id in &bucketed_keysets {
-            if let Some(mut orphan) = self.store.get(orphan_id).await {
-                orphan.transition_to_melting(
-                    ratio,
-                    available_sats,
-                    total_ehash,
-                    self.config.default_min_melt_sats,
-                    bucketed_keysets.clone(),
-                    current_height,
-                )?;
-                self.store.update(orphan).await?;
-            }
-        }
-
-        // Clear orphan bucket
-        self.store.clear_orphan_bucket().await?;
-
-        Ok(())
     }
 
     /// Mark a keyset as orphaned (its block was orphaned).
@@ -640,17 +1018,16 @@ impl KeysetLifecycleManager {
     /// Expiry is block-height-based: keysets expire after `melting_expiry_blocks`
     /// blocks have passed since they entered the Melting state.
     pub async fn check_expiry(&self) -> Result<Vec<KeysetId>, ManagerError> {
-        let current_height = self
-            .latest_chain_tip()
-            .await
-            .map(|(h, _)| h)
-            .unwrap_or(0);
+        let current_height = self.latest_chain_tip().await.map(|(h, _)| h).unwrap_or(0);
 
         let melting = self.store.get_melting().await;
         let mut expired = Vec::new();
 
         for mut lifecycle in melting {
-            if let KeysetState::Melting { entered_at_height, .. } = &lifecycle.state {
+            if let KeysetState::Melting {
+                entered_at_height, ..
+            } = &lifecycle.state
+            {
                 let blocks_elapsed = current_height.saturating_sub(*entered_at_height);
 
                 if blocks_elapsed >= self.config.melting_expiry_blocks {
@@ -800,9 +1177,7 @@ impl KeysetLifecycleManager {
             .as_ref()
             .ok_or(ManagerError::RotateCallbackNotSet)?;
 
-        callback()
-            .await
-            .map_err(|e| ManagerError::RotateFailed(e))
+        callback().await.map_err(|e| ManagerError::RotateFailed(e))
     }
 
     /// Returns the most recently recorded chain tip as (height, prev_hash).
@@ -888,13 +1263,6 @@ pub enum ManagerError {
     BitcoinRpc(#[from] BitcoinRpcError),
 }
 
-fn current_timestamp() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("Time went backwards")
-        .as_secs()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -908,11 +1276,19 @@ mod tests {
             default_min_melt_sats: 1000,
             state_check_interval_secs: 1,
             mock_coinbase_sats: None,
+            retarget_detection_enabled: true,
+            retarget_require_epoch_boundary: false,
+            retarget_poll_interval_secs: 600,
         }
     }
 
     fn single_tranche() -> Vec<TrancheConfig> {
-        vec![TrancheConfig { floor: 0.0, ceiling: 10.0, base_reward: 100, weight: 1 }]
+        vec![TrancheConfig {
+            floor: 0.0,
+            ceiling: 10.0,
+            base_reward: 100,
+            weight: 1,
+        }]
     }
 
     async fn test_manager() -> KeysetLifecycleManager {
@@ -923,7 +1299,8 @@ mod tests {
     async fn test_manager_multi_tranche() -> KeysetLifecycleManager {
         use std::sync::atomic::{AtomicU64, Ordering};
         let store = Arc::new(KeysetStore::new_in_memory());
-        let manager = KeysetLifecycleManager::new(test_config(), store, crate::config::default_tranches());
+        let manager =
+            KeysetLifecycleManager::new(test_config(), store, crate::config::default_tranches());
         let counter = Arc::new(AtomicU64::new(100));
         let rotate_cb: RotateCallback = Box::new(move || {
             let counter = Arc::clone(&counter);
@@ -958,7 +1335,11 @@ mod tests {
             .unwrap();
 
         let all_active = manager.store.get_all_active().await;
-        assert_eq!(all_active.len(), 5, "Should have one active keyset per tranche");
+        assert_eq!(
+            all_active.len(),
+            5,
+            "Should have one active keyset per tranche"
+        );
         assert_eq!(all_active[0].keyset_id, "keyset1");
         assert_eq!(all_active[0].tranche_index, 0);
         for (i, lc) in all_active.iter().enumerate() {
@@ -1014,10 +1395,7 @@ mod tests {
             .await
             .unwrap();
 
-        let info = manager
-            .get_melt_info(&"keyset1".to_string())
-            .await
-            .unwrap();
+        let info = manager.get_melt_info(&"keyset1".to_string()).await.unwrap();
         assert!(info.is_none());
     }
 
@@ -1108,19 +1486,58 @@ mod tests {
         assert!(lifecycle1.state.is_melting());
         assert!(lifecycle2.state.is_melting());
 
-        // Total ehash should be combined (500k + 500k = 1M)
-        // Ratio: 980k sats / 1M ehash = 0.98
-        if let KeysetState::Melting { total_ehash, .. } = &lifecycle2.state {
-            assert_eq!(*total_ehash, 1_000_000);
+        // The 1M sat pool is split, not duplicated: 2% fee leaves 980k available,
+        // and equal issuance in the same tranche means 490k each. Each row carries
+        // its OWN issuance as total_ehash so ratio == available/total_ehash.
+        for lc in [&lifecycle1, &lifecycle2] {
+            let KeysetState::Melting {
+                total_ehash,
+                available_sats,
+                ehash_to_sat_ratio,
+                ..
+            } = &lc.state
+            else {
+                panic!("{} should be Melting", lc.keyset_id);
+            };
+            assert_eq!(*total_ehash, 500_000, "{} owns its issuance", lc.keyset_id);
+            assert_eq!(
+                *available_sats, 490_000,
+                "{} gets half the pool",
+                lc.keyset_id
+            );
+            assert!((ehash_to_sat_ratio - 0.98).abs() < 1e-9);
         }
+
+        // C2 invariant: the mint must never back more sats than it holds.
+        let backed: u64 = [&lifecycle1, &lifecycle2]
+            .iter()
+            .map(|lc| match &lc.state {
+                KeysetState::Melting { available_sats, .. } => *available_sats,
+                _ => 0,
+            })
+            .sum();
+        assert!(
+            backed <= 980_000,
+            "backed {backed} exceeds the post-fee pool"
+        );
     }
 
     // Helper: put a keyset into Calculating state with a BlockFound trigger
-    async fn setup_calculating(manager: &KeysetLifecycleManager, id: &str, block_hash: [u8; 32], height: u64, ehash: u64) {
-        manager.initialize_active_keysets(id.to_string()).await.unwrap();
+    async fn setup_calculating(
+        manager: &KeysetLifecycleManager,
+        id: &str,
+        block_hash: [u8; 32],
+        height: u64,
+        ehash: u64,
+    ) {
+        manager
+            .initialize_active_keysets(id.to_string())
+            .await
+            .unwrap();
         manager.record_issued(ehash).await.unwrap();
         let mut lc = manager.store.get(&id.to_string()).await.unwrap();
-        lc.transition_to_calculating_block(block_hash, [0x00; 32], height).unwrap();
+        lc.transition_to_calculating_block(block_hash, [0x00; 32], height)
+            .unwrap();
         manager.store.update(lc).await.unwrap();
     }
 
@@ -1130,35 +1547,68 @@ mod tests {
         let manager = test_manager().await;
 
         setup_calculating(&manager, "keyset1", [0x11; 32], 100, 300_000).await;
-        manager.mark_orphaned(&"keyset1".to_string(), [0x11; 32]).await.unwrap();
+        manager
+            .mark_orphaned(&"keyset1".to_string(), [0x11; 32])
+            .await
+            .unwrap();
 
         // keyset2 must be manually upserted since rotation isn't called
         let lc2 = KeysetLifecycle::new_active("keyset2".to_string(), 0);
         manager.store.upsert(lc2).await.unwrap();
         manager.record_issued(400_000).await.unwrap();
         let mut lc2 = manager.store.get(&"keyset2".to_string()).await.unwrap();
-        lc2.transition_to_calculating_block([0x22; 32], [0x00; 32], 101).unwrap();
+        lc2.transition_to_calculating_block([0x22; 32], [0x00; 32], 101)
+            .unwrap();
         manager.store.update(lc2).await.unwrap();
-        manager.mark_orphaned(&"keyset2".to_string(), [0x22; 32]).await.unwrap();
+        manager
+            .mark_orphaned(&"keyset2".to_string(), [0x22; 32])
+            .await
+            .unwrap();
 
         // keyset3 is the one that reaches maturity and triggers the melt
         let lc3 = KeysetLifecycle::new_active("keyset3".to_string(), 0);
         manager.store.upsert(lc3).await.unwrap();
         manager.record_issued(300_000).await.unwrap();
         let mut lc3 = manager.store.get(&"keyset3".to_string()).await.unwrap();
-        lc3.transition_to_calculating_block([0x33; 32], [0x00; 32], 102).unwrap();
+        lc3.transition_to_calculating_block([0x33; 32], [0x00; 32], 102)
+            .unwrap();
         manager.store.update(lc3).await.unwrap();
 
-        manager.transition_to_melting(&"keyset3".to_string(), 1_000_000).await.unwrap();
+        manager
+            .transition_to_melting(&"keyset3".to_string(), 1_000_000)
+            .await
+            .unwrap();
 
-        // All three should be Melting with combined total_ehash (300k + 400k + 300k = 1M)
-        for id in &["keyset1", "keyset2", "keyset3"] {
+        // All three melt together, each backed by a disjoint slice of the single
+        // 1M sat pool (980k after the 2% fee), proportional to its own issuance:
+        // 300k/1M → 294k, 400k/1M → 392k, 300k/1M → 294k.
+        let expected: [(&str, u64, u64); 3] = [
+            ("keyset1", 300_000, 294_000),
+            ("keyset2", 400_000, 392_000),
+            ("keyset3", 300_000, 294_000),
+        ];
+
+        let mut backed = 0u64;
+        for (id, issued, slice) in expected {
             let lc = manager.store.get(&id.to_string()).await.unwrap();
-            assert!(lc.state.is_melting(), "{id} should be Melting");
-            if let KeysetState::Melting { total_ehash, .. } = &lc.state {
-                assert_eq!(*total_ehash, 1_000_000, "{id} total_ehash should be 1M");
-            }
+            let KeysetState::Melting {
+                total_ehash,
+                available_sats,
+                ..
+            } = &lc.state
+            else {
+                panic!("{id} should be Melting");
+            };
+            assert_eq!(*total_ehash, issued, "{id} total_ehash is its own issuance");
+            assert_eq!(*available_sats, slice, "{id} slice of the pool");
+            backed += *available_sats;
         }
+
+        // C2 invariant: slices are disjoint and sum to at most the post-fee pool.
+        assert!(
+            backed <= 980_000,
+            "backed {backed} exceeds the post-fee pool"
+        );
 
         // Orphan bucket should be cleared
         assert!(manager.store.get_orphan_bucket().await.is_empty());
@@ -1169,7 +1619,10 @@ mod tests {
         let manager = test_manager().await;
 
         setup_calculating(&manager, "keyset1", [0x42; 32], 100, 500_000).await;
-        manager.mark_orphaned(&"keyset1".to_string(), [0x42; 32]).await.unwrap();
+        manager
+            .mark_orphaned(&"keyset1".to_string(), [0x42; 32])
+            .await
+            .unwrap();
 
         assert_eq!(manager.store.get_orphan_bucket().await.len(), 1);
 
@@ -1177,22 +1630,37 @@ mod tests {
         manager.store.upsert(lc2).await.unwrap();
         manager.record_issued(500_000).await.unwrap();
         let mut lc2 = manager.store.get(&"keyset2".to_string()).await.unwrap();
-        lc2.transition_to_calculating_block([0x43; 32], [0x00; 32], 101).unwrap();
+        lc2.transition_to_calculating_block([0x43; 32], [0x00; 32], 101)
+            .unwrap();
         manager.store.update(lc2).await.unwrap();
 
-        manager.transition_to_melting(&"keyset2".to_string(), 1_000_000).await.unwrap();
+        manager
+            .transition_to_melting(&"keyset2".to_string(), 1_000_000)
+            .await
+            .unwrap();
 
-        assert!(manager.store.get_orphan_bucket().await.is_empty(), "Bucket must be empty after melt");
+        assert!(
+            manager.store.get_orphan_bucket().await.is_empty(),
+            "Bucket must be empty after melt"
+        );
     }
 
     #[tokio::test]
     async fn test_mark_orphaned_wrong_state_fails() {
         let manager = test_manager().await;
-        manager.initialize_active_keysets("keyset1".to_string()).await.unwrap();
+        manager
+            .initialize_active_keysets("keyset1".to_string())
+            .await
+            .unwrap();
 
         // Active keyset (not Calculating) cannot be orphaned
-        let result = manager.mark_orphaned(&"keyset1".to_string(), [0x42; 32]).await;
-        assert!(result.is_err(), "Should fail to orphan a non-Calculating keyset");
+        let result = manager
+            .mark_orphaned(&"keyset1".to_string(), [0x42; 32])
+            .await;
+        assert!(
+            result.is_err(),
+            "Should fail to orphan a non-Calculating keyset"
+        );
     }
 
     #[tokio::test]
@@ -1206,6 +1674,9 @@ mod tests {
             default_min_melt_sats: 1000,
             state_check_interval_secs: 1,
             mock_coinbase_sats: Some(1_000_000), // 1M sats mock coinbase
+            retarget_detection_enabled: true,
+            retarget_require_epoch_boundary: false,
+            retarget_poll_interval_secs: 600,
         };
         let store = Arc::new(KeysetStore::new_in_memory());
         let manager = KeysetLifecycleManager::new(config, store, single_tranche());
@@ -1225,11 +1696,17 @@ mod tests {
         manager.store.update(lifecycle).await.unwrap();
 
         // Record chain tip at height 105 (5 confirmations = maturity)
-        manager.record_chain_tip(105, [0x50; 32]).await.unwrap();
+        manager
+            .record_chain_tip(105, [0x50; 32], None)
+            .await
+            .unwrap();
 
         // Keyset should have auto-transitioned to melting
         let lifecycle = manager.store.get(&"keyset1".to_string()).await.unwrap();
-        assert!(lifecycle.state.is_melting(), "Expected keyset to be in Melting state");
+        assert!(
+            lifecycle.state.is_melting(),
+            "Expected keyset to be in Melting state"
+        );
 
         // Check the melt info
         let melt_info = manager
@@ -1242,5 +1719,469 @@ mod tests {
         assert_eq!(melt_info.remaining_sats, 980_000);
         // Ratio: 980k / 500k = 1.96 sats per ehash
         assert!((melt_info.ehash_to_sat_ratio - 1.96).abs() < 0.001);
+    }
+
+    // ---- Difficulty-epoch separation ----
+
+    /// Mainnet nBits values either side of a real retarget, for readability.
+    const N_BITS_EPOCH_A: u32 = 0x1703_1abc;
+    const N_BITS_EPOCH_B: u32 = 0x1702_f0d1;
+
+    fn boundary_config() -> KeysetLifecycleConfig {
+        KeysetLifecycleConfig {
+            retarget_require_epoch_boundary: true,
+            ..test_config()
+        }
+    }
+
+    async fn retarget_manager(config: KeysetLifecycleConfig) -> KeysetLifecycleManager {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let store = Arc::new(KeysetStore::new_in_memory());
+        let manager = KeysetLifecycleManager::new(config, store, single_tranche());
+        let counter = Arc::new(AtomicU64::new(2));
+        let rotate_cb: RotateCallback = Box::new(move || {
+            let counter = Arc::clone(&counter);
+            Box::pin(async move {
+                let n = counter.fetch_add(1, Ordering::SeqCst);
+                Ok(format!("keyset{n}"))
+            })
+        });
+        manager.set_rotate_callback(rotate_cb).await;
+        manager
+    }
+
+    #[tokio::test]
+    async fn test_first_nbits_observation_does_not_rotate() {
+        let manager = retarget_manager(test_config()).await;
+        manager
+            .initialize_active_keysets("keyset1".to_string())
+            .await
+            .unwrap();
+        manager.record_issued(100_000).await.unwrap();
+
+        manager
+            .record_chain_tip(800_000, [0x01; 32], Some(N_BITS_EPOCH_A))
+            .await
+            .unwrap();
+
+        // Epoch recorded, but nothing rotated — there is no earlier epoch to separate.
+        assert_eq!(
+            manager.store.get_chain_epoch().await.unwrap(),
+            Some((N_BITS_EPOCH_A, 800_000))
+        );
+        let active = manager.store.get_active().await.unwrap();
+        assert_eq!(active.keyset_id, "keyset1");
+        assert!(manager.store.get_orphan_bucket().await.is_empty());
+    }
+
+    /// A retarget observed with no Active keyset at all must be absorbed, not
+    /// surfaced as an error. `handle_difficulty_retarget` returns
+    /// `NoActiveKeyset` in that case, and `detect_and_handle_retarget`
+    /// deliberately swallows it: nothing was accruing, so there is nothing to
+    /// separate. Bubbling it up would make the Sv2 chain-tip handler and the RPC
+    /// poller log spurious errors on every tip before the first keyset exists.
+    #[tokio::test]
+    async fn test_retarget_with_no_active_keyset_is_not_an_error() {
+        let manager = retarget_manager(boundary_config()).await;
+        // Deliberately no initialize_active_keysets().
+
+        manager
+            .record_chain_tip(800_352, [0x01; 32], Some(N_BITS_EPOCH_A))
+            .await
+            .expect("first observation must succeed with no keysets");
+        manager
+            .record_chain_tip(802_368, [0x02; 32], Some(N_BITS_EPOCH_B))
+            .await
+            .expect("retarget with no active keyset must be absorbed, not an error");
+
+        // The epoch still advances, so the next retarget is measured from here.
+        assert_eq!(
+            manager.store.get_chain_epoch().await.unwrap(),
+            Some((N_BITS_EPOCH_B, 802_368))
+        );
+        assert!(manager.store.get_orphan_bucket().await.is_empty());
+    }
+
+    /// The new epoch must be persisted even when rotation finds nothing to do.
+    ///
+    /// Ordering is deliberate: `set_chain_epoch` happens *before*
+    /// `handle_difficulty_retarget`, so a crash mid-rotation loses a rotation
+    /// rather than replaying one. Replaying would rotate twice and split one
+    /// epoch's shares across two payout pools.
+    #[tokio::test]
+    async fn test_retarget_persists_epoch_before_rotating() {
+        let manager = retarget_manager(boundary_config()).await;
+        manager
+            .initialize_active_keysets("keyset1".to_string())
+            .await
+            .unwrap();
+        // Zero issuance: rotation short-circuits, but the epoch must still advance.
+        manager
+            .record_chain_tip(800_352, [0x01; 32], Some(N_BITS_EPOCH_A))
+            .await
+            .unwrap();
+        manager
+            .record_chain_tip(802_368, [0x02; 32], Some(N_BITS_EPOCH_B))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            manager.store.get_chain_epoch().await.unwrap(),
+            Some((N_BITS_EPOCH_B, 802_368)),
+            "epoch must advance even when no keyset needed rotating"
+        );
+        // Nothing issued, so keyset1 stays Active rather than stranding an empty
+        // keyset in the bucket.
+        assert_eq!(
+            manager.store.get_active().await.unwrap().keyset_id,
+            "keyset1"
+        );
+        assert!(manager.store.get_orphan_bucket().await.is_empty());
+
+        // And because the epoch advanced, re-reporting the same nBits is a no-op
+        // rather than a second rotation.
+        manager
+            .record_chain_tip(804_384, [0x03; 32], Some(N_BITS_EPOCH_B))
+            .await
+            .unwrap();
+        assert!(manager.store.get_orphan_bucket().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_unchanged_nbits_does_not_rotate() {
+        let manager = retarget_manager(test_config()).await;
+        manager
+            .initialize_active_keysets("keyset1".to_string())
+            .await
+            .unwrap();
+        manager.record_issued(100_000).await.unwrap();
+
+        manager
+            .record_chain_tip(800_000, [0x01; 32], Some(N_BITS_EPOCH_A))
+            .await
+            .unwrap();
+        manager
+            .record_chain_tip(800_001, [0x02; 32], Some(N_BITS_EPOCH_A))
+            .await
+            .unwrap();
+        manager
+            .record_chain_tip(800_002, [0x03; 32], Some(N_BITS_EPOCH_A))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            manager.store.get_active().await.unwrap().keyset_id,
+            "keyset1"
+        );
+        assert!(manager.store.get_orphan_bucket().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_retarget_rotates_active_keyset_forward() {
+        let manager = retarget_manager(test_config()).await;
+        manager
+            .initialize_active_keysets("keyset1".to_string())
+            .await
+            .unwrap();
+        manager.record_issued(100_000).await.unwrap();
+
+        // Establish the epoch, then cross into a new one.
+        manager
+            .record_chain_tip(801_360, [0x01; 32], Some(N_BITS_EPOCH_A))
+            .await
+            .unwrap();
+        manager
+            .record_chain_tip(801_361, [0x02; 32], Some(N_BITS_EPOCH_B))
+            .await
+            .unwrap();
+
+        // The old keyset stopped accruing and is waiting in the bucket...
+        let old = manager.store.get(&"keyset1".to_string()).await.unwrap();
+        assert!(
+            matches!(
+                &old.state,
+                KeysetState::Calculating {
+                    trigger: PayoutTrigger::DifficultyRetarget { .. },
+                    ..
+                }
+            ),
+            "expected DifficultyRetarget trigger, got {}",
+            old.state.name()
+        );
+        assert!(manager
+            .store
+            .get_orphan_bucket()
+            .await
+            .contains(&"keyset1".to_string()));
+
+        // ...and a fresh keyset accrues the new epoch's shares.
+        let active = manager.store.get_active().await.unwrap();
+        assert_ne!(
+            active.keyset_id, "keyset1",
+            "a new keyset must accrue post-retarget shares"
+        );
+        assert_eq!(active.total_issued_ehash, 0);
+
+        // The new epoch is persisted, so a restart will not re-detect this retarget.
+        assert_eq!(
+            manager.store.get_chain_epoch().await.unwrap(),
+            Some((N_BITS_EPOCH_B, 801_361))
+        );
+    }
+
+    #[tokio::test]
+    async fn test_retarget_off_boundary_ignored_when_required() {
+        let manager = retarget_manager(boundary_config()).await;
+        manager
+            .initialize_active_keysets("keyset1".to_string())
+            .await
+            .unwrap();
+        manager.record_issued(100_000).await.unwrap();
+
+        manager
+            .record_chain_tip(800_000, [0x01; 32], Some(N_BITS_EPOCH_A))
+            .await
+            .unwrap();
+        // 800_001 % 2016 != 0 — testnet3's min-difficulty rule flaps nBits like this.
+        manager
+            .record_chain_tip(800_001, [0x02; 32], Some(N_BITS_EPOCH_B))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            manager.store.get_active().await.unwrap().keyset_id,
+            "keyset1"
+        );
+        assert!(manager.store.get_orphan_bucket().await.is_empty());
+
+        // A change on a real boundary (2016 * 397 = 800_352) does rotate.
+        manager
+            .record_chain_tip(800_352, [0x03; 32], Some(N_BITS_EPOCH_B))
+            .await
+            .unwrap();
+        assert_ne!(
+            manager.store.get_active().await.unwrap().keyset_id,
+            "keyset1"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_retarget_detection_can_be_disabled() {
+        let config = KeysetLifecycleConfig {
+            retarget_detection_enabled: false,
+            ..test_config()
+        };
+        let manager = retarget_manager(config).await;
+        manager
+            .initialize_active_keysets("keyset1".to_string())
+            .await
+            .unwrap();
+        manager.record_issued(100_000).await.unwrap();
+
+        manager
+            .record_chain_tip(800_000, [0x01; 32], Some(N_BITS_EPOCH_A))
+            .await
+            .unwrap();
+        manager
+            .record_chain_tip(800_001, [0x02; 32], Some(N_BITS_EPOCH_B))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            manager.store.get_active().await.unwrap().keyset_id,
+            "keyset1"
+        );
+        assert!(manager.store.get_chain_epoch().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn test_retarget_skips_keyset_that_issued_nothing() {
+        let manager = retarget_manager(test_config()).await;
+        manager
+            .initialize_active_keysets("keyset1".to_string())
+            .await
+            .unwrap();
+        // No record_issued — nothing to protect from commingling.
+
+        manager
+            .record_chain_tip(800_000, [0x01; 32], Some(N_BITS_EPOCH_A))
+            .await
+            .unwrap();
+        manager
+            .record_chain_tip(800_001, [0x02; 32], Some(N_BITS_EPOCH_B))
+            .await
+            .unwrap();
+
+        // Left Active across the boundary rather than stranding an empty keyset.
+        assert_eq!(
+            manager.store.get_active().await.unwrap().keyset_id,
+            "keyset1"
+        );
+        assert!(manager.store.get_orphan_bucket().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_retarget_keyset_gets_exactly_one_slice() {
+        // A retarget keyset is both Calculating and bucketed. It must be paid once:
+        // `check_confirmations` only matures BlockFound triggers, and
+        // `distribute_payout` dedups claimants.
+        let manager = retarget_manager(test_config()).await;
+        manager
+            .initialize_active_keysets("keyset1".to_string())
+            .await
+            .unwrap();
+        manager.record_issued(400_000).await.unwrap();
+
+        manager
+            .record_chain_tip(800_000, [0x01; 32], Some(N_BITS_EPOCH_A))
+            .await
+            .unwrap();
+        manager
+            .record_chain_tip(800_001, [0x02; 32], Some(N_BITS_EPOCH_B))
+            .await
+            .unwrap();
+
+        let new_id = manager.store.get_active().await.unwrap().keyset_id;
+        manager.record_issued(600_000).await.unwrap();
+
+        // The new keyset finds a block; the bucketed retarget keyset joins the payout.
+        let mut new_lc = manager.store.get(&new_id).await.unwrap();
+        new_lc
+            .transition_to_calculating_block([0x99; 32], [0x02; 32], 800_002)
+            .unwrap();
+        manager.store.update(new_lc).await.unwrap();
+
+        manager
+            .distribute_payout(std::slice::from_ref(&new_id), 1_000_000)
+            .await
+            .unwrap();
+
+        // 980k post-fee split 400k:600k → 392k and 588k. Exactly one slice each.
+        let old = manager.store.get(&"keyset1".to_string()).await.unwrap();
+        let new = manager.store.get(&new_id).await.unwrap();
+        let slice = |lc: &KeysetLifecycle| match &lc.state {
+            KeysetState::Melting { available_sats, .. } => *available_sats,
+            other => panic!("expected Melting, got {}", other.name()),
+        };
+        assert_eq!(slice(&old), 392_000);
+        assert_eq!(slice(&new), 588_000);
+        assert_eq!(slice(&old) + slice(&new), 980_000);
+    }
+
+    #[tokio::test]
+    async fn test_distribute_payout_dedups_claimants() {
+        // Passing the same keyset twice (trigger cohort overlapping the bucket)
+        // must not earn it two slices of the pool.
+        let manager = test_manager().await;
+        setup_calculating(&manager, "keyset1", [0x11; 32], 100, 500_000).await;
+
+        let id = "keyset1".to_string();
+        manager
+            .distribute_payout(&[id.clone(), id.clone()], 1_000_000)
+            .await
+            .unwrap();
+
+        let lc = manager.store.get(&id).await.unwrap();
+        let KeysetState::Melting { available_sats, .. } = &lc.state else {
+            panic!("expected Melting");
+        };
+        assert_eq!(*available_sats, 980_000, "the whole pool, once — not twice");
+    }
+
+    // ---- Height plausibility guard ----
+
+    #[tokio::test]
+    async fn test_implausible_height_jump_rejected() {
+        let manager = test_manager().await;
+        manager
+            .initialize_active_keysets("keyset1".to_string())
+            .await
+            .unwrap();
+
+        // A legacy relative counter establishes the height space...
+        manager.record_chain_tip(5, [0x01; 32], None).await.unwrap();
+
+        // ...then a real mainnet height arrives. Accepting it would make
+        // blocks_elapsed ~900k and instantly expire every Melting keyset.
+        manager
+            .record_chain_tip(900_000, [0x02; 32], None)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            manager.store.current_height().await,
+            5,
+            "the jump must be refused"
+        );
+        assert!(manager.store.get_chain_tip(900_000).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_plausible_height_jump_accepted() {
+        let manager = test_manager().await;
+        manager
+            .initialize_active_keysets("keyset1".to_string())
+            .await
+            .unwrap();
+
+        manager
+            .record_chain_tip(800_000, [0x01; 32], None)
+            .await
+            .unwrap();
+        // A two-week outage is within MAX_PLAUSIBLE_HEIGHT_JUMP.
+        manager
+            .record_chain_tip(800_000 + MAX_PLAUSIBLE_HEIGHT_JUMP, [0x02; 32], None)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            manager.store.current_height().await,
+            800_000 + MAX_PLAUSIBLE_HEIGHT_JUMP
+        );
+    }
+
+    #[tokio::test]
+    async fn test_unknown_height_skips_lifecycle_checks() {
+        let manager = test_manager().await;
+        manager
+            .initialize_active_keysets("keyset1".to_string())
+            .await
+            .unwrap();
+        manager
+            .record_chain_tip(800_000, [0x01; 32], Some(N_BITS_EPOCH_A))
+            .await
+            .unwrap();
+
+        // An older JDC that could not decode BIP34 sends HEIGHT_UNKNOWN.
+        manager
+            .record_chain_tip(HEIGHT_UNKNOWN, [0x02; 32], Some(N_BITS_EPOCH_B))
+            .await
+            .unwrap();
+
+        assert_eq!(manager.store.current_height().await, 800_000);
+        // In particular, it must not be read as a retarget at height 0.
+        assert_eq!(
+            manager.store.get_chain_epoch().await.unwrap(),
+            Some((N_BITS_EPOCH_A, 800_000))
+        );
+    }
+
+    #[tokio::test]
+    async fn test_poll_chain_tip_without_rpc_is_noop() {
+        let manager = test_manager().await;
+        assert!(!manager.has_bitcoin_rpc());
+        assert!(manager.poll_chain_tip().await.unwrap().is_none());
+    }
+
+    #[test]
+    fn test_difficulty_from_n_bits() {
+        // Difficulty-1 target.
+        assert!((difficulty_from_n_bits(0x1d00_ffff) - 1.0).abs() < 1e-6);
+        // A real mainnet epoch is far above 1.
+        assert!(difficulty_from_n_bits(N_BITS_EPOCH_A) > 1e12);
+        // Tightening nBits raises difficulty.
+        assert!(difficulty_from_n_bits(N_BITS_EPOCH_B) > difficulty_from_n_bits(N_BITS_EPOCH_A));
+        // An nBits that decodes to a zero target cannot be divided by.
+        assert_eq!(difficulty_from_n_bits(0), 0.0);
     }
 }

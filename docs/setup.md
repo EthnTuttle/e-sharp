@@ -124,7 +124,7 @@ Automatic fallback. If the configured upstreams are unreachable, the JDC connect
 In solo mode:
 
 - On every Noise handshake the **mint sends `MintConnectionSetup`** with the `scriptPubKey` of an LDK on‑chain address. The JDC uses that as the coinbase output of every template it builds. The static `coinbase_reward_script` field in the JDC config is *ignored* when `[ehash_mint]` is enabled — the mint is the sole authority for the coinbase address.
-- The JDC sends `BlockFoundReport` when a share meets network difficulty, and `ChainTipUpdate` on every `SetNewPrevHash` from the TP. The mint counts confirmations and triggers payout after 100 blocks.
+- The JDC sends `BlockFoundReport` when a share meets network difficulty, and `ChainTipUpdate` on every `SetNewPrevHash` from the TP. The mint counts confirmations and triggers payout after 100 blocks. `ChainTipUpdate` also carries the tip's `n_bits`, which the mint uses to rotate keysets at a difficulty retarget so pre- and post-retarget shares never share a payout pool.
 - See [Keyset Lifecycle Specification](https://github.com/PioneerHash/e-sharp/blob/master/specs/keyset-lifecycle.md) for the full state machine, including orphan bucketing.
 
 The JDC switches modes automatically on connection loss/recovery; the mint detects the mode from the message stream it sees.
@@ -344,6 +344,9 @@ ln_liquidity_threshold_sats = 1_000_000  # min BOLT12 inbound to rotate (1M sats
 mint_fee_percent            = 2.0        # % skimmed before computing ratio
 default_min_melt_sats       = 1_000      # minimum melt size
 state_check_interval_secs   = 60         # how often to drive state transitions
+retarget_detection_enabled  = true       # rotate keysets at a difficulty retarget
+retarget_require_epoch_boundary = true   # only retarget at height % 2016 == 0
+retarget_poll_interval_secs = 600        # chain-tip poll for retarget detection
 
 # === Logging =================================================================
 [logging]

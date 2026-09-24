@@ -17,6 +17,22 @@ pub enum BitcoinRpcError {
 
     #[error("Block not found at height {0}")]
     BlockNotFound(u64),
+
+    #[error("Failed to decode RPC response: {0}")]
+    Decode(String),
+}
+
+/// The chain tip as seen by our Bitcoin node.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChainTipInfo {
+    /// Absolute block height of the tip.
+    pub height: u64,
+    /// Block hash of the tip, in internal (little-endian) byte order.
+    pub block_hash: [u8; 32],
+    /// Compact target (nBits) of the tip.
+    pub n_bits: u32,
+    /// Difficulty of the tip, relative to difficulty-1.
+    pub difficulty: f64,
 }
 
 /// Bitcoin RPC client for querying blockchain state.
@@ -45,11 +61,43 @@ impl BitcoinRpcClient {
     }
 
     /// Get the current block count (chain height).
-    #[cfg(test)]
     pub fn get_block_count(&self) -> Result<u64, BitcoinRpcError> {
         let count = self.client.get_block_count()?;
         debug!(block_count = count, "Got block count");
         Ok(count)
+    }
+
+    /// Get the chain tip's height, hash, nBits, and difficulty.
+    ///
+    /// This is the mint's own view of the chain, independent of the Sv2
+    /// `ChainTipUpdate` stream from JDC. It lets the mint detect a difficulty
+    /// retarget even when JDC is disconnected or running a build that predates
+    /// nBits on the wire.
+    ///
+    /// Two calls: `getblockchaininfo` for height and best-block hash, then
+    /// `getblockheader` for that block's nBits (which `getblockchaininfo` does not
+    /// report). The header is authoritative for the epoch.
+    pub fn get_chain_tip_info(&self) -> Result<ChainTipInfo, BitcoinRpcError> {
+        let info = self.client.get_blockchain_info()?;
+        let header = self.client.get_block_header_info(&info.best_block_hash)?;
+
+        let n_bits = parse_n_bits_hex(&header.bits)?;
+
+        let tip = ChainTipInfo {
+            height: info.blocks,
+            block_hash: *info.best_block_hash.as_raw_hash().as_byte_array(),
+            n_bits,
+            difficulty: header.difficulty,
+        };
+
+        debug!(
+            height = tip.height,
+            n_bits = format_args!("0x{:08x}", tip.n_bits),
+            difficulty = tip.difficulty,
+            "Got chain tip info"
+        );
+
+        Ok(tip)
     }
 
     /// Get the block hash at a specific height.
@@ -139,6 +187,18 @@ impl BitcoinRpcClient {
     }
 }
 
+/// Parse the `bits` field of a block header into a compact target.
+///
+/// Core reports it as unprefixed big-endian hex (e.g. `"17031abc"`). We parse the
+/// consensus value verbatim rather than recomputing it from `difficulty`, which is
+/// a lossy float. Split out from [`BitcoinRpcClient::get_chain_tip_info`] so it is
+/// testable without a live bitcoind.
+fn parse_n_bits_hex(bits: &str) -> Result<u32, BitcoinRpcError> {
+    u32::from_str_radix(bits, 16).map_err(|e| {
+        BitcoinRpcError::Decode(format!("invalid nBits hex {bits:?} in block header: {e}"))
+    })
+}
+
 impl std::fmt::Debug for BitcoinRpcClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BitcoinRpcClient").finish_non_exhaustive()
@@ -149,7 +209,51 @@ impl std::fmt::Debug for BitcoinRpcClient {
 mod tests {
     use super::*;
 
-    // These tests require a running bitcoind, so they're ignored by default.
+    #[test]
+    fn test_parse_n_bits_hex_mainnet_values() {
+        // Real mainnet header `bits` strings, as Core renders them.
+        assert_eq!(parse_n_bits_hex("17031abc").unwrap(), 0x1703_1abc);
+        assert_eq!(parse_n_bits_hex("1702f0d1").unwrap(), 0x1702_f0d1);
+        // Genesis / regtest limit.
+        assert_eq!(parse_n_bits_hex("1d00ffff").unwrap(), 0x1d00_ffff);
+        assert_eq!(parse_n_bits_hex("207fffff").unwrap(), 0x207f_ffff);
+    }
+
+    #[test]
+    fn test_parse_n_bits_hex_is_not_difficulty_derived() {
+        // Two distinct compact targets must stay distinct after parsing — the
+        // reason we read `bits` verbatim instead of recomputing from the lossy
+        // `difficulty` float.
+        assert_ne!(
+            parse_n_bits_hex("17031abc").unwrap(),
+            parse_n_bits_hex("1702f0d1").unwrap()
+        );
+    }
+
+    #[test]
+    fn test_parse_n_bits_hex_rejects_malformed() {
+        // A 0x prefix is not what Core sends; accepting it would mask a format change.
+        assert!(parse_n_bits_hex("0x17031abc").is_err());
+        assert!(parse_n_bits_hex("").is_err());
+        assert!(parse_n_bits_hex("nothex").is_err());
+        // Wider than u32 must fail loudly rather than silently truncate.
+        assert!(parse_n_bits_hex("17031abcde").is_err());
+    }
+
+    #[test]
+    fn test_parse_n_bits_hex_never_yields_zero_for_valid_targets() {
+        // 0 is the "unknown nBits" sentinel on the wire and in the DB, so a
+        // successfully parsed real target must never collide with it.
+        for bits in ["17031abc", "1702f0d1", "1d00ffff", "207fffff"] {
+            assert_ne!(
+                parse_n_bits_hex(bits).unwrap(),
+                0,
+                "bits {bits} parsed to 0"
+            );
+        }
+    }
+
+    // The remaining tests require a running bitcoind, so they're ignored by default.
     // Run with: cargo test -p ehash-mint -- --ignored
 
     #[test]

@@ -92,6 +92,9 @@ format = "text"
         if self.config.melting_expiry_blocks.is_some()
             || self.config.state_check_interval_secs.is_some()
             || self.config.coinbase_maturity_blocks.is_some()
+            || self.config.retarget_detection_enabled.is_some()
+            || self.config.retarget_require_epoch_boundary.is_some()
+            || self.config.retarget_poll_interval_secs.is_some()
         {
             let mut keyset_section = "\n[keyset]\n".to_string();
             if let Some(b) = self.config.melting_expiry_blocks {
@@ -102,6 +105,15 @@ format = "text"
             }
             if let Some(m) = self.config.coinbase_maturity_blocks {
                 keyset_section.push_str(&format!("coinbase_maturity_blocks = {}\n", m));
+            }
+            if let Some(e) = self.config.retarget_detection_enabled {
+                keyset_section.push_str(&format!("retarget_detection_enabled = {}\n", e));
+            }
+            if let Some(b) = self.config.retarget_require_epoch_boundary {
+                keyset_section.push_str(&format!("retarget_require_epoch_boundary = {}\n", b));
+            }
+            if let Some(p) = self.config.retarget_poll_interval_secs {
+                keyset_section.push_str(&format!("retarget_poll_interval_secs = {}\n", p));
             }
             config_content.push_str(&keyset_section);
         }

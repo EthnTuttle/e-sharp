@@ -52,7 +52,7 @@ ehash is a system for issuing ecash tokens (Cashu) for mining shares using Strat
 
 - JDC connects to Template Provider directly
 - BlockFoundReport sent when blocks are found
-- ChainTipUpdate sent for confirmation tracking (100 blocks)
+- ChainTipUpdate sent for confirmation tracking (100 blocks) and difficulty-epoch tracking
 - Keyset lifecycle uses coinbase rewards
 - Automatic fallback/reconnect when Pool availability changes
 

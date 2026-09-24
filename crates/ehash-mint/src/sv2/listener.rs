@@ -51,8 +51,14 @@ pub struct ChainTipUpdateEvent {
     pub connection_id: u64,
     /// Previous block hash (the new chain tip)
     pub prev_hash: [u8; 32],
-    /// Block height of the new chain tip
+    /// Absolute block height of the new chain tip, or
+    /// [`ehash_sv2::HEIGHT_UNKNOWN`] if the sender could not derive it.
     pub height: u64,
+    /// Compact target (nBits) of the new chain tip.
+    ///
+    /// Used to detect difficulty retargets so keysets can be rotated at epoch
+    /// boundaries. Zero if the sender did not supply one.
+    pub n_bits: u32,
 }
 
 /// Owned version of share report data for sending across channels.

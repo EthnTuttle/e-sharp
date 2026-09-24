@@ -52,7 +52,7 @@ are defined.
 | `0x00` | ShareReport | JDC -> Mint | 73 | Regular share submission |
 | `0x01` | BlockFoundReport | JDC -> Mint | 73 | Share that found a block (solo only) |
 | `0x02` | RegisterChannelPubkey | JDC -> Mint | 37 | Associate hpub with a channel |
-| `0x03` | ChainTipUpdate | JDC -> Mint | 40 | New chain tip notification (solo only) |
+| `0x03` | ChainTipUpdate | JDC -> Mint | 44 | New chain tip notification (solo only) |
 | `0x04` | MintConnectionSetup | Mint -> JDC | 1+N (variable) | Coinbase scriptPubKey for solo mining |
 
 ## ShareReport (0x00)
@@ -171,8 +171,9 @@ Provider, indicating a new best block on the Bitcoin network.
 | Offset | Field | Size | Type | Description |
 |--------|-------|------|------|-------------|
 | 0 | `prev_hash` | 32 | `U256` | Block hash of the new chain tip |
-| 32 | `height` | 8 | `u64` | Block height (little-endian) |
-| **Total** | | **40** | | |
+| 32 | `height` | 8 | `u64` | Absolute block height (little-endian) |
+| 40 | `n_bits` | 4 | `u32` | Compact target of the tip (little-endian) |
+| **Total** | | **44** | | |
 
 ### Field Semantics
 
@@ -180,8 +181,27 @@ Provider, indicating a new best block on the Bitcoin network.
   internal byte order (little-endian U256). The mint compares this against the
   expected next-block parent to detect reorgs.
 
-- **height** -- The height of the new chain tip. Used for confirmation counting
-  (coinbase maturity requires 100 confirmations).
+- **height** -- The **absolute** Bitcoin height of the new chain tip, used for
+  confirmation counting (coinbase maturity requires 100 confirmations) and for
+  the melting-expiry window.
+
+  JDC derives it by decoding the BIP34 commitment from the leading bytes of the
+  template's coinbase scriptSig (`NewTemplate.coinbase_prefix`), then subtracting
+  one: the template's height is the block being *mined*, so the tip is one below.
+
+  `0` (`HEIGHT_UNKNOWN`) means the height could not be derived — unambiguous,
+  since no template builds on the genesis block. The mint records the tip but
+  drives no height-based logic from it.
+
+  Earlier builds sent a local counter starting at 0 here. The mint rejects a
+  forward height jump larger than 2016 blocks rather than mixing height spaces:
+  adopting a real mainnet height while carrying counter-space tips would make
+  every melting keyset appear expired and forfeit user tokens. Clear
+  `ehash_chain_tips` to adopt a new height space deliberately.
+
+- **n_bits** -- The compact target of the new tip, verbatim from
+  `SetNewPrevHash.n_bits`. `0` means the sender supplied none (not a valid
+  compact target, so it works as a sentinel).
 
 ### Usage
 
@@ -196,11 +216,25 @@ The mint uses ChainTipUpdate for:
    occurred. The mint cross-references with Bitcoin RPC to confirm orphan
    status and applies orphan bucketing to affected keysets.
 
+3. **Difficulty-epoch separation** -- A change in `n_bits` on a 2016-block
+   boundary is a retarget. The mint rotates every active keyset forward and
+   buckets the old one, so shares from different difficulty epochs never share a
+   payout pool. This matters because `difficulty_ratio` is relative: a ratio of
+   1.0 represents different absolute work either side of a retarget. See
+   [keyset-lifecycle.md](keyset-lifecycle.md).
+
 ### Mode Constraint
 
 **Solo mining only.** ChainTipUpdate is only sent when `JdMode::SoloMining` is
 active. In pool mining mode, keyset lifecycle is driven by LN/on-chain payments
 rather than coinbase confirmation tracking.
+
+The mint therefore does not depend on this message for retarget detection: it
+also polls its own Bitcoin RPC for the tip every
+`keyset.retarget_poll_interval_secs`. The two sources are idempotent — a
+duplicate tip is absorbed by the height upsert and the unchanged-nBits guard —
+so epoch separation holds in pool mode, with no JDC connected, and against a JDC
+build that predates the `n_bits` field.
 
 ## MintConnectionSetup (0x04)
 

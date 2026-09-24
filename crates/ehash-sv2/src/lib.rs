@@ -57,6 +57,7 @@ pub use messages::{
     MintConnectionSetup,
     RegisterChannelPubkey,
     ShareReport,
+    CHAIN_TIP_UPDATE_SIZE,
     // Constants
     CHANNEL_BIT_BLOCK_FOUND_REPORT,
     CHANNEL_BIT_CHAIN_TIP_UPDATE,
@@ -64,6 +65,7 @@ pub use messages::{
     CHANNEL_BIT_REGISTER_CHANNEL_PUBKEY,
     CHANNEL_BIT_SHARE_REPORT,
     EHASH_EXTENSION_TYPE,
+    HEIGHT_UNKNOWN,
     MSG_TYPE_BLOCK_FOUND_REPORT,
     MSG_TYPE_CHAIN_TIP_UPDATE,
     MSG_TYPE_MINT_CONNECTION_SETUP,

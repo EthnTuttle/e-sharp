@@ -118,6 +118,25 @@ Keyset lifecycle state machine parameters.
 | `default_min_melt_sats` | u64 | `1000` | Minimum melt amount in sats per keyset |
 | `state_check_interval_secs` | u64 | `60` | Background check interval for state transitions (seconds) |
 | `mock_coinbase_sats` | Option\<u64\> | `None` | Mock coinbase value for dev/testing (production: None) |
+| `retarget_detection_enabled` | bool | `true` | Rotate keysets forward on a difficulty retarget so epochs stay separated |
+| `retarget_require_epoch_boundary` | bool | `true` | Only treat an nBits change as a retarget at `height % 2016 == 0`. Set `false` only on testnet3 |
+| `retarget_poll_interval_secs` | u64 | `600` | Chain-tip poll interval for the Bitcoin RPC retarget backstop. Ignored without `[bitcoin_rpc]` |
+
+### Difficulty-Epoch Separation
+
+When the network retargets, a share worth `difficulty_ratio` 1.0 represents a
+different amount of absolute work than it did before. Because a payout divides one
+sat pool by weighted issued ehash, a keyset spanning a retarget would pay both
+epochs at the same rate. On a detected retarget the mint therefore rotates every
+active keyset forward and buckets the old one for the next payout.
+
+Detection uses `ChainTipUpdate.n_bits` from JDC and, independently, the mint's own
+Bitcoin RPC polled every `retarget_poll_interval_secs` — so it works in pool mode
+and with no JDC connected. The last observed epoch is persisted, so a restart does
+not re-detect a phantom retarget.
+
+Leave `retarget_require_epoch_boundary = true` on mainnet and signet. Regtest has
+`powNoRetargeting`, so nBits never changes and none of this fires.
 
 ### Lifecycle Overview
 
@@ -289,6 +308,9 @@ ln_liquidity_threshold_sats = 1000000
 mint_fee_percent = 2.0
 default_min_melt_sats = 1000
 state_check_interval_secs = 60
+retarget_detection_enabled = true
+retarget_require_epoch_boundary = true
+retarget_poll_interval_secs = 600
 
 [[tranches]]
 floor = 0.0

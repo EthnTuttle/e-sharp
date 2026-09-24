@@ -3,10 +3,11 @@
 //! This module provides a Bitcoin Core RPC client for:
 //! - Tracking block confirmations
 //! - Detecting orphaned blocks
-//! - Querying coinbase values (future)
+//! - Querying coinbase values
+//! - Reading the chain tip's height and nBits for difficulty-epoch separation
 
 mod client;
 mod config;
 
-pub use client::{BitcoinRpcClient, BitcoinRpcError};
+pub use client::{BitcoinRpcClient, BitcoinRpcError, ChainTipInfo};
 pub use config::BitcoinRpcConfig;

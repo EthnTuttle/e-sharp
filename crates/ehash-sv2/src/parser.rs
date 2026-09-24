@@ -22,8 +22,8 @@ use crate::messages::{
     CHANNEL_BIT_BLOCK_FOUND_REPORT, CHANNEL_BIT_CHAIN_TIP_UPDATE,
     CHANNEL_BIT_MINT_CONNECTION_SETUP, CHANNEL_BIT_REGISTER_CHANNEL_PUBKEY,
     CHANNEL_BIT_SHARE_REPORT, EHASH_EXTENSION_TYPE, MSG_TYPE_BLOCK_FOUND_REPORT,
-    MSG_TYPE_CHAIN_TIP_UPDATE, MSG_TYPE_MINT_CONNECTION_SETUP,
-    MSG_TYPE_REGISTER_CHANNEL_PUBKEY, MSG_TYPE_SHARE_REPORT,
+    MSG_TYPE_CHAIN_TIP_UPDATE, MSG_TYPE_MINT_CONNECTION_SETUP, MSG_TYPE_REGISTER_CHANNEL_PUBKEY,
+    MSG_TYPE_SHARE_REPORT,
 };
 
 /// Error type for ehash message parsing.
@@ -502,9 +502,12 @@ mod tests {
     fn test_chain_tip_update() {
         let prev_hash: U256 = [0xab; 32].into();
         let height = 850_000u64;
-        let msg = ChainTipUpdate::new(prev_hash, height);
+        let n_bits = 0x1703_1abcu32;
+        let msg = ChainTipUpdate::new(prev_hash, height, n_bits);
 
         assert_eq!(msg.height, height);
+        assert_eq!(msg.n_bits, n_bits);
+        assert!(msg.has_height());
         assert_eq!(msg.prev_hash_bytes().len(), 32);
 
         let ehash_msg = EhashMessage::ChainTipUpdate(msg);
@@ -521,22 +524,51 @@ mod tests {
     #[test]
     fn test_chain_tip_update_size() {
         let prev_hash: U256 = [0xcd; 32].into();
-        let msg = ChainTipUpdate::new(prev_hash, 123456);
+        let msg = ChainTipUpdate::new(prev_hash, 123456, 0x1703_1abc);
         let ehash_msg = EhashMessage::ChainTipUpdate(msg);
 
-        // ChainTipUpdate: prev_hash(32) + height(8) = 40
-        assert_eq!(ehash_msg.get_size(), 40);
+        // ChainTipUpdate: prev_hash(32) + height(8) + n_bits(4) = 44
+        assert_eq!(ehash_msg.get_size(), crate::messages::CHAIN_TIP_UPDATE_SIZE);
+        assert_eq!(ehash_msg.get_size(), 44);
+    }
+
+    #[test]
+    fn test_chain_tip_update_roundtrip_preserves_n_bits() {
+        use binary_sv2::{from_bytes, to_bytes};
+
+        let prev_hash: U256 = [0x7f; 32].into();
+        let n_bits = 0x1703_1abcu32;
+        let mut encoded = to_bytes(ChainTipUpdate::new(prev_hash, 901_234, n_bits)).unwrap();
+        assert_eq!(encoded.len(), crate::messages::CHAIN_TIP_UPDATE_SIZE);
+
+        let decoded: ChainTipUpdate = from_bytes(&mut encoded[..]).unwrap();
+        assert_eq!(decoded.height, 901_234);
+        assert_eq!(decoded.n_bits, n_bits);
+        assert_eq!(decoded.prev_hash_array(), [0x7f; 32]);
+    }
+
+    #[test]
+    fn test_chain_tip_update_height_unknown_sentinel() {
+        let prev_hash: U256 = [0x11; 32].into();
+        let msg = ChainTipUpdate::new(prev_hash, crate::messages::HEIGHT_UNKNOWN, 0x1703_1abc);
+        assert!(!msg.has_height());
     }
 
     #[test]
     fn test_chain_tip_update_into_static() {
         let prev_hash: U256 = [0xef; 32].into();
-        let msg = ChainTipUpdate::new(prev_hash, 999_999);
+        let msg = ChainTipUpdate::new(prev_hash, 999_999, 0x1703_1abc);
         let ehash_msg = EhashMessage::ChainTipUpdate(msg);
 
         let static_msg: EhashMessage<'static> = ehash_msg.into_static();
         assert_eq!(static_msg.message_type(), MSG_TYPE_CHAIN_TIP_UPDATE);
         assert!(static_msg.is_chain_tip_update());
+        if let EhashMessage::ChainTipUpdate(m) = static_msg {
+            assert_eq!(m.height, 999_999);
+            assert_eq!(m.n_bits, 0x1703_1abc);
+        } else {
+            panic!("expected ChainTipUpdate after into_static");
+        }
     }
 
     #[test]

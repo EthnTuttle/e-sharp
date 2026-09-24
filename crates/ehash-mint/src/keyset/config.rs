@@ -44,6 +44,32 @@ pub struct KeysetLifecycleConfig {
     /// In production, this should be None and Bitcoin RPC should be used.
     #[serde(default)]
     pub mock_coinbase_sats: Option<u64>,
+
+    /// Whether to rotate keysets when the network difficulty retargets.
+    ///
+    /// A `difficulty_ratio` of 0.01 means different absolute work under
+    /// difficulty 50T than under 80T, so shares from different epochs must not
+    /// share a payout pool. Rotating at the boundary keeps each pool internally
+    /// comparable. Disable only if you need pre-retarget behaviour.
+    #[serde(default = "default_retarget_detection_enabled")]
+    pub retarget_detection_enabled: bool,
+
+    /// Require the tip height to sit on a 2016-block epoch boundary before
+    /// treating an nBits change as a retarget.
+    ///
+    /// On mainnet and signet difficulty only ever changes at
+    /// `height % 2016 == 0`, so this filters out spurious detections — notably
+    /// testnet3's min-difficulty rule, which flaps nBits between blocks. Turn it
+    /// off only on chains with irregular retargets (e.g. regtest tests).
+    #[serde(default = "default_retarget_require_epoch_boundary")]
+    pub retarget_require_epoch_boundary: bool,
+
+    /// How often (in seconds) to poll Bitcoin RPC for the chain tip's height and
+    /// nBits, as a backstop for the Sv2 `ChainTipUpdate` stream.
+    ///
+    /// Only used when `[bitcoin_rpc]` is configured. Zero disables polling.
+    #[serde(default = "default_retarget_poll_interval")]
+    pub retarget_poll_interval_secs: u64,
 }
 
 impl Default for KeysetLifecycleConfig {
@@ -56,6 +82,9 @@ impl Default for KeysetLifecycleConfig {
             default_min_melt_sats: default_min_melt(),
             state_check_interval_secs: default_check_interval(),
             mock_coinbase_sats: None,
+            retarget_detection_enabled: default_retarget_detection_enabled(),
+            retarget_require_epoch_boundary: default_retarget_require_epoch_boundary(),
+            retarget_poll_interval_secs: default_retarget_poll_interval(),
         }
     }
 }
@@ -181,6 +210,18 @@ fn default_check_interval() -> u64 {
     60 // Check every minute
 }
 
+fn default_retarget_detection_enabled() -> bool {
+    true // Epoch separation matters for fair distribution
+}
+
+fn default_retarget_require_epoch_boundary() -> bool {
+    true // Mainnet/signet only retarget at height % 2016 == 0
+}
+
+fn default_retarget_poll_interval() -> u64 {
+    600 // Every 10 minutes — roughly one block
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,6 +235,60 @@ mod tests {
         assert!((config.mint_fee_percent - 2.0).abs() < f64::EPSILON);
         assert_eq!(config.default_min_melt_sats, 1000);
         assert_eq!(config.state_check_interval_secs, 60);
+        // Epoch separation is a fund-fairness property, so it must be on unless
+        // an operator explicitly turns it off.
+        assert!(config.retarget_detection_enabled);
+        assert!(config.retarget_require_epoch_boundary);
+        assert_eq!(config.retarget_poll_interval_secs, 600);
+    }
+
+    /// An operator's existing config predates the retarget keys. Deserializing it
+    /// must leave epoch separation enabled rather than silently defaulting to off
+    /// — a missing key must not change payout fairness on upgrade.
+    ///
+    /// Uses JSON rather than TOML only because `serde_json` is already a
+    /// dependency; it exercises the same `#[serde(default = ...)]` attributes.
+    #[test]
+    fn test_retarget_fields_default_when_absent() {
+        let json = r#"{
+            "coinbase_maturity_blocks": 100,
+            "melting_expiry_blocks": 2016,
+            "ln_liquidity_threshold_sats": 1000000,
+            "mint_fee_percent": 2.0,
+            "default_min_melt_sats": 1000,
+            "state_check_interval_secs": 60
+        }"#;
+        let config: KeysetLifecycleConfig =
+            serde_json::from_str(json).expect("legacy config without retarget keys must parse");
+
+        assert!(
+            config.retarget_detection_enabled,
+            "retarget detection must default ON for configs predating the field"
+        );
+        assert!(config.retarget_require_epoch_boundary);
+        assert_eq!(config.retarget_poll_interval_secs, 600);
+    }
+
+    /// The fields are still explicitly settable (regtest has `powNoRetargeting`,
+    /// so tests there need the boundary requirement off).
+    #[test]
+    fn test_retarget_fields_honour_explicit_values() {
+        let json = r#"{
+            "coinbase_maturity_blocks": 100,
+            "melting_expiry_blocks": 2016,
+            "ln_liquidity_threshold_sats": 1000000,
+            "mint_fee_percent": 2.0,
+            "default_min_melt_sats": 1000,
+            "state_check_interval_secs": 60,
+            "retarget_detection_enabled": false,
+            "retarget_require_epoch_boundary": false,
+            "retarget_poll_interval_secs": 30
+        }"#;
+        let config: KeysetLifecycleConfig = serde_json::from_str(json).expect("parses");
+
+        assert!(!config.retarget_detection_enabled);
+        assert!(!config.retarget_require_epoch_boundary);
+        assert_eq!(config.retarget_poll_interval_secs, 30);
     }
 
     #[test]
@@ -230,7 +325,7 @@ mod tests {
     #[test]
     fn test_fee_truncation_small_amounts() {
         let config = KeysetLifecycleConfig::default(); // 2% fee
-        // 1 sat: 2% = 0.02, truncated to 0 fee — miner gets full sat
+                                                       // 1 sat: 2% = 0.02, truncated to 0 fee — miner gets full sat
         assert_eq!(config.calculate_fee_sats(1), 0);
         assert_eq!(config.calculate_available_sats(1), 1);
         // 49 sats: 2% = 0.98, truncated to 0 fee
@@ -243,7 +338,10 @@ mod tests {
 
     #[test]
     fn test_zero_fee_percent() {
-        let config = KeysetLifecycleConfig { mint_fee_percent: 0.0, ..Default::default() };
+        let config = KeysetLifecycleConfig {
+            mint_fee_percent: 0.0,
+            ..Default::default()
+        };
         assert_eq!(config.calculate_fee_sats(1_000_000), 0);
         assert_eq!(config.calculate_available_sats(1_000_000), 1_000_000);
         assert_eq!(config.calculate_fee_sats(1), 0);
@@ -253,7 +351,7 @@ mod tests {
     #[test]
     fn test_fee_large_amounts_no_overflow() {
         let config = KeysetLifecycleConfig::default(); // 2% fee
-        // Use u64::MAX / 100 to stay within safe f64 range
+                                                       // Use u64::MAX / 100 to stay within safe f64 range
         let large = u64::MAX / 100;
         let fee = config.calculate_fee_sats(large);
         let available = config.calculate_available_sats(large);
@@ -296,7 +394,10 @@ mod tests {
 
     #[test]
     fn test_weighted_ratios_unequal_weights() {
-        let config = KeysetLifecycleConfig { mint_fee_percent: 0.0, ..Default::default() };
+        let config = KeysetLifecycleConfig {
+            mint_fee_percent: 0.0,
+            ..Default::default()
+        };
 
         // Two tranches with equal issuance but different weights.
         // Weight 3 and weight 1, each issued 1000 ehash.
@@ -318,7 +419,10 @@ mod tests {
 
     #[test]
     fn test_weighted_ratios_unequal_issuance() {
-        let config = KeysetLifecycleConfig { mint_fee_percent: 0.0, ..Default::default() };
+        let config = KeysetLifecycleConfig {
+            mint_fee_percent: 0.0,
+            ..Default::default()
+        };
 
         // Same weight (1), but different issuance amounts.
         // Tranche 0 issued 3000, tranche 1 issued 1000.
@@ -354,7 +458,10 @@ mod tests {
 
     #[test]
     fn test_weighted_ratios_one_tranche_zero_issuance() {
-        let config = KeysetLifecycleConfig { mint_fee_percent: 0.0, ..Default::default() };
+        let config = KeysetLifecycleConfig {
+            mint_fee_percent: 0.0,
+            ..Default::default()
+        };
 
         // Tranche 0 has issuance, tranche 1 has none.
         // weighted_total = 2*1000 + 3*0 = 2000
@@ -373,7 +480,10 @@ mod tests {
 
     #[test]
     fn test_weighted_ratios_floor_division_remainder() {
-        let config = KeysetLifecycleConfig { mint_fee_percent: 0.0, ..Default::default() };
+        let config = KeysetLifecycleConfig {
+            mint_fee_percent: 0.0,
+            ..Default::default()
+        };
 
         // Three tranches, equal weights, equal issuance.
         // 100 sats / 3 = 33 each, remainder 1 sat unclaimed.
@@ -393,7 +503,10 @@ mod tests {
 
     #[test]
     fn test_weighted_ratios_with_fee() {
-        let config = KeysetLifecycleConfig { mint_fee_percent: 10.0, ..Default::default() };
+        let config = KeysetLifecycleConfig {
+            mint_fee_percent: 10.0,
+            ..Default::default()
+        };
 
         // 1000 sats, 10% fee -> 900 available
         // Single tranche gets all 900
@@ -419,7 +532,10 @@ mod tests {
 
     #[test]
     fn test_weighted_ratios_weight_out_of_bounds() {
-        let config = KeysetLifecycleConfig { mint_fee_percent: 0.0, ..Default::default() };
+        let config = KeysetLifecycleConfig {
+            mint_fee_percent: 0.0,
+            ..Default::default()
+        };
 
         // tranche_index 5 is out of bounds for weights vec -> weight defaults to 0
         // Only tranche 0 has a valid weight.
@@ -438,14 +554,16 @@ mod tests {
 
     #[test]
     fn test_weighted_ratios_large_weights() {
-        let config = KeysetLifecycleConfig { mint_fee_percent: 0.0, ..Default::default() };
+        let config = KeysetLifecycleConfig {
+            mint_fee_percent: 0.0,
+            ..Default::default()
+        };
 
         // Large weights to verify u128 arithmetic doesn't overflow.
         // weight 1_000_000 * issuance 1_000_000_000 = 10^15, well within u128.
         let issuances = vec![(0, 1_000_000_000u64), (1, 1_000_000_000u64)];
         let weights = vec![1_000_000u64, 1_000_000u64];
-        let results =
-            config.calculate_weighted_ratios(2_000_000_000, &issuances, &weights);
+        let results = config.calculate_weighted_ratios(2_000_000_000, &issuances, &weights);
 
         assert_eq!(results.len(), 2);
         // Equal weights and issuance -> equal split
@@ -494,12 +612,7 @@ mod tests {
         // Verify invariant: sum of tranche_available <= available_sats
         let total_sats = 999_999u64;
         let available = config.calculate_available_sats(total_sats);
-        let issuances = vec![
-            (0, 333u64),
-            (1, 777u64),
-            (2, 111u64),
-            (3, 999u64),
-        ];
+        let issuances = vec![(0, 333u64), (1, 777u64), (2, 111u64), (3, 999u64)];
         let weights = vec![7u64, 3u64, 11u64, 2u64];
         let results = config.calculate_weighted_ratios(total_sats, &issuances, &weights);
 

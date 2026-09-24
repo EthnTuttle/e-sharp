@@ -7,7 +7,8 @@
 //! - `ShareReport` (0x00): Regular share submission
 //! - `BlockFoundReport` (0x01): Share that found a valid Bitcoin block
 //! - `RegisterChannelPubkey` (0x02): Register hpub for a channel
-//! - `ChainTipUpdate` (0x03): New chain tip notification for keyset lifecycle
+//! - `ChainTipUpdate` (0x03): New chain tip notification (height + nBits) for
+//!   keyset lifecycle and difficulty-epoch separation
 //! - `MintConnectionSetup` (0x04): Mint→JDC setup message sent after handshake
 //!
 //! # Design
@@ -15,7 +16,7 @@
 //! - `difficulty_ratio` is pre-computed as `share_difficulty / network_difficulty`
 //! - Block found status is encoded in the message type (not a field)
 
-use binary_sv2::{self, B0255, CompressedPubKey, Deserialize, Serialize, U256};
+use binary_sv2::{self, CompressedPubKey, Deserialize, Serialize, B0255, U256};
 use core::fmt;
 
 /// Custom extension type for ehash messages.
@@ -57,6 +58,10 @@ pub const CHANNEL_BIT_MINT_CONNECTION_SETUP: bool = false;
 /// Size of ShareReport/BlockFoundReport on the wire (73 bytes).
 /// 33 (pubkey) + 32 (share_hash) + 8 (difficulty_ratio as f64)
 pub const SHARE_REPORT_SIZE: usize = 73;
+
+/// Size of ChainTipUpdate on the wire (44 bytes).
+/// 32 (prev_hash) + 8 (height) + 4 (n_bits)
+pub const CHAIN_TIP_UPDATE_SIZE: usize = 44;
 
 /// Share report sent from JDC to ehash-mint.
 ///
@@ -347,6 +352,7 @@ impl fmt::Display for RegisterChannelPubkey<'_> {
 /// 1. Track block confirmations for keysets in CALCULATING state
 /// 2. Detect block orphans (reorgs) for orphan bucketing
 /// 3. Trigger keyset state transitions when confirmations are reached
+/// 4. Detect difficulty retargets (via `n_bits`) for keyset epoch separation
 ///
 /// # Wire Format
 /// ```text
@@ -354,28 +360,58 @@ impl fmt::Display for RegisterChannelPubkey<'_> {
 /// | Field             | Bytes  | Description                              |
 /// +-------------------+--------+------------------------------------------+
 /// | prev_hash         | 32     | Previous block hash (new chain tip)      |
-/// | height            | 8      | Current block height (little-endian u64) |
+/// | height            | 8      | Absolute block height (little-endian u64)|
+/// | n_bits            | 4      | Compact target of the new tip (nBits)    |
 /// +-------------------+--------+------------------------------------------+
-/// | Total             | 40     |                                          |
+/// | Total             | 44     |                                          |
 /// +-------------------+--------+------------------------------------------+
 /// ```
+///
+/// `height` is the **absolute** Bitcoin block height, derived from the BIP34
+/// height commitment in the template's `coinbase_prefix`. A value of 0 means
+/// the height could not be determined (see `HEIGHT_UNKNOWN`).
+///
+/// `n_bits` is forwarded verbatim from `SetNewPrevHash.n_bits`. It is the
+/// ground truth for which difficulty epoch a share belongs to: when it changes,
+/// the network retargeted and the mint must rotate keysets so shares from
+/// different epochs never share a payout pool.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ChainTipUpdate<'decoder> {
     /// Previous block hash (32 bytes).
     /// This is the hash of the block that is now the chain tip.
     pub prev_hash: U256<'decoder>,
-    /// Current block height.
+    /// Absolute Bitcoin block height of the new tip.
+    /// `HEIGHT_UNKNOWN` (0) if it could not be derived.
     pub height: u64,
+    /// Compact target (nBits) of the new tip, from `SetNewPrevHash.n_bits`.
+    pub n_bits: u32,
 }
+
+/// Sentinel `height` meaning "absolute height could not be determined".
+///
+/// Real chain tips are never at height 0 (that is the genesis block, which no
+/// miner works on top of via `SetNewPrevHash`), so 0 is unambiguous. The mint
+/// must not treat this as a real height — see `ChainTipUpdate::has_height`.
+pub const HEIGHT_UNKNOWN: u64 = 0;
 
 impl<'a> ChainTipUpdate<'a> {
     /// Create a new ChainTipUpdate message.
     ///
     /// # Arguments
     /// * `prev_hash` - The previous block hash (new chain tip)
-    /// * `height` - The current block height
-    pub fn new(prev_hash: U256<'a>, height: u64) -> Self {
-        Self { prev_hash, height }
+    /// * `height` - Absolute block height, or `HEIGHT_UNKNOWN` if unavailable
+    /// * `n_bits` - Compact target of the new tip
+    pub fn new(prev_hash: U256<'a>, height: u64, n_bits: u32) -> Self {
+        Self {
+            prev_hash,
+            height,
+            n_bits,
+        }
+    }
+
+    /// Whether this update carries a usable absolute block height.
+    pub fn has_height(&self) -> bool {
+        self.height != HEIGHT_UNKNOWN
     }
 
     /// Get the prev_hash bytes as a slice.
@@ -415,8 +451,8 @@ impl fmt::Display for ChainTipUpdate<'_> {
 
         write!(
             f,
-            "ChainTipUpdate(height={}, prev_hash={}...)",
-            self.height, hash_hex
+            "ChainTipUpdate(height={}, n_bits=0x{:08x}, prev_hash={}...)",
+            self.height, self.n_bits, hash_hex
         )
     }
 }

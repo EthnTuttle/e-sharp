@@ -584,6 +584,23 @@ pub struct EhashMintConfig {
     /// without needing 100 actual ChainTipUpdates (which requires many real blocks).
     #[serde(default)]
     pub coinbase_maturity_blocks: Option<u64>,
+
+    /// Override difficulty-retarget keyset rotation (None = mint default of enabled).
+    #[serde(default)]
+    pub retarget_detection_enabled: Option<bool>,
+
+    /// Override the epoch-boundary requirement for retarget detection
+    /// (None = mint default of required).
+    ///
+    /// Regtest has `powNoRetargeting`, so nBits never changes and this never fires.
+    /// Set to `false` in a test that fakes a retarget off a 2016-block boundary.
+    #[serde(default)]
+    pub retarget_require_epoch_boundary: Option<bool>,
+
+    /// Override the chain-tip RPC poll interval in seconds (None = mint default of 600).
+    /// Set to a small value in tests so a retarget is detected promptly.
+    #[serde(default)]
+    pub retarget_poll_interval_secs: Option<u64>,
 }
 
 impl Default for EhashMintConfig {
@@ -598,6 +615,9 @@ impl Default for EhashMintConfig {
             melting_expiry_blocks: None,
             state_check_interval_secs: None,
             coinbase_maturity_blocks: None,
+            retarget_detection_enabled: None,
+            retarget_require_epoch_boundary: None,
+            retarget_poll_interval_secs: None,
         }
     }
 }

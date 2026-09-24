@@ -160,9 +160,6 @@ Zero-amount payments are ignored. Any non-zero payment triggers rotation.
 
 ### DifficultyRetarget
 
-Detected via `ChainTipUpdate` every 2016 blocks (Bitcoin difficulty adjustment
-boundary).
-
 ```rust
 DifficultyRetarget {
     height: u64,            // height at which retarget occurred
@@ -173,10 +170,58 @@ DifficultyRetarget {
 
 This trigger rotates active keysets but does **not** introduce new sats. The
 outgoing keysets carry their issued ehash forward via bucketing with the next
-block-found or LN-payment trigger that reaches Melting. The purpose is to
-prevent mixing difficulty epochs in the same keyset -- since tranche boundaries
-are relative to network difficulty, a retarget changes what ratio a given share
-would produce, and tokens from different epochs should not share a payout pool.
+block-found or LN-payment trigger that reaches Melting.
+
+#### Why epoch separation matters
+
+Issuance itself is difficulty-invariant: JDC recomputes `difficulty_ratio` against
+the live network target for every share, and tranche bands are defined in ratio
+space, so they rescale automatically at a retarget. A miner's share lands in the
+same tranche before and after.
+
+Redemption is not invariant. Every keyset in a payout round divides one sat pool by
+weighted issued ehash, so a keyset spanning a retarget would pay pre- and
+post-retarget shares at the same rate — even though a `difficulty_ratio` of 1.0
+after a +5% retarget represents 5% more absolute work than the same ratio before
+it. Separating the epochs is what keeps the split fair.
+
+#### Detection
+
+Two independent sources feed detection, and both are idempotent:
+
+1. **`ChainTipUpdate.n_bits`** from JDC, taken from `SetNewPrevHash`.
+2. **Bitcoin RPC polling** — `getblockchaininfo` + `getblockheader` every
+   `retarget_poll_interval_secs`. This is the backstop that makes epoch separation
+   work in pool mode, with no JDC connected, or against a JDC build predating the
+   `n_bits` field.
+
+A retarget is a change in nBits against the **persisted** last-observed epoch
+(`ehash_chain_epoch`, one row). Persistence is what stops a mint restart from
+re-detecting a phantom retarget. Three guards suppress spurious rotations:
+
+| Condition | Behaviour |
+|-----------|-----------|
+| No stored epoch (first observation ever) | Record the epoch, do not rotate — there are no earlier-epoch shares to protect |
+| nBits unchanged | Same epoch, no action |
+| `height % 2016 != 0` and `retarget_require_epoch_boundary` | Not a retarget. Mainnet and signet only change difficulty on boundaries; testnet3's min-difficulty rule flaps nBits between ordinary blocks, and honouring that would rotate keysets every few minutes |
+
+The new epoch is persisted **before** rotating. A crash in between therefore misses
+one rotation rather than replaying it — strictly the safer failure.
+
+#### Rotation
+
+For each active keyset, in tranche order:
+
+1. Skip it if `total_issued_ehash == 0`. An empty keyset has no shares to protect,
+   and rotating it would strand a dead keyset in the bucket and burn a CDK rotation.
+2. Transition Active → Calculating with the `DifficultyRetarget` trigger.
+3. Add it to the orphan bucket for its tranche.
+4. Rotate a fresh CDK keyset in as Active for that tranche.
+
+A retarget keyset is thus simultaneously Calculating *and* bucketed, but it is paid
+exactly once: `check_confirmations` matures only `BlockFound` triggers, so the
+bucket is its only route to a payout, and `distribute_payout` dedups its claimant
+list.
 
 ## Payout Calculation
 
@@ -215,6 +260,29 @@ For a 2% fee on a 1,000,000 sat coinbase with two tranches:
 If zero ehash was issued against a tranche keyset (edge case), its ratio is
 0.0 and no redemption is possible. Its pool share is redistributed to other
 tranches.
+
+### Disjointness invariant
+
+One payout event yields exactly one sat pool, and every claimant gets a
+**disjoint** slice of it. `Σ available_sats` over all keysets written by a single
+payout is at most the post-fee pool.
+
+This is a fund-safety property, not bookkeeping. `try_record_redemption` gates a
+melt on `(available_sats - paid_out_sats) >= amount` **per keyset row**, so if two
+rows each carried the full pool as their `available_sats`, each could pay it out in
+full and the mint would owe N× the sats it holds. Consequently:
+
+- All claimants for one payout are distributed in a **single**
+  `distribute_payout(&claimant_ids, payout_sats)` call — never once per keyset with
+  the same amount.
+- `distribute_payout` dedups its claimant list, so a keyset appearing in both the
+  trigger cohort and the bucket receives one slice.
+- Each row's `total_ehash` is its **own** issuance, matching its own slice, so
+  `available_sats / total_ehash` equals the stored ratio and expiry reports correct
+  unredeemed figures.
+
+`bucketed_keysets` on a Melting row lists the other claimants for display in melt
+quotes; it does not affect what backs the row.
 
 ## Orphan Handling
 
@@ -301,11 +369,16 @@ All fields of `KeysetLifecycleConfig` with types and defaults:
 | `default_min_melt_sats` | `u64` | `1,000` | Minimum redemption amount per melt operation |
 | `state_check_interval_secs` | `u64` | `60` | Background maintenance loop interval |
 | `mock_coinbase_sats` | `Option<u64>` | `None` | Override coinbase value for dev/testing (bypasses RPC) |
+| `retarget_detection_enabled` | `bool` | `true` | Rotate keysets forward on a difficulty retarget |
+| `retarget_require_epoch_boundary` | `bool` | `true` | Only treat an nBits change as a retarget at `height % 2016 == 0`. Set `false` only on testnet3, where the min-difficulty rule flaps nBits between ordinary blocks |
+| `retarget_poll_interval_secs` | `u64` | `600` | Chain-tip poll interval for the Bitcoin RPC retarget backstop. Ignored without `[bitcoin_rpc]` |
 
 Helper methods on `KeysetLifecycleConfig`:
 - `calculate_fee_sats(total_sats)` -- fee amount (truncated)
 - `calculate_available_sats(total_sats)` -- after fee deduction
 - `calculate_ratio(total_sats, total_ehash)` -- returns `(ratio, available_sats)`
+- `calculate_weighted_ratios(total_sats, tranche_issuances, tranche_weights)` --
+  the single-pool weighted split; returns `(ratio, available_sats)` per claimant
 
 ## Maintenance
 
@@ -326,3 +399,36 @@ Each maintenance cycle:
 
 The maintenance report returns counts of expired keysets and pruned chain
 tips for observability.
+
+A separate task polls the chain tip every `retarget_poll_interval_secs` when
+`[bitcoin_rpc]` is configured, feeding the result through the same
+`record_chain_tip` path an Sv2 `ChainTipUpdate` takes. Bitcoin RPC is a blocking
+client, so every call runs on `spawn_blocking` rather than stalling a runtime
+worker for the RPC timeout.
+
+## Persistence
+
+Lifecycle state lives in SQLite alongside the mint database:
+
+| Table | Contents |
+|-------|----------|
+| `ehash_keyset_lifecycle` | One row per keyset: state, tranche index, issuance, payout figures |
+| `ehash_orphan_bucket` | Keysets awaiting the next payout, per tranche |
+| `ehash_chain_tips` | `(height, prev_hash, n_bits)` — recent tips; pruned to the last 200 |
+| `ehash_chain_epoch` | Single row (`id = 1`): last observed nBits, the height it was seen at, and a timestamp |
+
+`ehash_chain_tips.n_bits` is nullable so "we never learned this tip's nBits" stays
+distinguishable from a real value, and an upsert never overwrites a known nBits
+with NULL.
+
+### Height space
+
+The recorded tip height is the mint's expiry clock, and it must stay in one space.
+An earlier JDC reported a local counter (0, 1, 2, …) rather than the absolute BIP34
+height; a mint carrying counter-space tips that suddenly accepted a real mainnet
+height would see `blocks_elapsed` jump by ~900,000 and expire every Melting keyset
+on the spot, permanently forfeiting user tokens.
+
+`record_chain_tip` therefore rejects a forward jump larger than 2016 blocks, logging
+loudly. Equal or lower heights (re-sends, reorgs, late messages) are always accepted.
+To adopt a new height space, an operator clears `ehash_chain_tips` deliberately.

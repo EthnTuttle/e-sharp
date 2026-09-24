@@ -35,7 +35,7 @@ JDC                              ehash-mint
 | 0x00 | ShareReport | JDC → Mint | 73 bytes | Regular share submission |
 | 0x01 | BlockFoundReport | JDC → Mint | 73 bytes | Share that found a block |
 | 0x02 | RegisterChannelPubkey | JDC → Mint | 37 bytes | Associate hpub with a channel |
-| 0x03 | ChainTipUpdate | JDC → Mint | 40 bytes | New chain tip notification |
+| 0x03 | ChainTipUpdate | JDC → Mint | 44 bytes | New chain tip notification |
 | 0x04 | MintConnectionSetup | Mint → JDC | variable | Coinbase scriptPubKey for solo mining |
 
 ## ShareReport (0x00)
@@ -139,11 +139,30 @@ Sent by JDC when it receives a `SetNewPrevHash` message from the Template Provid
 | Field             | Bytes  | Description                              |
 +-------------------+--------+------------------------------------------+
 | prev_hash         | 32     | Previous block hash (new chain tip)      |
-| height            | 8      | Current block height (little-endian u64) |
+| height            | 8      | Absolute block height (little-endian u64)|
+| n_bits            | 4      | Compact target of the tip (LE u32)       |
 +-------------------+--------+------------------------------------------+
-| Total             | 40     |                                          |
+| Total             | 44     |                                          |
 +-------------------+--------+------------------------------------------+
 ```
+
+#### `height`
+
+The **absolute** Bitcoin block height of the new tip, not a relative counter. JDC
+derives it by decoding the BIP34 commitment from the leading bytes of the
+template's coinbase scriptSig (`NewTemplate.coinbase_prefix`) and subtracting one:
+the template's height is the block being mined, so the tip is one below it.
+
+`0` is the sentinel for "could not derive a height" (`HEIGHT_UNKNOWN`; block 0 is
+the genesis block, which no template will ever build on). The mint records such a
+tip but drives no height-based logic from it, since confirmation counts and expiry
+windows would both be meaningless.
+
+#### `n_bits`
+
+The compact target (nBits) of the new tip, taken verbatim from
+`SetNewPrevHash.n_bits`. `0` means the sender did not supply one — it is not a
+valid compact target, so it is unambiguous as a sentinel.
 
 ### Usage
 
@@ -151,6 +170,16 @@ The mint uses ChainTipUpdate for:
 
 1. **Confirmation counting**: Track blocks since a block was found to determine coinbase maturity (100 blocks)
 2. **Orphan detection**: Compare expected `prev_hash` against canonical chain via Bitcoin RPC
+3. **Difficulty-epoch separation**: A change in `n_bits` on a 2016-block boundary is
+   a retarget. The mint rotates every active keyset forward so that shares from
+   different difficulty epochs never share a payout pool — a `difficulty_ratio` of
+   1.0 represents different absolute work either side of a retarget. See
+   [keyset-lifecycle.md](keyset-lifecycle.md).
+
+The mint also polls its own Bitcoin RPC for the tip (`retarget_poll_interval_secs`),
+so retarget detection still works when no JDC is connected or when the connected JDC
+predates the `n_bits` field. The two sources are idempotent: a duplicate tip is
+absorbed by the height upsert and the unchanged-nBits guard.
 
 ### Usage Note
 

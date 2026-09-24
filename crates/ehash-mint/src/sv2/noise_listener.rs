@@ -24,16 +24,18 @@
 use crate::config::Sv2Config;
 use crate::error::{Error, Result};
 use crate::ldk;
-use crate::sv2::listener::{BlockFoundEvent, ChainTipUpdateEvent, ShareReportData, ShareReportEvent};
+use crate::sv2::listener::{
+    BlockFoundEvent, ChainTipUpdateEvent, ShareReportData, ShareReportEvent,
+};
 use crate::sv2::EhashMessage;
 
 use async_channel::Sender;
+use binary_sv2::B0255;
 use cdk_ldk_node::CdkLdkNode;
 use codec_sv2::{
     HandshakeRole, NoiseEncoder, StandardEitherFrame, StandardNoiseDecoder, StandardSv2Frame, State,
 };
-use binary_sv2::B0255;
-use ehash_sv2::{MintConnectionSetup, MSG_TYPE_MINT_CONNECTION_SETUP, EHASH_EXTENSION_TYPE};
+use ehash_sv2::{MintConnectionSetup, EHASH_EXTENSION_TYPE, MSG_TYPE_MINT_CONNECTION_SETUP};
 use framing_sv2::framing::{HandShakeFrame, Sv2Frame};
 use noise_sv2::{Responder, ELLSWIFT_ENCODING_SIZE};
 use std::convert::TryInto;
@@ -41,7 +43,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tracing::{debug, error, info, warn};
 
@@ -161,7 +163,10 @@ impl NoiseSv2Listener {
         info!("Starting Noise Sv2 listener at {}", listen_addr);
 
         let listener = TcpListener::bind(&listen_addr).await.map_err(|e| {
-            error!("Failed to bind Noise Sv2 listener at {}: {}", listen_addr, e);
+            error!(
+                "Failed to bind Noise Sv2 listener at {}: {}",
+                listen_addr, e
+            );
             Error::Io(e)
         })?;
 
@@ -366,9 +371,9 @@ where
                         debug!(connection_id, "Received initiator handshake message");
 
                         // Convert to handshake frame
-                        let handshake_frame: HandShakeFrame = frame
-                            .try_into()
-                            .map_err(|_| Error::NoiseHandshake("Invalid handshake frame".to_string()))?;
+                        let handshake_frame: HandShakeFrame = frame.try_into().map_err(|_| {
+                            Error::NoiseHandshake("Invalid handshake frame".to_string())
+                        })?;
 
                         // Extract the ElligatorSwift-encoded ephemeral public key
                         let payload: [u8; ELLSWIFT_ENCODING_SIZE] = handshake_frame
@@ -383,9 +388,10 @@ where
                             })?;
 
                         // Process step_1: generate response and transition to transport state
-                        let (response_frame, transport_state) = state
-                            .step_1(payload)
-                            .map_err(|e| Error::NoiseHandshake(format!("Noise step_1 failed: {:?}", e)))?;
+                        let (response_frame, transport_state) =
+                            state.step_1(payload).map_err(|e| {
+                                Error::NoiseHandshake(format!("Noise step_1 failed: {:?}", e))
+                            })?;
 
                         // Send response to initiator
                         let response_bytes = response_frame.get_payload_when_handshaking();
@@ -402,7 +408,11 @@ where
                         return Ok(Some(transport_state));
                     }
                     Err(codec_sv2::Error::MissingBytes(n)) => {
-                        debug!(connection_id, missing_bytes = n, "Need more handshake bytes");
+                        debug!(
+                            connection_id,
+                            missing_bytes = n,
+                            "Need more handshake bytes"
+                        );
                         // Continue reading
                     }
                     Err(e) => {
@@ -415,16 +425,20 @@ where
             }
         };
 
-        match tokio::time::timeout(Duration::from_secs(handshake_timeout_secs), handshake_fut).await {
+        match tokio::time::timeout(Duration::from_secs(handshake_timeout_secs), handshake_fut).await
+        {
             Ok(Ok(Some(ts))) => ts,
-            Ok(Ok(None)) => return Ok(()),  // Clean shutdown or peer disconnected
+            Ok(Ok(None)) => return Ok(()), // Clean shutdown or peer disconnected
             Ok(Err(e)) => return Err(e),
             Err(_) => return Err(Error::NoiseHandshake("Handshake timed out".to_string())),
         }
     };
     state = transport_state;
 
-    info!(connection_id, "Noise handshake complete, entering transport mode");
+    info!(
+        connection_id,
+        "Noise handshake complete, entering transport mode"
+    );
     ehash_log!("ehash.handshake.complete",
         "connection_id": connection_id
     );
@@ -441,33 +455,24 @@ where
                         let setup_msg = MintConnectionSetup::new(b0255);
                         let message: EhashMessage<'static> = setup_msg.into_static().into();
                         let mut encoder = NoiseEncoder::<EhashMessage<'static>>::new();
-                        let frame: Sv2Frame<EhashMessage<'static>, _> =
-                            Sv2Frame::from_message(
-                                message,
-                                MSG_TYPE_MINT_CONNECTION_SETUP,
-                                EHASH_EXTENSION_TYPE,
-                                false,
-                            )
-                            .ok_or_else(|| {
-                                Error::Sv2Protocol(
-                                    "MintConnectionSetup frame too large".to_string(),
-                                )
-                            })?;
-                        let buf = encoder
-                            .encode(frame.into(), &mut state)
-                            .map_err(|e| {
-                                Error::Sv2Protocol(format!(
-                                    "Failed to encode MintConnectionSetup: {:?}",
-                                    e
-                                ))
-                            })?;
+                        let frame: Sv2Frame<EhashMessage<'static>, _> = Sv2Frame::from_message(
+                            message,
+                            MSG_TYPE_MINT_CONNECTION_SETUP,
+                            EHASH_EXTENSION_TYPE,
+                            false,
+                        )
+                        .ok_or_else(|| {
+                            Error::Sv2Protocol("MintConnectionSetup frame too large".to_string())
+                        })?;
+                        let buf = encoder.encode(frame.into(), &mut state).map_err(|e| {
+                            Error::Sv2Protocol(format!(
+                                "Failed to encode MintConnectionSetup: {:?}",
+                                e
+                            ))
+                        })?;
                         writer.write_all(buf.as_ref()).await.map_err(Error::Io)?;
                         writer.flush().await.map_err(Error::Io)?;
-                        info!(
-                            connection_id,
-                            script_len,
-                            "Sent MintConnectionSetup to JDC"
-                        );
+                        info!(connection_id, script_len, "Sent MintConnectionSetup to JDC");
                         ehash_log!("ehash.setup.sent",
                             "connection_id": connection_id,
                             "script_len": script_len
@@ -553,7 +558,9 @@ where
                     block_found_tx.as_ref(),
                     chain_tip_tx.as_ref(),
                     min_difficulty_ratio,
-                ).await {
+                )
+                .await
+                {
                     warn!(connection_id, error = %e, "Failed to process frame");
                     // Continue processing other frames
                 }
@@ -597,12 +604,7 @@ async fn process_frame(
     let msg_type = header.msg_type();
     let ext_type = header.ext_type();
 
-    debug!(
-        connection_id,
-        msg_type,
-        ext_type,
-        "Processing Sv2 frame"
-    );
+    debug!(connection_id, msg_type, ext_type, "Processing Sv2 frame");
 
     // Parse payload into EhashMessage
     let mut payload_bytes = sv2_frame.payload().to_vec();
@@ -686,12 +688,14 @@ async fn process_frame(
             info!(
                 connection_id,
                 height = update.height,
+                n_bits = format_args!("0x{:08x}", update.n_bits),
                 prev_hash = %prev_hash_hex,
                 "Received ChainTipUpdate"
             );
             ehash_log!("ehash.chain_tip.received",
                 "connection_id": connection_id,
                 "height": update.height,
+                "n_bits": update.n_bits,
                 "prev_hash": prev_hash_hex
             );
 
@@ -701,12 +705,16 @@ async fn process_frame(
                     connection_id,
                     prev_hash: update.prev_hash_array(),
                     height: update.height,
+                    n_bits: update.n_bits,
                 };
 
                 if let Err(e) = ct_tx.send(event).await {
                     warn!(connection_id, error = %e, "Failed to send chain tip update event");
                 } else {
-                    debug!(connection_id, "Chain tip update event sent to keyset manager");
+                    debug!(
+                        connection_id,
+                        "Chain tip update event sent to keyset manager"
+                    );
                 }
             }
 
@@ -753,10 +761,7 @@ async fn process_frame(
         report: report_data.clone(),
     };
 
-    share_tx
-        .send(event)
-        .await
-        .map_err(|_| Error::ChannelSend)?;
+    share_tx.send(event).await.map_err(|_| Error::ChannelSend)?;
 
     ehash_log!("ehash.report.processed",
         "connection_id": connection_id,

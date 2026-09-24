@@ -63,7 +63,9 @@ to the Bitcoin network without a pool intermediary.
   Template Provider pays JDC's address
 - **`BlockFoundReport`** sent when a miner's share meets network difficulty
 - **`ChainTipUpdate`** forwarded on every `SetNewPrevHash` from the Template
-  Provider, enabling the mint to track confirmations and detect orphans
+  Provider, carrying the tip's `prev_hash`, absolute BIP34 height and `n_bits` —
+  enabling the mint to track confirmations, detect orphans, and rotate keysets at a
+  difficulty retarget so epochs stay separated
 - **Coinbase maturity**: keyset enters MELTING only after 100 confirmations
 - **Orphan detection**: mint compares expected `prev_hash` chain; falls back to
   Bitcoin RPC `getblock` for verification
@@ -178,6 +180,9 @@ coinbase_maturity_blocks = 100
 melting_expiry_blocks = 1209600      # 2 weeks
 mint_fee_percent = 2.0
 state_check_interval_secs = 60
+retarget_detection_enabled = true    # epoch separation on difficulty retarget
+retarget_require_epoch_boundary = true
+retarget_poll_interval_secs = 600
 
 [bitcoin_rpc]                        # Optional in pool mode
 host = "127.0.0.1"

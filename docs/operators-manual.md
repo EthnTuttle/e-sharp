@@ -183,7 +183,7 @@ The canonical configuration reference is `crates/ehash-mint/example.config.toml`
 
 **`[ldk]`** — Enables Lightning melt payouts. Without LDK, the mint can issue tokens but cannot settle them to sats. `fee_percent` is the LN routing fee budget. `storage_dir` is the highest-risk data directory (see Backups).
 
-**`[keyset]`** — State machine parameters. `melting_expiry_blocks` (2016 = ~2 weeks) controls how long miners have to redeem. `coinbase_maturity_blocks` (100) is Bitcoin consensus. `state_check_interval_secs` controls how frequently the mint checks for state transitions.
+**`[keyset]`** — State machine parameters. `melting_expiry_blocks` (2016 = ~2 weeks) controls how long miners have to redeem. `coinbase_maturity_blocks` (100) is Bitcoin consensus. `state_check_interval_secs` controls how frequently the mint checks for state transitions. `retarget_detection_enabled` (default true) rotates keysets forward at each difficulty retarget so pre- and post-retarget shares never share a payout pool; leave `retarget_require_epoch_boundary = true` on mainnet, and `retarget_poll_interval_secs` (600) is how often the mint polls `[bitcoin_rpc]` for the tip as a backstop when no JDC is connected.
 
 **`[[tranches]]`** — Difficulty bands for share classification. See [Tranche Configuration](#10-tranche-configuration).
 

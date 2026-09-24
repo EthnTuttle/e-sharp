@@ -89,9 +89,12 @@ pub use keyset::{
     PayoutTrigger,
 };
 pub use ldk::{Bolt12OfferInfo, Bolt12State};
-pub use mint::{calculate_ehash_amount, TrancheIssuance, EhashCdkMint, QuoteManager, QuoteRecord, EHASH_PAYMENT_METHOD, ehash_unit};
-pub use mint::epoch::{ShareEpochAccumulator, EpochFlush};
+pub use mint::epoch::{EpochFlush, ShareEpochAccumulator};
 use mint::quote::ShareAccepted;
+pub use mint::{
+    calculate_ehash_amount, ehash_unit, EhashCdkMint, QuoteManager, QuoteRecord, TrancheIssuance,
+    EHASH_PAYMENT_METHOD,
+};
 pub use sv2::{BlockFoundEvent, NoiseSv2Listener, ShareReport, Sv2Listener};
 
 use std::sync::Arc;
@@ -117,8 +120,11 @@ impl EhashMintDaemon {
     /// # Panics
     /// Panics if the authority keys in the config are invalid.
     pub fn new(settings: Settings) -> Self {
-        let quote_manager = Arc::new(QuoteManager::new(settings.mint.clone(), settings.tranches.clone()));
-        
+        let quote_manager = Arc::new(QuoteManager::new(
+            settings.mint.clone(),
+            settings.tranches.clone(),
+        ));
+
         // Parse authority keys from config
         let authority_public_key = settings
             .sv2
@@ -128,7 +134,7 @@ impl EhashMintDaemon {
             .sv2
             .authority_secret_key_bytes()
             .expect("Invalid authority secret key in config");
-        
+
         let noise_listener = Arc::new(NoiseSv2Listener::new(
             settings.sv2.clone(),
             authority_public_key,
@@ -140,7 +146,7 @@ impl EhashMintDaemon {
             KeysetStore::new(settings.database.path.clone())
                 .unwrap_or_else(|e| panic!("Failed to open keyset store: {e}")),
         );
-        
+
         // Create Bitcoin RPC client if configured (enables orphan detection)
         let keyset_manager = if let Some(ref rpc_config) = settings.bitcoin_rpc {
             match bitcoin::BitcoinRpcClient::new(rpc_config) {
@@ -192,28 +198,51 @@ impl EhashMintDaemon {
     /// and share processing loop. Returns when shutdown is signaled or a fatal error occurs.
     pub async fn run(self) -> Result<()> {
         info!("Starting ehash-mint daemon");
-        info!("Sv2 listener: {}:{}", self.settings.sv2.listen_host, self.settings.sv2.listen_port);
-        info!("HTTP API: {}:{}", self.settings.mint.listen_host, self.settings.mint.listen_port);
+        info!(
+            "Sv2 listener: {}:{}",
+            self.settings.sv2.listen_host, self.settings.sv2.listen_port
+        );
+        info!(
+            "HTTP API: {}:{}",
+            self.settings.mint.listen_host, self.settings.mint.listen_port
+        );
         info!("Database: {:?}", self.settings.database.path);
         info!("Base reward: {} ehash", self.settings.mint.base_reward);
-        info!("Block bonus: {}x", self.settings.mint.block_bonus_multiplier);
-        info!("Coinbase maturity: {} blocks", self.settings.keyset.coinbase_maturity_blocks);
+        info!(
+            "Block bonus: {}x",
+            self.settings.mint.block_bonus_multiplier
+        );
+        info!(
+            "Coinbase maturity: {} blocks",
+            self.settings.keyset.coinbase_maturity_blocks
+        );
         info!("Mint fee: {}%", self.settings.keyset.mint_fee_percent);
 
         // Initialize CDK mint for HTTP API and share processing
-        let seed = self.settings.mint.seed_bytes(&self.settings.sv2)
-            .map_err(|e| crate::Error::InvalidConfig(format!("Failed to derive mint seed: {}", e)))?;
-        
-        let cdk_mint = Arc::new(EhashCdkMint::new(
-            self.settings.mint.clone(),
-            self.settings.database.path.clone(),
-            seed,
-        ).await?);
+        let seed = self
+            .settings
+            .mint
+            .seed_bytes(&self.settings.sv2)
+            .map_err(|e| {
+                crate::Error::InvalidConfig(format!("Failed to derive mint seed: {}", e))
+            })?;
+
+        let cdk_mint = Arc::new(
+            EhashCdkMint::new(
+                self.settings.mint.clone(),
+                self.settings.database.path.clone(),
+                seed,
+            )
+            .await?,
+        );
 
         // Wire up the keyset manager into the melt processor now that both exist.
         // The processor was registered with CDK builder in EhashCdkMint::new() (new_uninit),
         // so CDK's payment_processors map already has the entry — we just need to populate it.
-        cdk_mint.melt_payment().set_keyset_manager(Arc::clone(&self.keyset_manager)).await;
+        cdk_mint
+            .melt_payment()
+            .set_keyset_manager(Arc::clone(&self.keyset_manager))
+            .await;
 
         info!("CDK mint initialized: {}", cdk_mint.info().0);
 
@@ -224,14 +253,11 @@ impl EhashMintDaemon {
         let cdk_mint_for_rotate = Arc::clone(&cdk_mint);
         let rotate_callback: keyset::RotateCallback = Box::new(move || {
             let cdk_mint = Arc::clone(&cdk_mint_for_rotate);
-            Box::pin(async move {
-                cdk_mint
-                    .rotate_keyset()
-                    .await
-                    .map_err(|e| e.to_string())
-            })
+            Box::pin(async move { cdk_mint.rotate_keyset().await.map_err(|e| e.to_string()) })
         });
-        self.keyset_manager.set_rotate_callback(rotate_callback).await;
+        self.keyset_manager
+            .set_rotate_callback(rotate_callback)
+            .await;
         info!("Keyset rotate callback configured");
 
         // Initialize keyset lifecycle — one active keyset per tranche.
@@ -239,14 +265,19 @@ impl EhashMintDaemon {
         let active_keysets = cdk_mint.mint().get_active_keysets();
         if let Some(keyset_id) = active_keysets.values().next() {
             let keyset_id_str = keyset_id.to_string();
-            if let Err(e) = self.keyset_manager.initialize_active_keysets(keyset_id_str.clone()).await {
+            if let Err(e) = self
+                .keyset_manager
+                .initialize_active_keysets(keyset_id_str.clone())
+                .await
+            {
                 warn!(keyset_id = %keyset_id_str, error = %e, "Failed to initialize keyset lifecycles");
             } else {
                 info!(keyset_id = %keyset_id_str, "Keyset lifecycles initialized (one per tranche)");
 
                 // Re-activate all tranche keyset IDs in CDK's database.
                 let all_active = self.keyset_manager.store().get_all_active().await;
-                let keyset_ids: Vec<String> = all_active.iter().map(|lc| lc.keyset_id.clone()).collect();
+                let keyset_ids: Vec<String> =
+                    all_active.iter().map(|lc| lc.keyset_id.clone()).collect();
                 if let Err(e) = cdk_mint.activate_all_keysets(&keyset_ids).await {
                     warn!(error = %e, "Failed to re-activate tranche keysets in CDK");
                 }
@@ -255,90 +286,105 @@ impl EhashMintDaemon {
 
         // Initialize LDK Lightning node if configured
         let bolt12_state = Bolt12State::new();
-        let ldk_node: Option<std::sync::Arc<cdk_ldk_node::CdkLdkNode>> = 
-            if let (Some(ldk_config), Some(rpc_config)) = 
-                (self.settings.ldk.as_ref().filter(|c| c.enabled), self.settings.bitcoin_rpc.as_ref()) 
+        let ldk_node: Option<std::sync::Arc<cdk_ldk_node::CdkLdkNode>> = if let (
+            Some(ldk_config),
+            Some(rpc_config),
+        ) = (
+            self.settings.ldk.as_ref().filter(|c| c.enabled),
+            self.settings.bitcoin_rpc.as_ref(),
+        ) {
+            info!(
+                network = %ldk_config.network,
+                listen_addr = %format!("{}:{}", ldk_config.listen_host, ldk_config.listen_port),
+                "Initializing LDK Lightning node"
+            );
+
             {
-                info!(
-                    network = %ldk_config.network,
-                    listen_addr = %format!("{}:{}", ldk_config.listen_host, ldk_config.listen_port),
-                    "Initializing LDK Lightning node"
-                );
-                
-                {
-                    const MAX_LDK_ATTEMPTS: u32 = 3;
-                    const LDK_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
-                    let mut started: Option<std::sync::Arc<cdk_ldk_node::CdkLdkNode>> = None;
+                const MAX_LDK_ATTEMPTS: u32 = 3;
+                const LDK_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
+                let mut started: Option<std::sync::Arc<cdk_ldk_node::CdkLdkNode>> = None;
 
-                    for attempt in 1..=MAX_LDK_ATTEMPTS {
-                        let node = match ldk::create_ldk_node(ldk_config, rpc_config) {
-                            Ok(n) => n,
-                            Err(e) => {
-                                warn!(error = %e, attempt, "Failed to create LDK node");
-                                if attempt < MAX_LDK_ATTEMPTS {
-                                    info!("Retrying LDK startup in {}s...", LDK_RETRY_DELAY.as_secs());
-                                    tokio::time::sleep(LDK_RETRY_DELAY).await;
-                                }
-                                continue;
+                for attempt in 1..=MAX_LDK_ATTEMPTS {
+                    let node = match ldk::create_ldk_node(ldk_config, rpc_config) {
+                        Ok(n) => n,
+                        Err(e) => {
+                            warn!(error = %e, attempt, "Failed to create LDK node");
+                            if attempt < MAX_LDK_ATTEMPTS {
+                                info!("Retrying LDK startup in {}s...", LDK_RETRY_DELAY.as_secs());
+                                tokio::time::sleep(LDK_RETRY_DELAY).await;
                             }
-                        };
+                            continue;
+                        }
+                    };
 
-                        match ldk::start_ldk_node(node).await {
-                            Ok(node_arc) => {
-                                info!("LDK Lightning node started - melt payouts enabled");
-                                started = Some(node_arc);
-                                break;
-                            }
-                            Err(e) => {
-                                warn!(error = %e, attempt, "Failed to start LDK node");
-                                if attempt < MAX_LDK_ATTEMPTS {
-                                    info!("Retrying LDK startup in {}s... (fee estimates may not be ready yet)", LDK_RETRY_DELAY.as_secs());
-                                    tokio::time::sleep(LDK_RETRY_DELAY).await;
-                                }
+                    match ldk::start_ldk_node(node).await {
+                        Ok(node_arc) => {
+                            info!("LDK Lightning node started - melt payouts enabled");
+                            started = Some(node_arc);
+                            break;
+                        }
+                        Err(e) => {
+                            warn!(error = %e, attempt, "Failed to start LDK node");
+                            if attempt < MAX_LDK_ATTEMPTS {
+                                info!("Retrying LDK startup in {}s... (fee estimates may not be ready yet)", LDK_RETRY_DELAY.as_secs());
+                                tokio::time::sleep(LDK_RETRY_DELAY).await;
                             }
                         }
                     }
+                }
 
-                    if let Some(ref started_node) = started {
-                        match ldk::create_bolt12_offer(
-                            started_node,
-                            "ehash mint - fund miner payouts",
-                        ) {
-                            Ok(offer_info) => {
-                                info!(
-                                    offer = %offer_info.offer,
-                                    "BOLT12 offer created - any payment triggers keyset rotation"
-                                );
-                                bolt12_state.set_offer(offer_info).await;
-                            }
-                            Err(e) => {
-                                warn!(error = %e, "Failed to create BOLT12 offer at startup - will retry when a channel is available");
-                            }
+                if let Some(ref started_node) = started {
+                    match ldk::create_bolt12_offer(started_node, "ehash mint - fund miner payouts")
+                    {
+                        Ok(offer_info) => {
+                            info!(
+                                offer = %offer_info.offer,
+                                "BOLT12 offer created - any payment triggers keyset rotation"
+                            );
+                            bolt12_state.set_offer(offer_info).await;
                         }
-                    } else {
-                        return Err(Error::Ldk(format!(
-                            "LDK node failed to start after {} attempts — \
+                        Err(e) => {
+                            warn!(error = %e, "Failed to create BOLT12 offer at startup - will retry when a channel is available");
+                        }
+                    }
+                } else {
+                    return Err(Error::Ldk(format!(
+                        "LDK node failed to start after {} attempts — \
                              cannot provide coinbase script to JDC via MintConnectionSetup. \
                              Ensure Bitcoin Core RPC is reachable at {}",
-                            MAX_LDK_ATTEMPTS,
-                            rpc_config.url()
-                        )));
-                    }
+                        MAX_LDK_ATTEMPTS,
+                        rpc_config.url()
+                    )));
+                }
 
-                    started
-                }
+                started
+            }
+        } else {
+            if self
+                .settings
+                .ldk
+                .as_ref()
+                .map(|c| c.enabled)
+                .unwrap_or(false)
+            {
+                warn!("LDK enabled but Bitcoin RPC not configured - melt payouts disabled");
             } else {
-                if self.settings.ldk.as_ref().map(|c| c.enabled).unwrap_or(false) {
-                    warn!("LDK enabled but Bitcoin RPC not configured - melt payouts disabled");
-                } else {
-                    info!("LDK not configured - melt payouts disabled");
-                }
-                None
-            };
+                info!("LDK not configured - melt payouts disabled");
+            }
+            None
+        };
 
         // Set LN backend on the melt processor that was registered with CDK builder.
         if let Some(ref ldk) = ldk_node {
-            cdk_mint.melt_payment().set_ln_backend(std::sync::Arc::clone(ldk) as std::sync::Arc<dyn cdk_common::payment::MintPayment<Err = cdk_common::payment::Error> + Send + Sync>).await;
+            cdk_mint
+                .melt_payment()
+                .set_ln_backend(std::sync::Arc::clone(ldk)
+                    as std::sync::Arc<
+                        dyn cdk_common::payment::MintPayment<Err = cdk_common::payment::Error>
+                            + Send
+                            + Sync,
+                    >)
+                .await;
             info!("LDK backend connected to EhashMeltPayment processor");
         }
 
@@ -366,10 +412,19 @@ impl EhashMintDaemon {
                 min_sendable: lnurl_config.min_sendable_msat,
                 max_sendable: lnurl_config.max_sendable_msat,
                 comment_allowed: lnurl_config.comment_allowed,
-                invoices: std::sync::Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
+                invoices: std::sync::Arc::new(tokio::sync::RwLock::new(
+                    std::collections::HashMap::new(),
+                )),
             })
         } else {
-            if self.settings.lnurl.as_ref().map(|c| c.enabled).unwrap_or(false) && ldk_node.is_none() {
+            if self
+                .settings
+                .lnurl
+                .as_ref()
+                .map(|c| c.enabled)
+                .unwrap_or(false)
+                && ldk_node.is_none()
+            {
                 warn!("LNURL-pay enabled but LDK node not available - Lightning Address disabled");
             }
             None
@@ -380,7 +435,10 @@ impl EhashMintDaemon {
             if let Some(boltz_config) = self.settings.boltz.as_ref().filter(|c| c.enabled) {
                 match boltz::BoltzService::new(boltz_config, &self.settings.database.path) {
                     Ok(svc) => {
-                        info!("Boltz swap service enabled (network={})", boltz_config.network);
+                        info!(
+                            "Boltz swap service enabled (network={})",
+                            boltz_config.network
+                        );
                         Some(Arc::new(svc))
                     }
                     Err(e) => {
@@ -401,12 +459,18 @@ impl EhashMintDaemon {
         let iroh_info_state_setter = iroh_info_state.clone();
         #[cfg(feature = "iroh-transport")]
         let (iroh_split, iroh_pairing_state) = {
-            let config_dir = self.settings.database.path.parent()
+            let config_dir = self
+                .settings
+                .database
+                .path
+                .parent()
                 .unwrap_or(std::path::Path::new("."))
                 .to_path_buf();
             match iroh_rpc::start_iroh_endpoint(&config_dir).await {
                 Ok(endpoint) => {
-                    iroh_info_state_setter.set(endpoint.node_id().to_string()).await;
+                    iroh_info_state_setter
+                        .set(endpoint.node_id().to_string())
+                        .await;
                     let (ep, admission) = endpoint.into_parts();
                     let admission = Arc::new(tokio::sync::Mutex::new(admission));
                     let pairing_state = crate::http::IrohPairingState::new(
@@ -462,7 +526,15 @@ impl EhashMintDaemon {
         let listener = self.noise_listener.clone();
         let ldk_for_listener = ldk_node.clone();
         let listener_handle = tokio::spawn(async move {
-            if let Err(e) = listener.run(share_tx, Some(block_found_tx), Some(chain_tip_tx), ldk_for_listener).await {
+            if let Err(e) = listener
+                .run(
+                    share_tx,
+                    Some(block_found_tx),
+                    Some(chain_tip_tx),
+                    ldk_for_listener,
+                )
+                .await
+            {
                 error!("Noise Sv2 listener error: {}", e);
             }
         });
@@ -478,7 +550,12 @@ impl EhashMintDaemon {
         let keyset_manager_for_blocks = self.keyset_manager.clone();
         let cdk_mint_for_blocks = Arc::clone(&cdk_mint);
         let block_processor_handle = tokio::spawn(async move {
-            Self::process_block_found_events(block_found_rx, keyset_manager_for_blocks, cdk_mint_for_blocks).await;
+            Self::process_block_found_events(
+                block_found_rx,
+                keyset_manager_for_blocks,
+                cdk_mint_for_blocks,
+            )
+            .await;
         });
 
         // Start chain tip event processor
@@ -493,7 +570,12 @@ impl EhashMintDaemon {
             let keyset_manager_for_ln = Arc::clone(&self.keyset_manager);
             let cdk_mint_for_ln = Arc::clone(&cdk_mint);
             Some(tokio::spawn(async move {
-                Self::process_bolt12_payments(ldk_for_payments, keyset_manager_for_ln, cdk_mint_for_ln).await;
+                Self::process_bolt12_payments(
+                    ldk_for_payments,
+                    keyset_manager_for_ln,
+                    cdk_mint_for_ln,
+                )
+                .await;
             }))
         } else {
             None
@@ -508,7 +590,10 @@ impl EhashMintDaemon {
                     if bolt12_state_for_retry.get_offer().await.is_some() {
                         break; // Already have an offer
                     }
-                    match ldk::create_bolt12_offer(&ldk_for_offer, "ehash mint - fund miner payouts") {
+                    match ldk::create_bolt12_offer(
+                        &ldk_for_offer,
+                        "ehash mint - fund miner payouts",
+                    ) {
                         Ok(offer_info) => {
                             info!(
                                 offer = %offer_info.offer,
@@ -540,10 +625,14 @@ impl EhashMintDaemon {
 
                 // Build SV2 handler so Iroh connections can enter the Noise
                 // pipeline alongside TCP connections.
-                let authority_public_key = self.settings.sv2
+                let authority_public_key = self
+                    .settings
+                    .sv2
                     .authority_public_key_bytes()
                     .expect("Invalid authority public key");
-                let authority_secret_key = self.settings.sv2
+                let authority_secret_key = self
+                    .settings
+                    .sv2
                     .authority_secret_key_bytes()
                     .expect("Invalid authority secret key");
 
@@ -558,7 +647,12 @@ impl EhashMintDaemon {
                     min_difficulty_ratio: self.settings.sv2.min_difficulty_ratio,
                 });
 
-                Some(tokio::spawn(iroh_rpc::run_iroh_accept_loop(ep, admission, handler, sv2_handler)))
+                Some(tokio::spawn(iroh_rpc::run_iroh_accept_loop(
+                    ep,
+                    admission,
+                    handler,
+                    sv2_handler,
+                )))
             }
             None => None,
         };
@@ -609,7 +703,8 @@ impl EhashMintDaemon {
         let maintenance_manager = self.keyset_manager.clone();
         let maintenance_interval_secs = self.keyset_manager.config().state_check_interval_secs;
         let cleanup_handle = tokio::spawn(async move {
-            let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(maintenance_interval_secs));
+            let mut interval =
+                tokio::time::interval(tokio::time::Duration::from_secs(maintenance_interval_secs));
             loop {
                 interval.tick().await;
 
@@ -635,6 +730,53 @@ impl EhashMintDaemon {
                 }
             }
         });
+
+        // Poll our own Bitcoin node for the chain tip. This is what makes
+        // difficulty-epoch separation independent of JDC: even with no miners
+        // connected, the mint sees a retarget and rotates keysets forward so
+        // pre- and post-retarget shares never share a payout pool.
+        let chain_tip_poll_handle = if self.keyset_manager.has_bitcoin_rpc() {
+            let poll_manager = self.keyset_manager.clone();
+            let poll_interval_secs = self
+                .keyset_manager
+                .config()
+                .retarget_poll_interval_secs
+                .max(1);
+
+            info!(
+                interval_secs = poll_interval_secs,
+                "Starting Bitcoin chain tip poller for difficulty-epoch tracking"
+            );
+
+            Some(tokio::spawn(async move {
+                let mut interval =
+                    tokio::time::interval(tokio::time::Duration::from_secs(poll_interval_secs));
+                loop {
+                    interval.tick().await;
+
+                    match poll_manager.poll_chain_tip().await {
+                        Ok(Some(tip)) => {
+                            debug!(
+                                height = tip.height,
+                                n_bits = format_args!("0x{:08x}", tip.n_bits),
+                                difficulty = tip.difficulty,
+                                "Polled chain tip from Bitcoin RPC"
+                            );
+                        }
+                        Ok(None) => {
+                            // RPC went away between the check above and now.
+                            debug!("Chain tip poll skipped - no Bitcoin RPC");
+                        }
+                        Err(e) => {
+                            warn!(error = %e, "Chain tip poll failed - will retry");
+                        }
+                    }
+                }
+            }))
+        } else {
+            info!("No Bitcoin RPC configured - relying on Sv2 chain tip updates for retarget detection");
+            None
+        };
 
         // Wait for shutdown signal
         tokio::select! {
@@ -680,6 +822,9 @@ impl EhashMintDaemon {
         self.noise_listener.shutdown();
         epoch_drain_handle.abort();
         cleanup_handle.abort();
+        if let Some(handle) = chain_tip_poll_handle {
+            handle.abort();
+        }
 
         info!("ehash-mint daemon stopped");
         Ok(())
@@ -695,7 +840,10 @@ impl EhashMintDaemon {
 
         while let Ok(event) = share_rx.recv().await {
             match quote_manager.process_share(&event.report).await {
-                Ok(ShareAccepted::Queued { amount, tranche_index }) => {
+                Ok(ShareAccepted::Queued {
+                    amount,
+                    tranche_index,
+                }) => {
                     debug!(
                         connection_id = event.connection_id,
                         amount,
@@ -720,14 +868,10 @@ impl EhashMintDaemon {
                 Ok(ShareAccepted::AccumulatedAndFlushed { amount }) => {
                     debug!(
                         connection_id = event.connection_id,
-                        amount,
-                        "Sub-floor threshold crossed, Iron entry queued"
+                        amount, "Sub-floor threshold crossed, Iron entry queued"
                     );
 
-                    if let Err(e) = keyset_manager
-                        .record_issued_for_tranche(0, amount)
-                        .await
-                    {
+                    if let Err(e) = keyset_manager.record_issued_for_tranche(0, amount).await {
                         warn!(
                             connection_id = event.connection_id,
                             amount,
@@ -789,14 +933,18 @@ impl EhashMintDaemon {
                 .await
                 .unwrap_or((0u64, [0u8; 32]));
 
-            match keyset_manager.handle_block_found(block_hash, prev_hash, height).await {
+            match keyset_manager
+                .handle_block_found(block_hash, prev_hash, height)
+                .await
+            {
                 Ok(new_keyset_id) => {
                     info!(
                         new_keyset_id = %new_keyset_id,
                         "Keyset rotated after block found"
                     );
                     let all_active = keyset_manager.store().get_all_active().await;
-                    let ids: Vec<String> = all_active.iter().map(|lc| lc.keyset_id.clone()).collect();
+                    let ids: Vec<String> =
+                        all_active.iter().map(|lc| lc.keyset_id.clone()).collect();
                     if let Err(e) = cdk_mint.activate_all_keysets(&ids).await {
                         warn!(error = %e, "Failed to re-activate tranche keysets after block found");
                     }
@@ -825,10 +973,18 @@ impl EhashMintDaemon {
                 connection_id = event.connection_id,
                 height = event.height,
                 prev_hash = %hex::encode(&event.prev_hash[..8]),
+                n_bits = format_args!("0x{:08x}", event.n_bits),
                 "Processing chain tip update"
             );
 
-            if let Err(e) = keyset_manager.record_chain_tip(event.height, event.prev_hash).await {
+            // Zero is not a valid compact target, so it doubles as "sender did not
+            // supply nBits" (an older JDC build predating the widened message).
+            let n_bits = (event.n_bits != 0).then_some(event.n_bits);
+
+            if let Err(e) = keyset_manager
+                .record_chain_tip(event.height, event.prev_hash, n_bits)
+                .await
+            {
                 warn!(
                     height = event.height,
                     error = %e,
@@ -897,7 +1053,10 @@ impl EhashMintDaemon {
                     );
 
                     // Handle the LN payment (triggers rotation)
-                    match keyset_manager.handle_ln_payment(payment_hash, amount_sats).await {
+                    match keyset_manager
+                        .handle_ln_payment(payment_hash, amount_sats)
+                        .await
+                    {
                         Ok(Some(new_keyset_id)) => {
                             info!(
                                 new_keyset_id = %new_keyset_id,
@@ -905,7 +1064,8 @@ impl EhashMintDaemon {
                                 "Keyset rotated after BOLT12 payment - melting now available"
                             );
                             let all_active = keyset_manager.store().get_all_active().await;
-                            let ids: Vec<String> = all_active.iter().map(|lc| lc.keyset_id.clone()).collect();
+                            let ids: Vec<String> =
+                                all_active.iter().map(|lc| lc.keyset_id.clone()).collect();
                             if let Err(e) = cdk_mint.activate_all_keysets(&ids).await {
                                 warn!(error = %e, "Failed to re-activate tranche keysets after LN payment");
                             }
@@ -926,8 +1086,8 @@ impl EhashMintDaemon {
                         }
                     }
                 }
-                cdk_common::payment::Event::PaymentSuccessful { .. } |
-                cdk_common::payment::Event::PaymentFailed { .. } => {
+                cdk_common::payment::Event::PaymentSuccessful { .. }
+                | cdk_common::payment::Event::PaymentFailed { .. } => {
                     // Outgoing payment events are handled by CDK's melt flow directly.
                 }
             }
@@ -935,5 +1095,4 @@ impl EhashMintDaemon {
 
         info!("BOLT12 payment processor stopped");
     }
-
 }

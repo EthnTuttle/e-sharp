@@ -130,6 +130,24 @@ network difficulty. Examples with default `base_reward = 1_000_000`:
 
 The block bonus rewards miners who stay connected through block discovery events.
 
+### Across a Difficulty Retarget
+
+Issuance is difficulty-invariant by construction. JDC recomputes `difficulty_ratio`
+against the live network target for every share, and tranche bands are defined in
+ratio space, so they rescale automatically at a retarget. The same hardware doing the
+same work earns the same ehash before and after — no reconfiguration, no cliff.
+
+Redemption is where the epoch matters. All keysets in a payout round divide one sat
+pool by weighted issued ehash, so a keyset spanning a retarget would pay both epochs
+at the same rate — even though a ratio of 1.0 after a +5% retarget is 5% more
+absolute work than the same ratio before it. Pre- and post-retarget shares must
+therefore never share a payout pool.
+
+The mint enforces this by rotating every active keyset forward when it detects a
+retarget: the outgoing keyset stops accruing and waits in the bucket for the next
+payout, while a fresh keyset accrues the new epoch's shares. See
+[keyset-lifecycle.md](keyset-lifecycle.md) for detection and rotation details.
+
 ## Quote Lifecycle
 
 Shares produce Cashu NUT mint quotes. The lifecycle is:
@@ -246,3 +264,6 @@ cannot offer.
 | `tranche.ceiling`          | 1.0           | Exclusive upper bound of difficulty ratio band      |
 | `tranche.base_reward`      | 1,000,000     | Reward scaling factor for the tranche              |
 | `tranche.weight`           | 1.0           | Redemption weight (controls sat pool allocation)   |
+| `retarget_detection_enabled` | true        | Rotate keysets forward at a difficulty retarget    |
+| `retarget_require_epoch_boundary` | true   | Only retarget at `height % 2016 == 0` (false only on testnet3) |
+| `retarget_poll_interval_secs` | 600         | Bitcoin RPC chain-tip poll interval for retarget detection |
