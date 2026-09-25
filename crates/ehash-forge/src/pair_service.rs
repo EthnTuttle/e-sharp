@@ -18,6 +18,7 @@ use cashu::nuts::nut00::{Proof, Token};
 use cashu::nuts::CurrencyUnit;
 use cashu::Amount;
 
+use ehash_cli::journal::OutgoingToken;
 use ehash_cli::mint::StoredProof;
 use ehash_cli::TokenStore;
 
@@ -106,7 +107,10 @@ async fn accept_loop(endpoint: Endpoint, state: Arc<PairServiceState>) {
             };
 
             if &alpn[..] != ALPN_EHASH_RPC_V1 {
-                tracing::debug!("Rejecting connection with unknown ALPN: {:?}", String::from_utf8_lossy(&alpn));
+                tracing::debug!(
+                    "Rejecting connection with unknown ALPN: {:?}",
+                    String::from_utf8_lossy(&alpn)
+                );
                 return;
             }
 
@@ -145,15 +149,13 @@ async fn handle_connection(
         Ok(request) => {
             let method = request["method"].as_str().unwrap_or("");
             match method {
-                "pair" => {
-                    match serde_json::from_value::<PairRequest>(request["params"].clone()) {
-                        Ok(params) => handle_pair(params, peer_id, state).await,
-                        Err(e) => {
-                            tracing::warn!(peer = %peer_id, "Invalid pair request params: {e}");
-                            json!({ "error": format!("invalid params: {}", e) })
-                        }
+                "pair" => match serde_json::from_value::<PairRequest>(request["params"].clone()) {
+                    Ok(params) => handle_pair(params, peer_id, state).await,
+                    Err(e) => {
+                        tracing::warn!(peer = %peer_id, "Invalid pair request params: {e}");
+                        json!({ "error": format!("invalid params: {}", e) })
                     }
-                }
+                },
                 "harvest" => handle_harvest(state, peer_id).await,
                 "get_mining_status" => handle_get_mining_status(state, peer_id).await,
                 _ => {
@@ -222,17 +224,41 @@ async fn handle_harvest(state: &PairServiceState, peer_id: &str) -> serde_json::
         }
     }
 
-    // Load token store
-    let mut store = match TokenStore::load(&state.token_store_path) {
-        Ok(s) => s,
-        Err(e) => return json!({"error": format!("Failed to load tokens: {}", e)}),
+    // Select, remove and record the harvested proofs in one locked
+    // read-modify-write, so a concurrent mint/send cannot lose the update
+    // and the token stays in the store's outgoing log if the reply is lost.
+    let path = state.token_store_path.clone();
+    let reserve = state.harvest_reserve;
+    let mint_node_id = state.mint_node_id.clone();
+    let harvested = tokio::task::spawn_blocking(move || {
+        TokenStore::with_locked(&path, |store| {
+            harvest_from_store(store, reserve, &mint_node_id)
+        })
+    })
+    .await;
+    let (token_str, selected_total) = match harvested {
+        Ok(Ok(Some(h))) => h,
+        Ok(Ok(None)) => return json!({"result": {"token": null, "amount": 0}}),
+        Ok(Err(e)) => return json!({"error": format!("Harvest failed: {:#}", e)}),
+        Err(e) => return json!({"error": format!("Harvest task failed: {}", e)}),
     };
 
+    tracing::info!(peer = %peer_id, amount = selected_total, "Harvest: tokens sent to mobile");
+    json!({"result": {"token": token_str, "amount": selected_total}})
+}
+
+/// Takes everything above `reserve` out of `store` as a token (recorded in
+/// the outgoing log). Returns the token and its amount, or `None` if
+/// nothing is available.
+fn harvest_from_store(
+    store: &mut TokenStore,
+    reserve: u64,
+    mint_node_id: &str,
+) -> anyhow::Result<Option<(String, u64)>> {
     // Calculate available (total - reserve)
-    let total = store.balance();
-    let available = total.saturating_sub(state.harvest_reserve);
+    let available = store.balance().saturating_sub(reserve);
     if available == 0 {
-        return json!({"result": {"token": null, "amount": 0}});
+        return Ok(None);
     }
 
     // Select proofs (greedy, largest first)
@@ -255,29 +281,24 @@ async fn handle_harvest(state: &PairServiceState, peer_id: &str) -> serde_json::
     }
 
     if selected_total == 0 {
-        return json!({"result": {"token": null, "amount": 0}});
+        return Ok(None);
     }
 
     // Convert selected stored proofs to cashu Proofs
-    let cashu_proofs: Result<Vec<Proof>, String> = selected_indices
+    let cashu_proofs = selected_indices
         .iter()
         .map(|&idx| stored_proof_to_cashu(&store.proofs[idx]))
-        .collect();
-    let cashu_proofs = match cashu_proofs {
-        Ok(p) => p,
-        Err(e) => return json!({"error": format!("Invalid proof data: {}", e)}),
-    };
+        .collect::<Result<Vec<Proof>, String>>()
+        .map_err(|e| anyhow::anyhow!("Invalid proof data: {}", e))?;
 
     // Build the iroh:// mint URL
-    let mint_url_str = if state.mint_node_id.is_empty() {
+    let mint_url_str = if mint_node_id.is_empty() {
         "iroh://mint".to_string()
     } else {
-        format!("iroh://{}", state.mint_node_id)
+        format!("iroh://{}", mint_node_id)
     };
-    let mint_url = match MintUrl::from_str(&mint_url_str) {
-        Ok(u) => u,
-        Err(e) => return json!({"error": format!("Invalid mint URL: {}", e)}),
-    };
+    let mint_url =
+        MintUrl::from_str(&mint_url_str).map_err(|e| anyhow::anyhow!("Invalid mint URL: {}", e))?;
 
     // Build the cashu Token
     let token = Token::new(
@@ -294,17 +315,16 @@ async fn handle_harvest(state: &PairServiceState, peer_id: &str) -> serde_json::
         .map(|&idx| store.proofs[idx].secret.clone())
         .collect();
     store.remove_proofs(&secrets_to_remove);
+    store.push_outgoing(OutgoingToken::new(
+        token_str.clone(),
+        selected_total,
+        "harvest",
+    ));
 
-    // Save updated store
-    if let Err(e) = store.save(&state.token_store_path) {
-        return json!({"error": format!("Failed to save tokens: {}", e)});
-    }
-
-    tracing::info!(peer = %peer_id, amount = selected_total, "Harvest: tokens sent to mobile");
-    json!({"result": {"token": token_str, "amount": selected_total}})
+    Ok(Some((token_str, selected_total)))
 }
 
-/// Handle a get_mining_status request: return current translator/mining state.
+/// Handle a get_mining_status request/// Handle a get_mining_status request: return current translator/mining state.
 async fn handle_get_mining_status(state: &PairServiceState, peer_id: &str) -> serde_json::Value {
     // Check allowlist — only paired devices may query status
     {
@@ -322,7 +342,11 @@ async fn handle_get_mining_status(state: &PairServiceState, peer_id: &str) -> se
     // We report shares_accepted = shares_submitted since the translator
     // does not separately track rejections in logs.
     let shares_accepted = shares_submitted;
-    let mode = if translator.state == "active" { "pool" } else { "solo" };
+    let mode = if translator.state == "active" {
+        "pool"
+    } else {
+        "solo"
+    };
 
     json!({"result": {
         "is_mining": is_mining,

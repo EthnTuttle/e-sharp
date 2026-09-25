@@ -10,8 +10,8 @@ use async_trait::async_trait;
 
 use ehash_cli::client::Quote;
 use ehash_cli::melt::{
-    KeysetLifecycleInfo, MeltExecuteResponse, MeltPreviewResponse, MeltQuoteResponse,
-    ProofForMelt, TrancheConfigResponse,
+    KeysetLifecycleInfo, MeltExecuteResponse, MeltPreviewResponse, MeltQuoteResponse, ProofForMelt,
+    TrancheConfigResponse,
 };
 use ehash_cli::wallet::Wallet;
 use ehash_cli::QuoteState;
@@ -72,6 +72,10 @@ pub trait MintTransportClient: Send + Sync {
     /// Get a mint quote by ID.
     async fn get_mint_quote(&self, quote_id: &str) -> Result<serde_json::Value, String>;
 
+    /// Ask for the signatures on previously signed outputs (NUT-09 restore
+    /// request/response as JSON).
+    async fn restore(&self, request: serde_json::Value) -> Result<serde_json::Value, String>;
+
     /// Get the mint node ID for building iroh:// provenance URLs.
     fn mint_node_id(&self) -> &str;
 }
@@ -80,8 +84,8 @@ pub trait MintTransportClient: Send + Sync {
 // Iroh (P2P) implementation — JSON-newline over QUIC bidi streams
 // ---------------------------------------------------------------------------
 
-use ehash_iroh::{EndpointId, IrohClient};
 use ehash_iroh::conn::EndpointAddr;
+use ehash_iroh::{EndpointId, IrohClient};
 use serde_json::Value;
 use std::net::SocketAddr;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -327,6 +331,14 @@ impl MintTransportClient for IrohMintTransport {
         Ok(result.clone())
     }
 
+    async fn restore(&self, request: serde_json::Value) -> Result<serde_json::Value, String> {
+        let resp = self.rpc_call("restore", request).await?;
+        let result = resp
+            .get("result")
+            .ok_or_else(|| "Missing 'result' in response".to_string())?;
+        Ok(result.clone())
+    }
+
     async fn get_mint_quote(&self, quote_id: &str) -> Result<serde_json::Value, String> {
         let params = serde_json::json!({"quote_id": quote_id});
         let resp = self.rpc_call("get_mint_quote", params).await?;
@@ -502,8 +514,7 @@ impl MintTransportClient for HttpMintTransport {
         });
 
         let resp = self.post_json("/v1/melt/quote/ehash", &body).await?;
-        serde_json::from_value(resp)
-            .map_err(|e| format!("Failed to deserialize melt quote: {}", e))
+        serde_json::from_value(resp).map_err(|e| format!("Failed to deserialize melt quote: {}", e))
     }
 
     async fn execute_melt(
@@ -550,6 +561,10 @@ impl MintTransportClient for HttpMintTransport {
 
     async fn swap(&self, request: serde_json::Value) -> Result<serde_json::Value, String> {
         self.post_json("/v1/swap", &request).await
+    }
+
+    async fn restore(&self, request: serde_json::Value) -> Result<serde_json::Value, String> {
+        self.post_json("/v1/restore", &request).await
     }
 
     async fn get_mint_quote(&self, quote_id: &str) -> Result<serde_json::Value, String> {

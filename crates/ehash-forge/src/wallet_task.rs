@@ -4,7 +4,7 @@
 //! and melt operations via the Iroh transport layer (no HTTP).
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
@@ -21,12 +21,16 @@ use cashu::nuts::nut01::Keys;
 use cashu::nuts::nut02::Id as KeysetId;
 use cashu::nuts::nut03::SwapRequest;
 use cashu::nuts::nut04::MintRequest;
+use cashu::nuts::nut09::RestoreResponse;
 use cashu::nuts::CurrencyUnit;
 use cashu::{Amount, PublicKey};
 
+use ehash_cli::journal::{
+    is_mint_rejection, OutgoingToken, PendingKind, PendingOutputs, PENDING_DROP_GRACE_SECS,
+};
 use ehash_cli::melt::{calculate_meltable_balance, KeysetLifecycleInfo, TrancheConfigResponse};
 use ehash_cli::mint::{token_store_path, KeysResponse, KeysetsResponse, StoredProof};
-use ehash_cli::wallet::{self, wallet_path, Wallet};
+use ehash_cli::wallet::{self, wallet_path, Wallet, WalletLoadError};
 use ehash_cli::{select_proofs_for_amount, stored_proof_to_melt, QuoteState, TokenStore};
 
 use crate::mint_transport::MintTransportClient;
@@ -57,6 +61,9 @@ pub enum WalletCommand {
     ReceiveToken { token_str: String },
     /// Preview a melt operation (get sat conversion rate).
     MeltPreview { keyset_id: String, amount: u64 },
+    /// Move an unreadable wallet.json aside (kept as a backup) so a key can
+    /// be generated or imported.
+    QuarantineWallet,
 }
 
 /// Events sent from the background task to the UI.
@@ -74,6 +81,9 @@ pub enum WalletEvent {
     WalletGenerated { hpub: String, secret_hex: String },
     /// No wallet key found — onboarding needed.
     WalletMissing,
+    /// wallet.json exists but cannot be read. It may still hold the only
+    /// copy of the key, so it must not be replaced by onboarding.
+    WalletCorrupt { path: String, error: String },
     /// Token minting succeeded.
     MintSuccess { amount: u64, count: usize },
     /// Token send succeeded.
@@ -83,7 +93,9 @@ pub enum WalletEvent {
     /// Melt executed successfully.
     MeltSuccess,
     /// Melt preview result.
-    MeltPreviewResult { preview: ehash_cli::melt::MeltPreviewResponse },
+    MeltPreviewResult {
+        preview: ehash_cli::melt::MeltPreviewResponse,
+    },
 }
 
 /// Keyset lifecycle state (mirrors ehash-gui's KeysetLifecycle).
@@ -166,6 +178,8 @@ pub struct WalletState {
     pub connection_status: ConnectionStatus,
     /// Current Bitcoin block height (estimated from lifecycle data).
     pub current_height: Option<u64>,
+    /// Why the local token store could not be read (the balance is unknown).
+    pub store_error: Option<String>,
 }
 
 impl Default for WalletState {
@@ -178,6 +192,7 @@ impl Default for WalletState {
             loading: true,
             connection_status: ConnectionStatus::Connecting,
             current_height: None,
+            store_error: None,
         }
     }
 }
@@ -205,7 +220,7 @@ pub async fn wallet_task(
     let token_path = token_store_path(&wallet_file_path);
 
     // Try to load existing wallet key
-    let mut wallet: Option<Wallet> = match wallet::load_wallet_from(&wallet_file_path) {
+    let mut wallet: Option<Wallet> = match wallet::load_wallet_checked(&wallet_file_path) {
         Ok(w) => {
             let hpub = w.public_key_hpub();
             info!(hpub = %hpub, "Wallet loaded");
@@ -213,13 +228,25 @@ pub async fn wallet_task(
             ctx.request_repaint();
             Some(w)
         }
-        Err(_) => {
+        Err(WalletLoadError::NotFound) => {
             info!("No wallet key found, onboarding required");
             let _ = event_tx.send(WalletEvent::WalletMissing);
             ctx.request_repaint();
             None
         }
+        Err(WalletLoadError::Unreadable(e)) => {
+            error!("Wallet file is unreadable: {:#}", e);
+            let _ = event_tx.send(WalletEvent::WalletCorrupt {
+                path: wallet_file_path.display().to_string(),
+                error: format!("{:#}", e),
+            });
+            ctx.request_repaint();
+            None
+        }
     };
+
+    // Store proofs from any mint/swap whose response was lost last run.
+    recover_and_report(transport.as_ref(), &token_path, &event_tx, &ctx).await;
 
     let mut poll_interval = tokio::time::interval(Duration::from_secs(5));
     poll_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -311,6 +338,21 @@ pub async fn wallet_task(
                     Some(WalletCommand::MeltPreview { keyset_id, amount }) => {
                         handle_melt_preview(transport.as_ref(), &event_tx, &ctx, keyset_id, amount).await;
                     }
+                    Some(WalletCommand::QuarantineWallet) => {
+                        match wallet::quarantine_wallet(&wallet_file_path) {
+                            Ok(backup) => {
+                                warn!(backup = %backup.display(), "Unreadable wallet moved aside");
+                                let _ = event_tx.send(WalletEvent::WalletMissing);
+                            }
+                            Err(e) => {
+                                let _ = event_tx.send(WalletEvent::Error(format!(
+                                    "Failed to move the wallet file aside: {:#}",
+                                    e
+                                )));
+                            }
+                        }
+                        ctx.request_repaint();
+                    }
                     None => {
                         info!("Wallet command channel closed, exiting wallet task");
                         return;
@@ -398,15 +440,22 @@ async fn transport_get_keyset_keys(
     Ok(Keys::new(keys))
 }
 
-/// Mint tokens from a paid quote via transport (replaces MintRedeemer::mint_tokens).
-async fn transport_mint_tokens(
+/// Mints a paid quote with its outputs journaled first, and stores the
+/// proofs. Returns the amount minted.
+///
+/// If the response is lost or the store cannot be written, the journal
+/// entry survives and [`recover_pending_outputs`] stores the proofs later.
+#[allow(clippy::too_many_arguments)]
+async fn mint_quote_journaled(
     transport: &dyn MintTransportClient,
+    token_path: &Path,
+    mint_url: &str,
     quote_id: &str,
     quote_amount: u64,
     keyset_id: KeysetId,
     keys: &Keys,
     wallet: &Wallet,
-) -> Result<Vec<Proof>, String> {
+) -> Result<u64, String> {
     info!(quote_id = %quote_id, amount = quote_amount, "Minting tokens from quote");
 
     // Generate blinded messages using CDK's PreMintSecrets
@@ -417,6 +466,50 @@ async fn transport_mint_tokens(
 
     debug!("Generated {} blinded messages", pre_mint.len());
 
+    let entry = PendingOutputs::new(
+        PendingKind::Mint,
+        Some(quote_id.to_string()),
+        mint_url,
+        vec![],
+        &[&pre_mint],
+    );
+    TokenStore::begin_pending(token_path, &entry)
+        .map_err(|e| format!("Failed to journal mint outputs: {:#}", e))?;
+
+    let proofs = match transport_mint_tokens(transport, quote_id, &pre_mint, keys, wallet).await {
+        Ok(p) => p,
+        Err(e) => {
+            if is_mint_rejection(&e) {
+                if let Err(de) = TokenStore::drop_pending(token_path, &entry.id) {
+                    warn!("Failed to drop rejected mint journal entry: {:#}", de);
+                }
+            }
+            return Err(e);
+        }
+    };
+
+    let minted: u64 = proofs.iter().map(|p| u64::from(p.amount)).sum();
+    let stored: Vec<StoredProof> = proofs
+        .iter()
+        .map(|p| StoredProof::from_proof(p, mint_url))
+        .collect();
+    TokenStore::commit_pending(token_path, &entry.id, stored, &[], None).map_err(|e| {
+        format!(
+            "Minted {} ehash but failed to save the proofs (they are recovered on the next mint): {:#}",
+            minted, e
+        )
+    })?;
+    Ok(minted)
+}
+
+/// Sends a NUT-20 signed mint request for `pre_mint` and unblinds the result.
+async fn transport_mint_tokens(
+    transport: &dyn MintTransportClient,
+    quote_id: &str,
+    pre_mint: &PreMintSecrets,
+    keys: &Keys,
+    wallet: &Wallet,
+) -> Result<Vec<Proof>, String> {
     // Build mint request with NUT-20 signature
     let outputs = pre_mint.blinded_messages();
     let mut request = MintRequest {
@@ -455,7 +548,75 @@ async fn transport_mint_tokens(
         proofs.iter().map(|p| u64::from(p.amount)).sum::<u64>()
     );
 
-    Ok(proofs.into())
+    Ok(proofs)
+}
+
+/// Rebuilds proofs for journaled outputs whose mint/swap response was lost,
+/// using the mint's NUT-09 restore. Returns the amount recovered.
+///
+/// Entries the mint has no signatures for are dropped once they are older
+/// than [`PENDING_DROP_GRACE_SECS`] (the request never reached the mint).
+async fn recover_pending_outputs(
+    transport: &dyn MintTransportClient,
+    token_path: &Path,
+) -> Result<u64, String> {
+    let mint_url = iroh_mint_url(transport);
+    let pending = TokenStore::load(token_path)
+        .map_err(|e| format!("{:#}", e))?
+        .pending;
+    let mut keys_cache: HashMap<KeysetId, Keys> = HashMap::new();
+    let mut recovered = 0u64;
+    for entry in pending.iter().filter(|e| e.mint_url == mint_url) {
+        let request = entry.restore_request().map_err(|e| format!("{:#}", e))?;
+        let request_json = serde_json::to_value(&request)
+            .map_err(|e| format!("Failed to serialize restore request: {}", e))?;
+        let response: RestoreResponse =
+            serde_json::from_value(transport.restore(request_json).await?)
+                .map_err(|e| format!("Failed to parse restore response: {}", e))?;
+        if response.signatures.is_empty() {
+            if entry.age_secs() >= PENDING_DROP_GRACE_SECS {
+                TokenStore::resolve_pending(token_path, &entry.id, None)
+                    .map_err(|e| format!("{:#}", e))?;
+            }
+            continue;
+        }
+        for id in PendingOutputs::signature_keysets(&response) {
+            if let std::collections::hash_map::Entry::Vacant(slot) = keys_cache.entry(id) {
+                slot.insert(transport_get_keyset_keys(transport, &id).await?);
+            }
+        }
+        let proofs = entry
+            .proofs_from_restore(&response, &keys_cache)
+            .map_err(|e| format!("{:#}", e))?;
+        recovered += proofs.iter().map(|p| u64::from(p.amount)).sum::<u64>();
+        let stored = proofs
+            .iter()
+            .map(|p| StoredProof::from_proof(p, &entry.mint_url))
+            .collect();
+        TokenStore::resolve_pending(token_path, &entry.id, Some(stored))
+            .map_err(|e| format!("{:#}", e))?;
+        info!(entry = %entry.id, kind = ?entry.kind, "Recovered journaled outputs");
+    }
+    Ok(recovered)
+}
+
+/// Runs [`recover_pending_outputs`], logging a failure (the entries stay
+/// journaled for the next attempt) and refreshing the UI on success.
+async fn recover_and_report(
+    transport: &dyn MintTransportClient,
+    token_path: &Path,
+    event_tx: &Sender<WalletEvent>,
+    ctx: &egui::Context,
+) {
+    match recover_pending_outputs(transport, token_path).await {
+        Ok(0) => {}
+        Ok(amount) => {
+            info!(amount, "Recovered ehash from interrupted mint/swap");
+            let _ = event_tx.send(WalletEvent::MintSuccess { amount, count: 0 });
+            ctx.request_repaint();
+        }
+        Err(e) => debug!("Could not recover pending outputs yet: {}", e),
+    }
 }
 
 /// Get the iroh:// mint URL for stored proof provenance.
@@ -478,12 +639,13 @@ async fn refresh_wallet_state(
     token_path: &PathBuf,
     wallet: Option<&Wallet>,
 ) -> WalletState {
-    // Load local token store
-    let token_store = match TokenStore::load(token_path) {
-        Ok(ts) => ts,
+    // Load local token store. An unreadable store is reported rather than
+    // shown as an empty wallet.
+    let (token_store, store_error) = match TokenStore::load(token_path) {
+        Ok(ts) => (ts, None),
         Err(e) => {
-            debug!("Could not load token store: {}", e);
-            TokenStore::default()
+            warn!("Could not load token store: {:#}", e);
+            (TokenStore::default(), Some(format!("{:#}", e)))
         }
     };
 
@@ -494,11 +656,16 @@ async fn refresh_wallet_state(
         Ok(lifecycle_infos) => {
             // Estimate current block height from the highest entered_at_height we see.
             // This is a lower bound — the real tip is at or above this.
-            let estimated_height = lifecycle_infos.iter()
+            let estimated_height = lifecycle_infos
+                .iter()
                 .filter_map(|i| i.melt_info.as_ref())
                 .map(|m| m.entered_at_height)
                 .max();
-            (build_keyset_balances(&token_store, &lifecycle_infos), true, estimated_height)
+            (
+                build_keyset_balances(&token_store, &lifecycle_infos),
+                true,
+                estimated_height,
+            )
         }
         Err(e) => {
             debug!("Could not reach mint for keyset lifecycle: {}", e);
@@ -517,16 +684,17 @@ async fn refresh_wallet_state(
 
     // Query all quotes (requires wallet for NUT-28 auth)
     let pending_quotes = if let Some(w) = wallet {
-        match transport.query_quotes_by_pubkey(w, Some("ehash"), QuoteState::All).await {
+        match transport
+            .query_quotes_by_pubkey(w, Some("ehash"), QuoteState::All)
+            .await
+        {
             Ok(quotes) => quotes
                 .iter()
                 .map(|q| PendingQuote {
                     quote_id: q.quote.clone(),
                     amount: q.amount,
                     state: q.state.clone(),
-                    created_at: q.created_at
-                        .map(|dt| dt.timestamp() as u64)
-                        .unwrap_or(0),
+                    created_at: q.created_at.map(|dt| dt.timestamp() as u64).unwrap_or(0),
                 })
                 .collect(),
             Err(e) => {
@@ -552,6 +720,7 @@ async fn refresh_wallet_state(
         loading: false,
         connection_status,
         current_height,
+        store_error,
     }
 }
 
@@ -606,7 +775,10 @@ fn build_keyset_balances(
             calculate_meltable_balance(token_store, &info.keyset_id)
         };
 
-        if balance > 0 || lifecycle == KeysetLifecycle::Active || lifecycle == KeysetLifecycle::Melting {
+        if balance > 0
+            || lifecycle == KeysetLifecycle::Active
+            || lifecycle == KeysetLifecycle::Melting
+        {
             balances.push(KeysetBalance {
                 keyset_id: info.keyset_id.clone(),
                 balance,
@@ -619,7 +791,10 @@ fn build_keyset_balances(
     }
 
     // Include tokens from keysets not in the lifecycle list (e.g. from prior epochs)
-    let known_ids: Vec<&str> = lifecycle_infos.iter().map(|i| i.keyset_id.as_str()).collect();
+    let known_ids: Vec<&str> = lifecycle_infos
+        .iter()
+        .map(|i| i.keyset_id.as_str())
+        .collect();
     let mut extra_keysets = std::collections::HashMap::<String, u64>::new();
     for proof in &token_store.proofs {
         if !known_ids.contains(&proof.keyset_id.as_str()) {
@@ -673,13 +848,20 @@ async fn handle_auto_mint(
     event_tx: &Sender<WalletEvent>,
     ctx: &egui::Context,
 ) {
-    let quotes = match transport.query_quotes_by_pubkey(wallet, Some("ehash"), QuoteState::Paid).await {
+    let quotes = match transport
+        .query_quotes_by_pubkey(wallet, Some("ehash"), QuoteState::Paid)
+        .await
+    {
         Ok(q) => q,
         Err(e) => {
             debug!("Auto-mint: could not fetch quotes: {}", e);
             return;
         }
     };
+
+    // Earlier outputs first: a quote whose response was lost is already
+    // ISSUED and only restore can recover it.
+    recover_and_report(transport, token_path, event_tx, ctx).await;
 
     if quotes.is_empty() {
         return;
@@ -689,39 +871,54 @@ async fn handle_auto_mint(
     let mint_url = iroh_mint_url(transport);
     let mut total_amount = 0u64;
     let mut total_count = 0usize;
-    let mut token_store = TokenStore::load(token_path).unwrap_or_default();
 
     for quote in &quotes {
-        let (keyset_id, keys) = match transport_quote_keys(transport, quote, &mut keys_cache).await {
+        let (keyset_id, keys) = match transport_quote_keys(transport, quote, &mut keys_cache).await
+        {
             Ok(k) => k,
             Err(e) => {
                 debug!(quote_id = %quote.quote, error = %e, "Auto-mint: failed to get quote keyset");
                 continue;
             }
         };
-        match transport_mint_tokens(transport, &quote.quote, quote.amount, keyset_id, &keys, wallet).await {
-            Ok(proofs) => {
-                let minted: u64 = proofs.iter().map(|p| u64::from(p.amount)).sum();
-                let stored: Vec<StoredProof> = proofs
-                    .iter()
-                    .map(|p| StoredProof::from_proof(p, &mint_url))
-                    .collect();
-                token_store.add_proofs(stored);
+        match mint_quote_journaled(
+            transport,
+            token_path,
+            &mint_url,
+            &quote.quote,
+            quote.amount,
+            keyset_id,
+            &keys,
+            wallet,
+        )
+        .await
+        {
+            Ok(minted) => {
                 total_amount += minted;
                 total_count += 1;
             }
             Err(e) => {
-                debug!(quote_id = %quote.quote, error = %e, "Auto-mint: failed to mint quote");
+                warn!(quote_id = %quote.quote, error = %e, "Auto-mint: failed to mint quote");
+                // A store that cannot be written affects every quote.
+                if !is_mint_rejection(&e) {
+                    let _ = event_tx.send(WalletEvent::Error(format!("Auto-mint failed: {}", e)));
+                    ctx.request_repaint();
+                    break;
+                }
             }
         }
     }
 
     if total_count > 0 {
-        if let Err(e) = token_store.save(token_path) {
-            error!("Auto-mint: failed to save token store: {}", e);
-        }
-        info!(amount = total_amount, count = total_count, "Auto-mint: minted tokens");
-        let _ = event_tx.send(WalletEvent::MintSuccess { amount: total_amount, count: total_count });
+        info!(
+            amount = total_amount,
+            count = total_count,
+            "Auto-mint: minted tokens"
+        );
+        let _ = event_tx.send(WalletEvent::MintSuccess {
+            amount: total_amount,
+            count: total_count,
+        });
         let state = refresh_wallet_state(transport, token_path, Some(wallet)).await;
         let _ = event_tx.send(WalletEvent::StateUpdate(state));
         ctx.request_repaint();
@@ -736,7 +933,10 @@ async fn handle_mint_all(
     event_tx: &Sender<WalletEvent>,
     ctx: &egui::Context,
 ) {
-    let quotes = match transport.query_quotes_by_pubkey(wallet, Some("ehash"), QuoteState::Paid).await {
+    let quotes = match transport
+        .query_quotes_by_pubkey(wallet, Some("ehash"), QuoteState::Paid)
+        .await
+    {
         Ok(q) => q,
         Err(e) => {
             let _ = event_tx.send(WalletEvent::Error(format!("Failed to fetch quotes: {}", e)));
@@ -744,6 +944,8 @@ async fn handle_mint_all(
             return;
         }
     };
+
+    recover_and_report(transport, token_path, event_tx, ctx).await;
 
     if quotes.is_empty() {
         let _ = event_tx.send(WalletEvent::Error("No PAID quotes to mint".to_string()));
@@ -755,40 +957,55 @@ async fn handle_mint_all(
     let mint_url = iroh_mint_url(transport);
     let mut total_amount = 0u64;
     let mut total_count = 0usize;
-    let mut token_store = TokenStore::load(token_path).unwrap_or_default();
+    let mut last_error = None;
 
     for quote in &quotes {
-        let (keyset_id, keys) = match transport_quote_keys(transport, quote, &mut keys_cache).await {
+        let (keyset_id, keys) = match transport_quote_keys(transport, quote, &mut keys_cache).await
+        {
             Ok(k) => k,
             Err(e) => {
                 warn!(quote_id = %quote.quote, error = %e, "Failed to get quote keyset");
+                last_error = Some(e);
                 continue;
             }
         };
-        match transport_mint_tokens(transport, &quote.quote, quote.amount, keyset_id, &keys, wallet).await {
-            Ok(proofs) => {
-                let minted: u64 = proofs.iter().map(|p| u64::from(p.amount)).sum();
-                let stored: Vec<StoredProof> = proofs
-                    .iter()
-                    .map(|p| StoredProof::from_proof(p, &mint_url))
-                    .collect();
-                token_store.add_proofs(stored);
+        match mint_quote_journaled(
+            transport,
+            token_path,
+            &mint_url,
+            &quote.quote,
+            quote.amount,
+            keyset_id,
+            &keys,
+            wallet,
+        )
+        .await
+        {
+            Ok(minted) => {
                 total_amount += minted;
                 total_count += 1;
             }
             Err(e) => {
                 warn!(quote_id = %quote.quote, error = %e, "Failed to mint quote");
+                last_error = Some(e);
             }
         }
     }
 
     if total_count > 0 {
-        if let Err(e) = token_store.save(token_path) {
-            error!("Failed to save token store after minting: {}", e);
-        }
-        let _ = event_tx.send(WalletEvent::MintSuccess { amount: total_amount, count: total_count });
-    } else {
-        let _ = event_tx.send(WalletEvent::Error("All quote minting attempts failed".to_string()));
+        let _ = event_tx.send(WalletEvent::MintSuccess {
+            amount: total_amount,
+            count: total_count,
+        });
+    }
+    if let Some(e) = last_error {
+        let failed = quotes.len() - total_count;
+        let _ = event_tx.send(WalletEvent::Error(format!(
+            "{} of {} quotes failed to mint: {}",
+            failed,
+            quotes.len(),
+            e
+        )));
     }
 
     // Refresh state
@@ -806,7 +1023,10 @@ async fn handle_mint_quote(
     event_tx: &Sender<WalletEvent>,
     ctx: &egui::Context,
 ) {
-    let quotes = match transport.query_quotes_by_pubkey(wallet, Some("ehash"), QuoteState::Paid).await {
+    let quotes = match transport
+        .query_quotes_by_pubkey(wallet, Some("ehash"), QuoteState::Paid)
+        .await
+    {
         Ok(q) => q,
         Err(e) => {
             let _ = event_tx.send(WalletEvent::Error(format!("Failed to fetch quotes: {}", e)));
@@ -818,16 +1038,23 @@ async fn handle_mint_quote(
     let quote = match quotes.iter().find(|q| q.quote == quote_id) {
         Some(q) => q,
         None => {
-            let _ = event_tx.send(WalletEvent::Error(format!("Quote {} not found or not PAID", quote_id)));
+            let _ = event_tx.send(WalletEvent::Error(format!(
+                "Quote {} not found or not PAID",
+                quote_id
+            )));
             ctx.request_repaint();
             return;
         }
     };
 
-    let (keyset_id, keys) = match transport_quote_keys(transport, quote, &mut HashMap::new()).await {
+    let (keyset_id, keys) = match transport_quote_keys(transport, quote, &mut HashMap::new()).await
+    {
         Ok(k) => k,
         Err(e) => {
-            let _ = event_tx.send(WalletEvent::Error(format!("Failed to get quote keyset: {}", e)));
+            let _ = event_tx.send(WalletEvent::Error(format!(
+                "Failed to get quote keyset: {}",
+                e
+            )));
             ctx.request_repaint();
             return;
         }
@@ -835,19 +1062,23 @@ async fn handle_mint_quote(
 
     let mint_url = iroh_mint_url(transport);
 
-    match transport_mint_tokens(transport, &quote.quote, quote.amount, keyset_id, &keys, wallet).await {
-        Ok(proofs) => {
-            let minted: u64 = proofs.iter().map(|p| u64::from(p.amount)).sum();
-            let mut token_store = TokenStore::load(token_path).unwrap_or_default();
-            let stored: Vec<StoredProof> = proofs
-                .iter()
-                .map(|p| StoredProof::from_proof(p, &mint_url))
-                .collect();
-            token_store.add_proofs(stored);
-            if let Err(e) = token_store.save(token_path) {
-                error!("Failed to save token store: {}", e);
-            }
-            let _ = event_tx.send(WalletEvent::MintSuccess { amount: minted, count: 1 });
+    match mint_quote_journaled(
+        transport,
+        token_path,
+        &mint_url,
+        &quote.quote,
+        quote.amount,
+        keyset_id,
+        &keys,
+        wallet,
+    )
+    .await
+    {
+        Ok(minted) => {
+            let _ = event_tx.send(WalletEvent::MintSuccess {
+                amount: minted,
+                count: 1,
+            });
         }
         Err(e) => {
             let _ = event_tx.send(WalletEvent::Error(format!("Mint failed: {}", e)));
@@ -875,10 +1106,13 @@ async fn handle_send(
     event_tx: &Sender<WalletEvent>,
     ctx: &egui::Context,
 ) {
-    let mut store = match TokenStore::load(token_path) {
+    let store = match TokenStore::load(token_path) {
         Ok(s) => s,
         Err(e) => {
-            let _ = event_tx.send(WalletEvent::Error(format!("Failed to load tokens: {}", e)));
+            let _ = event_tx.send(WalletEvent::Error(format!(
+                "Failed to load tokens: {:#}",
+                e
+            )));
             ctx.request_repaint();
             return;
         }
@@ -928,7 +1162,9 @@ async fn handle_send(
     }
 
     if selected_total < amount {
-        let _ = event_tx.send(WalletEvent::Error("Insufficient balance for send".to_string()));
+        let _ = event_tx.send(WalletEvent::Error(
+            "Insufficient balance for send".to_string(),
+        ));
         ctx.request_repaint();
         return;
     }
@@ -947,16 +1183,25 @@ async fn handle_send(
         }
     };
 
+    let secrets_to_remove: Vec<String> = selected_indices
+        .iter()
+        .map(|&idx| store.proofs[idx].secret.clone())
+        .collect();
+    let mint_url_str = iroh_mint_url(transport);
+
     // Determine if swap is needed
-    let (send_proofs, change_proofs) = if selected_total == amount {
+    let (send_proofs, change_proofs, pending_id) = if selected_total == amount {
         // Exact match — no swap needed
-        (selected_cashu_proofs, vec![])
+        (selected_cashu_proofs, vec![], String::new())
     } else {
         // Need to swap to split into send + change
         let change_amount = selected_total - amount;
         match transport_swap_for_send(
             transport,
+            token_path,
+            &mint_url_str,
             selected_cashu_proofs,
+            secrets_to_remove.clone(),
             amount,
             change_amount,
             &keyset_id,
@@ -974,7 +1219,6 @@ async fn handle_send(
     };
 
     // Build the iroh:// mint URL for the token
-    let mint_url_str = iroh_mint_url(transport);
     let mint_url = match MintUrl::from_str(&mint_url_str) {
         Ok(u) => u,
         Err(e) => {
@@ -992,49 +1236,61 @@ async fn handle_send(
         CurrencyUnit::Custom("ehash".into()),
     );
 
-    // Remove selected proofs from store
-    let secrets_to_remove: Vec<String> = selected_indices
-        .iter()
-        .map(|&idx| store.proofs[idx].secret.clone())
-        .collect();
-    store.remove_proofs(&secrets_to_remove);
-
-    // Add change proofs back
-    if !change_proofs.is_empty() {
-        let change_stored: Vec<StoredProof> = change_proofs
-            .iter()
-            .map(|p| StoredProof::from_proof(p, &mint_url_str))
-            .collect();
-        store.add_proofs(change_stored);
-    }
-
-    // Save
-    if let Err(e) = store.save(token_path) {
-        let _ = event_tx.send(WalletEvent::Error(format!("Failed to save tokens: {}", e)));
-        ctx.request_repaint();
-        return;
-    }
-
+    // Spend the inputs, keep the change and record the token in one atomic
+    // write that also clears the swap's journal entry.
     let token_str = token.to_string();
+    let change_stored: Vec<StoredProof> = change_proofs
+        .iter()
+        .map(|p| StoredProof::from_proof(p, &mint_url_str))
+        .collect();
+    let saved = TokenStore::commit_pending(
+        token_path,
+        &pending_id,
+        change_stored,
+        &secrets_to_remove,
+        Some(OutgoingToken::new(token_str.clone(), amount, "send")),
+    );
+
+    // The token is always shown: after a swap the inputs are spent and the
+    // token is the only way to the funds.
     info!(amount, "Send tokens created");
     let _ = event_tx.send(WalletEvent::SendSuccess { token: token_str });
+    if let Err(e) = saved {
+        error!("Send: failed to save token store: {:#}", e);
+        let _ = event_tx.send(WalletEvent::Error(format!(
+            "Token created, but the wallet could not be saved ({:#}). Copy the token now; \
+             the spent proofs still show in the balance until the store is fixed.",
+            e
+        )));
+    }
     ctx.request_repaint();
 }
 
 /// Swap proofs to get exact send amount and change via transport.
+///
+/// The outputs are journaled before the swap; the returned entry ID must be
+/// passed to [`TokenStore::commit_pending`].
+#[allow(clippy::too_many_arguments)]
 async fn transport_swap_for_send(
     transport: &dyn MintTransportClient,
+    token_path: &Path,
+    mint_url: &str,
     input_proofs: Vec<Proof>,
+    input_secrets: Vec<String>,
     send_amount: u64,
     change_amount: u64,
     keyset_id: &KeysetId,
     keys: &Keys,
-) -> Result<(Vec<Proof>, Vec<Proof>), String> {
+) -> Result<(Vec<Proof>, Vec<Proof>, String), String> {
     let fee_and_amounts = (0u64, (0..32).map(|x| 2u64.pow(x)).collect::<Vec<_>>()).into();
 
-    let send_pre_mint =
-        PreMintSecrets::random(*keyset_id, Amount::from(send_amount), &SplitTarget::None, &fee_and_amounts)
-            .map_err(|e| format!("Failed to generate send PreMintSecrets: {}", e))?;
+    let send_pre_mint = PreMintSecrets::random(
+        *keyset_id,
+        Amount::from(send_amount),
+        &SplitTarget::None,
+        &fee_and_amounts,
+    )
+    .map_err(|e| format!("Failed to generate send PreMintSecrets: {}", e))?;
 
     let change_pre_mint = if change_amount > 0 {
         Some(
@@ -1066,12 +1322,21 @@ async fn transport_swap_for_send(
         all_outputs.len() - send_output_count
     );
 
+    // Journal the outputs before the inputs can be spent.
+    let premints: Vec<&PreMintSecrets> = std::iter::once(&send_pre_mint)
+        .chain(change_pre_mint.as_ref())
+        .collect();
+    let entry = PendingOutputs::new(PendingKind::Send, None, mint_url, input_secrets, &premints);
+    TokenStore::begin_pending(token_path, &entry)
+        .map_err(|e| format!("Failed to journal swap outputs: {:#}", e))?;
+
     // Build swap request
     let request = SwapRequest::new(input_proofs, all_outputs);
     let request_json = serde_json::to_value(&request)
         .map_err(|e| format!("Failed to serialize swap request: {}", e))?;
 
-    let response_json = transport.swap(request_json).await?;
+    let response_json =
+        swap_or_drop_pending(transport, token_path, &entry.id, request_json).await?;
 
     // Parse response — expect {"signatures": [...]}
     let signatures = response_json
@@ -1086,13 +1351,9 @@ async fn transport_swap_for_send(
     let change_sigs: Vec<_> = all_sigs.iter().skip(send_output_count).cloned().collect();
 
     // Construct send proofs
-    let send_proofs = construct_proofs(
-        send_sigs,
-        send_pre_mint.rs(),
-        send_pre_mint.secrets(),
-        keys,
-    )
-    .map_err(|e| format!("Failed to construct send proofs: {}", e))?;
+    let send_proofs =
+        construct_proofs(send_sigs, send_pre_mint.rs(), send_pre_mint.secrets(), keys)
+            .map_err(|e| format!("Failed to construct send proofs: {}", e))?;
 
     // Construct change proofs
     let change_proofs = if let Some(change) = change_pre_mint {
@@ -1108,7 +1369,26 @@ async fn transport_swap_for_send(
         change_proofs.len()
     );
 
-    Ok((send_proofs.into(), change_proofs.into()))
+    Ok((send_proofs, change_proofs, entry.id))
+}
+
+/// Sends a journaled swap, dropping the journal entry if the mint rejects
+/// it (nothing was signed).
+async fn swap_or_drop_pending(
+    transport: &dyn MintTransportClient,
+    token_path: &Path,
+    pending_id: &str,
+    request: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let result = transport.swap(request).await;
+    if let Err(ref e) = result {
+        if is_mint_rejection(e) {
+            if let Err(de) = TokenStore::drop_pending(token_path, pending_id) {
+                warn!("Failed to drop rejected swap journal entry: {:#}", de);
+            }
+        }
+    }
+    result
 }
 
 /// Handle receiving tokens (import from cashuB string and swap for fresh proofs).
@@ -1133,7 +1413,10 @@ async fn handle_receive(
     let token_value = match token.value() {
         Ok(v) => v,
         Err(e) => {
-            let _ = event_tx.send(WalletEvent::Error(format!("Failed to calculate token value: {}", e)));
+            let _ = event_tx.send(WalletEvent::Error(format!(
+                "Failed to calculate token value: {}",
+                e
+            )));
             ctx.request_repaint();
             return;
         }
@@ -1174,7 +1457,10 @@ async fn handle_receive(
     let keysets_resp: KeysetsResponse = match serde_json::from_value(keysets_json) {
         Ok(r) => r,
         Err(e) => {
-            let _ = event_tx.send(WalletEvent::Error(format!("Failed to parse keysets: {}", e)));
+            let _ = event_tx.send(WalletEvent::Error(format!(
+                "Failed to parse keysets: {}",
+                e
+            )));
             ctx.request_repaint();
             return;
         }
@@ -1184,7 +1470,9 @@ async fn handle_receive(
         .keysets
         .iter()
         .map(|k| {
-            let id: KeysetId = k.id.parse().map_err(|e| format!("Invalid keyset ID: {}", e))?;
+            let id: KeysetId =
+                k.id.parse()
+                    .map_err(|e| format!("Invalid keyset ID: {}", e))?;
             Ok(cashu::KeySetInfo {
                 id,
                 unit: CurrencyUnit::Custom("ehash".into()),
@@ -1208,7 +1496,10 @@ async fn handle_receive(
     let proofs = match token.proofs(&keysets_info) {
         Ok(p) => p,
         Err(e) => {
-            let _ = event_tx.send(WalletEvent::Error(format!("Failed to extract proofs from token: {}", e)));
+            let _ = event_tx.send(WalletEvent::Error(format!(
+                "Failed to extract proofs from token: {}",
+                e
+            )));
             ctx.request_repaint();
             return;
         }
@@ -1217,7 +1508,12 @@ async fn handle_receive(
     debug!("Token contains {} proofs", proofs.len());
 
     // Always swap to prevent double-spend
-    let fresh_proofs = match transport_swap_proofs(transport, proofs, amount, &keyset_id, &keys).await {
+    let mint_url = iroh_mint_url(transport);
+    let (fresh_proofs, pending_id) = match transport_swap_proofs(
+        transport, token_path, &mint_url, proofs, amount, &keyset_id, &keys,
+    )
+    .await
+    {
         Ok(p) => p,
         Err(e) => {
             let _ = event_tx.send(WalletEvent::Error(format!("Swap failed: {}", e)));
@@ -1226,17 +1522,16 @@ async fn handle_receive(
         }
     };
 
-    // Store the fresh proofs
-    let mint_url = iroh_mint_url(transport);
-    let mut store = TokenStore::load(token_path).unwrap_or_default();
+    // Store the fresh proofs, clearing the swap's journal entry
     let stored_proofs: Vec<StoredProof> = fresh_proofs
         .iter()
         .map(|p| StoredProof::from_proof(p, &mint_url))
         .collect();
-    store.add_proofs(stored_proofs);
-
-    if let Err(e) = store.save(token_path) {
-        let _ = event_tx.send(WalletEvent::Error(format!("Failed to save tokens: {}", e)));
+    if let Err(e) = TokenStore::commit_pending(token_path, &pending_id, stored_proofs, &[], None) {
+        let _ = event_tx.send(WalletEvent::Error(format!(
+            "Received, but failed to save the proofs (they are recovered on the next mint): {:#}",
+            e
+        )));
         ctx.request_repaint();
         return;
     }
@@ -1247,18 +1542,27 @@ async fn handle_receive(
 }
 
 /// Swap proofs at the mint to get fresh signatures (anti-double-spend).
+///
+/// The outputs are journaled before the swap; returns the proofs and the
+/// journal entry ID to commit.
 async fn transport_swap_proofs(
     transport: &dyn MintTransportClient,
+    token_path: &Path,
+    mint_url: &str,
     input_proofs: Vec<Proof>,
     amount: u64,
     keyset_id: &KeysetId,
     keys: &Keys,
-) -> Result<Vec<Proof>, String> {
+) -> Result<(Vec<Proof>, String), String> {
     let fee_and_amounts = (0u64, (0..32).map(|x| 2u64.pow(x)).collect::<Vec<_>>()).into();
 
-    let pre_mint =
-        PreMintSecrets::random(*keyset_id, Amount::from(amount), &SplitTarget::None, &fee_and_amounts)
-            .map_err(|e| format!("Failed to generate PreMintSecrets: {}", e))?;
+    let pre_mint = PreMintSecrets::random(
+        *keyset_id,
+        Amount::from(amount),
+        &SplitTarget::None,
+        &fee_and_amounts,
+    )
+    .map_err(|e| format!("Failed to generate PreMintSecrets: {}", e))?;
 
     let outputs = pre_mint.blinded_messages();
 
@@ -1268,11 +1572,16 @@ async fn transport_swap_proofs(
         outputs.len()
     );
 
+    let entry = PendingOutputs::new(PendingKind::Swap, None, mint_url, vec![], &[&pre_mint]);
+    TokenStore::begin_pending(token_path, &entry)
+        .map_err(|e| format!("Failed to journal swap outputs: {:#}", e))?;
+
     let request = SwapRequest::new(input_proofs, outputs);
     let request_json = serde_json::to_value(&request)
         .map_err(|e| format!("Failed to serialize swap request: {}", e))?;
 
-    let response_json = transport.swap(request_json).await?;
+    let response_json =
+        swap_or_drop_pending(transport, token_path, &entry.id, request_json).await?;
 
     let signatures = response_json
         .get("signatures")
@@ -1290,7 +1599,7 @@ async fn transport_swap_proofs(
         proofs.iter().map(|p| u64::from(p.amount)).sum::<u64>()
     );
 
-    Ok(proofs.into())
+    Ok((proofs, entry.id))
 }
 
 /// Convert a StoredProof to a Cashu Proof.
@@ -1330,7 +1639,10 @@ async fn handle_melt(
     invoice: String,
 ) {
     // Step 1: Create a melt quote
-    let quote = match transport.create_melt_quote(&keyset_id, amount, &invoice).await {
+    let quote = match transport
+        .create_melt_quote(&keyset_id, amount, &invoice)
+        .await
+    {
         Ok(q) => q,
         Err(e) => {
             error!("Failed to create melt quote: {}", e);
@@ -1348,11 +1660,11 @@ async fn handle_melt(
     );
 
     // Step 2: Load token store and select proofs
-    let mut token_store = match TokenStore::load(token_path) {
+    let token_store = match TokenStore::load(token_path) {
         Ok(ts) => ts,
         Err(e) => {
-            error!("Failed to load token store for melt: {}", e);
-            let _ = event_tx.send(WalletEvent::Error(format!("Token store error: {}", e)));
+            error!("Failed to load token store for melt: {:#}", e);
+            let _ = event_tx.send(WalletEvent::Error(format!("Token store error: {:#}", e)));
             ctx.request_repaint();
             return;
         }
@@ -1364,8 +1676,7 @@ async fn handle_melt(
             Ok(result) => result,
             Err(e) => {
                 error!("Insufficient proofs for melt: {}", e);
-                let _ =
-                    event_tx.send(WalletEvent::Error(format!("Insufficient balance: {}", e)));
+                let _ = event_tx.send(WalletEvent::Error(format!("Insufficient balance: {}", e)));
                 ctx.request_repaint();
                 return;
             }
@@ -1392,14 +1703,21 @@ async fn handle_melt(
                 .iter()
                 .map(|&idx| token_store.proofs[idx].secret.clone())
                 .collect();
-            token_store.remove_proofs(&spent_secrets);
-
-            if let Err(e) = token_store.save(token_path) {
-                error!("Failed to save token store after melt: {}", e);
-            }
+            let saved = TokenStore::with_locked(token_path, |s| {
+                s.remove_proofs(&spent_secrets);
+                Ok(())
+            });
 
             // Refresh and send updated state
             let _ = event_tx.send(WalletEvent::MeltSuccess);
+            if let Err(e) = saved {
+                error!("Failed to save token store after melt: {:#}", e);
+                let _ = event_tx.send(WalletEvent::Error(format!(
+                    "Melt paid, but the spent proofs could not be removed from the wallet ({:#}); \
+                     the balance overstates what can be spent.",
+                    e
+                )));
+            }
             let state = refresh_wallet_state(transport, token_path, None).await;
             let _ = event_tx.send(WalletEvent::StateUpdate(state));
             ctx.request_repaint();
@@ -1429,4 +1747,357 @@ async fn handle_melt_preview(
         }
     }
     ctx.request_repaint();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    use async_trait::async_trait;
+    use cashu::dhke::sign_message;
+    use cashu::nuts::nut00::{BlindSignature, BlindedMessage};
+    use cashu::nuts::nut09::RestoreRequest;
+    use cashu::SecretKey;
+    use ehash_cli::client::Quote;
+    use ehash_cli::melt::{
+        MeltExecuteResponse, MeltPreviewResponse, MeltQuoteResponse, ProofForMelt,
+    };
+
+    /// In-memory mint that signs outputs and can lose its responses.
+    struct MockMint {
+        keyset_id: KeysetId,
+        secrets: BTreeMap<Amount, SecretKey>,
+        keys: Keys,
+        signed: Mutex<Vec<(BlindedMessage, BlindSignature)>>,
+        /// Sign, then fail as if the connection dropped.
+        lose_responses: bool,
+        /// Called after a swap is signed (e.g. to break the token store).
+        after_swap: Option<Box<dyn Fn() + Send + Sync>>,
+    }
+
+    impl MockMint {
+        fn new(lose_responses: bool) -> Self {
+            let mut secrets = BTreeMap::new();
+            let mut pubs = BTreeMap::new();
+            for i in 0..16 {
+                let sk = SecretKey::generate();
+                pubs.insert(Amount::from(1u64 << i), sk.public_key());
+                secrets.insert(Amount::from(1u64 << i), sk);
+            }
+            let keys = Keys::new(pubs);
+            Self {
+                keyset_id: KeysetId::v1_from_keys(&keys),
+                secrets,
+                keys,
+                signed: Mutex::new(Vec::new()),
+                lose_responses,
+                after_swap: None,
+            }
+        }
+
+        fn sign(&self, outputs: &[BlindedMessage]) -> Result<serde_json::Value, String> {
+            let sigs: Vec<BlindSignature> = outputs
+                .iter()
+                .map(|b| BlindSignature {
+                    amount: b.amount,
+                    keyset_id: self.keyset_id,
+                    c: sign_message(&self.secrets[&b.amount], &b.blinded_secret).unwrap(),
+                    dleq: None,
+                })
+                .collect();
+            let mut signed = self.signed.lock().unwrap();
+            signed.extend(outputs.iter().cloned().zip(sigs.iter().cloned()));
+            if self.lose_responses {
+                return Err("Failed to read response: connection reset".to_string());
+            }
+            Ok(serde_json::json!({ "signatures": sigs }))
+        }
+
+        fn proofs(&self, amount: u64) -> Vec<StoredProof> {
+            let fee_and_amounts = (0u64, (0..16).map(|x| 1u64 << x).collect::<Vec<_>>()).into();
+            let pre = PreMintSecrets::random(
+                self.keyset_id,
+                Amount::from(amount),
+                &SplitTarget::None,
+                &fee_and_amounts,
+            )
+            .unwrap();
+            let sigs = pre
+                .blinded_messages()
+                .iter()
+                .map(|b| BlindSignature {
+                    amount: b.amount,
+                    keyset_id: self.keyset_id,
+                    c: sign_message(&self.secrets[&b.amount], &b.blinded_secret).unwrap(),
+                    dleq: None,
+                })
+                .collect();
+            construct_proofs(sigs, pre.rs(), pre.secrets(), &self.keys)
+                .unwrap()
+                .iter()
+                .map(|p| StoredProof::from_proof(p, "iroh://mock"))
+                .collect()
+        }
+    }
+
+    #[async_trait]
+    impl MintTransportClient for MockMint {
+        async fn get_keysets_lifecycle(&self) -> Result<Vec<KeysetLifecycleInfo>, String> {
+            Err("unused".into())
+        }
+        async fn get_tranches(&self) -> Result<TrancheConfigResponse, String> {
+            Err("unused".into())
+        }
+        async fn query_quotes_by_pubkey(
+            &self,
+            _wallet: &Wallet,
+            _unit: Option<&str>,
+            _state: QuoteState,
+        ) -> Result<Vec<Quote>, String> {
+            Err("unused".into())
+        }
+        async fn create_melt_quote(
+            &self,
+            _keyset_id: &str,
+            _amount: u64,
+            _invoice: &str,
+        ) -> Result<MeltQuoteResponse, String> {
+            Err("unused".into())
+        }
+        async fn execute_melt(
+            &self,
+            _quote_id: &str,
+            _proofs: Vec<ProofForMelt>,
+        ) -> Result<MeltExecuteResponse, String> {
+            Err("unused".into())
+        }
+        async fn melt_preview(
+            &self,
+            _keyset_id: &str,
+            _amount: u64,
+        ) -> Result<MeltPreviewResponse, String> {
+            Err("unused".into())
+        }
+        async fn get_keysets(&self) -> Result<serde_json::Value, String> {
+            Ok(serde_json::json!({ "keysets": [
+                { "id": self.keyset_id.to_string(), "unit": "ehash", "active": true }
+            ]}))
+        }
+        async fn get_keyset_keys(&self, keyset_id: &str) -> Result<serde_json::Value, String> {
+            assert_eq!(keyset_id, self.keyset_id.to_string());
+            let keys: HashMap<String, String> = self
+                .keys
+                .iter()
+                .map(|(a, pk)| (a.to_string(), pk.to_hex()))
+                .collect();
+            Ok(serde_json::json!({ "keysets": [
+                { "id": keyset_id, "unit": "ehash", "keys": keys }
+            ]}))
+        }
+        async fn mint_tokens(
+            &self,
+            request: serde_json::Value,
+        ) -> Result<serde_json::Value, String> {
+            let req: MintRequest<String> = serde_json::from_value(request).unwrap();
+            self.sign(&req.outputs)
+        }
+        async fn swap(&self, request: serde_json::Value) -> Result<serde_json::Value, String> {
+            let req: SwapRequest = serde_json::from_value(request).unwrap();
+            let resp = self.sign(req.outputs());
+            if let Some(hook) = &self.after_swap {
+                hook();
+            }
+            resp
+        }
+        async fn get_mint_quote(&self, _quote_id: &str) -> Result<serde_json::Value, String> {
+            Err("unused".into())
+        }
+        async fn restore(&self, request: serde_json::Value) -> Result<serde_json::Value, String> {
+            let req: RestoreRequest = serde_json::from_value(request).unwrap();
+            let signed = self.signed.lock().unwrap();
+            let (outputs, signatures): (Vec<_>, Vec<_>) = signed
+                .iter()
+                .filter(|(b, _)| req.outputs.contains(b))
+                .cloned()
+                .unzip();
+            Ok(serde_json::json!({ "outputs": outputs, "signatures": signatures }))
+        }
+        fn mint_node_id(&self) -> &str {
+            "mock"
+        }
+    }
+
+    /// The mint signs a quote but the response never arrives: the quote is
+    /// ISSUED, and only the journaled outputs can recover the ehash.
+    #[tokio::test]
+    async fn lost_mint_response_is_recovered() {
+        let dir = tempfile::tempdir().unwrap();
+        let token_path = dir.path().join("tokens.json");
+        let mint = MockMint::new(true);
+        let wallet = Wallet::generate();
+
+        let err = mint_quote_journaled(
+            &mint,
+            &token_path,
+            &iroh_mint_url(&mint),
+            "quote-1",
+            1000,
+            mint.keyset_id,
+            &mint.keys,
+            &wallet,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("connection reset"));
+        let store = TokenStore::load(&token_path).unwrap();
+        assert_eq!(store.balance(), 0);
+        assert_eq!(store.pending.len(), 1);
+
+        let recovered = recover_pending_outputs(&mint, &token_path).await.unwrap();
+        assert_eq!(recovered, 1000);
+        let store = TokenStore::load(&token_path).unwrap();
+        assert_eq!(store.balance(), 1000);
+        assert!(store.pending.is_empty());
+
+        // A second pass finds nothing new.
+        assert_eq!(
+            recover_pending_outputs(&mint, &token_path).await.unwrap(),
+            0
+        );
+        assert_eq!(TokenStore::load(&token_path).unwrap().balance(), 1000);
+    }
+
+    /// A mint rejection means nothing was signed: no journal entry is left.
+    #[tokio::test]
+    async fn rejected_swap_leaves_no_journal_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let token_path = dir.path().join("tokens.json");
+        let entry = PendingOutputs::new(PendingKind::Swap, None, "iroh://mock", vec![], &[]);
+        TokenStore::begin_pending(&token_path, &entry).unwrap();
+
+        // A transport that relays the mint's NUT-00 rejection.
+        struct Reject;
+        #[async_trait]
+        impl MintTransportClient for Reject {
+            async fn get_keysets_lifecycle(&self) -> Result<Vec<KeysetLifecycleInfo>, String> {
+                Err("unused".into())
+            }
+            async fn get_tranches(&self) -> Result<TrancheConfigResponse, String> {
+                Err("unused".into())
+            }
+            async fn query_quotes_by_pubkey(
+                &self,
+                _: &Wallet,
+                _: Option<&str>,
+                _: QuoteState,
+            ) -> Result<Vec<Quote>, String> {
+                Err("unused".into())
+            }
+            async fn create_melt_quote(
+                &self,
+                _: &str,
+                _: u64,
+                _: &str,
+            ) -> Result<MeltQuoteResponse, String> {
+                Err("unused".into())
+            }
+            async fn execute_melt(
+                &self,
+                _: &str,
+                _: Vec<ProofForMelt>,
+            ) -> Result<MeltExecuteResponse, String> {
+                Err("unused".into())
+            }
+            async fn melt_preview(&self, _: &str, _: u64) -> Result<MeltPreviewResponse, String> {
+                Err("unused".into())
+            }
+            async fn get_keysets(&self) -> Result<serde_json::Value, String> {
+                Err("unused".into())
+            }
+            async fn get_keyset_keys(&self, _: &str) -> Result<serde_json::Value, String> {
+                Err("unused".into())
+            }
+            async fn mint_tokens(&self, _: serde_json::Value) -> Result<serde_json::Value, String> {
+                Err("unused".into())
+            }
+            async fn swap(&self, _: serde_json::Value) -> Result<serde_json::Value, String> {
+                Err("Mint error (11001): Token already spent".into())
+            }
+            async fn get_mint_quote(&self, _: &str) -> Result<serde_json::Value, String> {
+                Err("unused".into())
+            }
+            async fn restore(&self, _: serde_json::Value) -> Result<serde_json::Value, String> {
+                Err("unused".into())
+            }
+            fn mint_node_id(&self) -> &str {
+                "mock"
+            }
+        }
+        let err = swap_or_drop_pending(&Reject, &token_path, &entry.id, serde_json::json!({}))
+            .await
+            .unwrap_err();
+        assert!(is_mint_rejection(&err));
+        assert!(TokenStore::load(&token_path).unwrap().pending.is_empty());
+    }
+
+    /// The swap spends the inputs; if the store then cannot be saved the
+    /// token must still reach the user (it is the only copy of the funds).
+    #[tokio::test]
+    async fn send_emits_the_token_even_if_the_save_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let token_path = dir.path().join("tokens.json");
+        let mut mint = MockMint::new(false);
+        let mut store = TokenStore::default();
+        store.add_proofs(mint.proofs(100));
+        store.save(&token_path).unwrap();
+
+        let broken = token_path.clone();
+        mint.after_swap = Some(Box::new(move || {
+            std::fs::write(&broken, b"{ torn").unwrap();
+        }));
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = egui::Context::default();
+        handle_send(&mint, &token_path, 30, None, &tx, &ctx).await;
+
+        let events: Vec<WalletEvent> = rx.try_iter().collect();
+        let token = events
+            .iter()
+            .find_map(|e| match e {
+                WalletEvent::SendSuccess { token } => Some(token.clone()),
+                _ => None,
+            })
+            .expect("token must be emitted");
+        assert_eq!(
+            u64::from(Token::from_str(&token).unwrap().value().unwrap()),
+            30
+        );
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, WalletEvent::Error(m) if m.contains("could not be saved"))));
+    }
+
+    /// A successful send records the token and keeps the change.
+    #[tokio::test]
+    async fn send_records_outgoing_token_and_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let token_path = dir.path().join("tokens.json");
+        let mint = MockMint::new(false);
+        let mut store = TokenStore::default();
+        store.add_proofs(mint.proofs(100));
+        store.save(&token_path).unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        handle_send(&mint, &token_path, 30, None, &tx, &egui::Context::default()).await;
+        assert!(rx
+            .try_iter()
+            .any(|e| matches!(e, WalletEvent::SendSuccess { .. })));
+
+        let store = TokenStore::load(&token_path).unwrap();
+        assert_eq!(store.balance(), 70);
+        assert!(store.pending.is_empty());
+        assert_eq!(store.outgoing.len(), 1);
+        assert_eq!(store.outgoing[0].amount, 30);
+    }
 }

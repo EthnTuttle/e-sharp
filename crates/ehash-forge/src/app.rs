@@ -3,7 +3,9 @@ use std::sync::{mpsc, Arc};
 use eframe::egui;
 use tokio::sync::mpsc as tokio_mpsc;
 
-use refiner_fire::{ForgeEvent, ForgeView, KeysetPhase, KeysetState, Tier, TrancheInfo, WalletSnapshot};
+use refiner_fire::{
+    ForgeEvent, ForgeView, KeysetPhase, KeysetState, Tier, TrancheInfo, WalletSnapshot,
+};
 
 use crate::config::ForgeConfig;
 use crate::mint_transport::{HttpMintTransport, IrohMintTransport, MintTransportClient};
@@ -11,9 +13,9 @@ use crate::translator::TranslatorStatus;
 use crate::ui;
 use crate::ui::cashout_view::MeltForm;
 use crate::ui::onboarding_view::OnboardingForm;
+use crate::ui::pair_view::PairForm;
 use crate::ui::receive_view::ReceiveForm;
 use crate::ui::send_view::SendForm;
-use crate::ui::pair_view::PairForm;
 use crate::ui::settings_view::SettingsForm;
 use crate::ui::translator_view::TranslatorForm;
 use crate::wallet_task::{WalletCommand, WalletEvent, WalletState};
@@ -93,6 +95,8 @@ pub struct ForgeApp {
 
     /// Async operation in-flight indicator.
     busy: BusyState,
+    /// Last error from the wallet task, shown until dismissed.
+    last_error: Option<String>,
     /// Melt confirmation modal state.
     confirm_melt: ConfirmMeltState,
 
@@ -149,7 +153,8 @@ impl ForgeApp {
         } else {
             match IrohMintTransport::parse_node_id(&config.mint_node_id) {
                 Ok(endpoint_id) => {
-                    let mut transport = IrohMintTransport::new(endpoint_id, config.mint_node_id.clone());
+                    let mut transport =
+                        IrohMintTransport::new(endpoint_id, config.mint_node_id.clone());
                     if !config.mint_host.is_empty() {
                         if let Ok(addr) = config.mint_host.parse::<std::net::SocketAddr>() {
                             tracing::info!(mint_host = %addr, "Using direct address hint for mint");
@@ -162,7 +167,8 @@ impl ForgeApp {
                 }
                 Err(e) => {
                     tracing::error!("Invalid mint_node_id in config: {}", e);
-                    let placeholder = "0000000000000000000000000000000000000000000000000000000000000000";
+                    let placeholder =
+                        "0000000000000000000000000000000000000000000000000000000000000000";
                     let endpoint_id = IrohMintTransport::parse_node_id(placeholder).unwrap();
                     Box::new(IrohMintTransport::new(endpoint_id, String::new()))
                 }
@@ -223,6 +229,7 @@ impl ForgeApp {
             wallet_initialized: false,
             wallet_hpub: None,
             busy: BusyState::Idle,
+            last_error: None,
             confirm_melt: ConfirmMeltState::default(),
             event_rx,
             wallet_cmd_tx: cmd_tx,
@@ -258,11 +265,11 @@ impl ForgeApp {
                 WalletEvent::Error(msg) => {
                     tracing::warn!("Wallet error: {}", msg);
                     self.busy = BusyState::Idle;
+                    self.last_error = Some(msg.clone());
                     self.onboarding_form.error_message = Some(msg.clone());
                     if self.active_tab == ActiveTab::Receive {
-                        self.receive_form.status = Some(
-                            crate::ui::receive_view::ReceiveStatus::Error(msg),
-                        );
+                        self.receive_form.status =
+                            Some(crate::ui::receive_view::ReceiveStatus::Error(msg));
                     }
                 }
                 WalletEvent::WalletLoaded { hpub } => {
@@ -276,8 +283,16 @@ impl ForgeApp {
                     self.onboarding_form.generated_secret = Some(secret_hex);
                 }
                 WalletEvent::WalletMissing => {
+                    self.busy = BusyState::Idle;
                     self.wallet_initialized = false;
                     self.wallet_hpub = None;
+                    self.onboarding_form.corrupt = None;
+                }
+                WalletEvent::WalletCorrupt { path, error } => {
+                    self.busy = BusyState::Idle;
+                    self.wallet_initialized = false;
+                    self.wallet_hpub = None;
+                    self.onboarding_form.corrupt = Some((path, error));
                 }
                 WalletEvent::MintSuccess { amount, count } => {
                     self.busy = BusyState::Idle;
@@ -289,9 +304,8 @@ impl ForgeApp {
                 }
                 WalletEvent::ReceiveSuccess { amount } => {
                     self.busy = BusyState::Idle;
-                    self.receive_form.status = Some(
-                        crate::ui::receive_view::ReceiveStatus::Success(amount),
-                    );
+                    self.receive_form.status =
+                        Some(crate::ui::receive_view::ReceiveStatus::Success(amount));
                 }
                 WalletEvent::MeltSuccess => {
                     self.busy = BusyState::Idle;
@@ -320,7 +334,10 @@ impl ForgeApp {
                 };
 
                 let tier = tier_from_index(kb.tranche_index);
-                let tranche = match self.wallet_state.tranche_config.as_ref()
+                let tranche = match self
+                    .wallet_state
+                    .tranche_config
+                    .as_ref()
                     .and_then(|tc| tc.tranches.get(kb.tranche_index))
                 {
                     Some(td) => TrancheInfo {
@@ -337,7 +354,9 @@ impl ForgeApp {
                     },
                 };
 
-                let melting_expiry_blocks = self.wallet_state.tranche_config
+                let melting_expiry_blocks = self
+                    .wallet_state
+                    .tranche_config
                     .as_ref()
                     .map(|tc| tc.melting_expiry_blocks)
                     .unwrap_or(2016);
@@ -381,7 +400,11 @@ impl ForgeApp {
     fn handle_forge_events(&mut self, events: Vec<ForgeEvent>) {
         for event in events {
             match event {
-                ForgeEvent::MeltRequested { keyset_id, amount, invoice } => {
+                ForgeEvent::MeltRequested {
+                    keyset_id,
+                    amount,
+                    invoice,
+                } => {
                     self.confirm_melt = ConfirmMeltState {
                         open: true,
                         keyset_id,
@@ -406,7 +429,8 @@ impl eframe::App for ForgeApp {
         if !self.wallet_initialized {
             let mut ready = false;
             egui::CentralPanel::default().show(ctx, |ui| {
-                ready = ui::onboarding_view::render(ui, &mut self.onboarding_form, &self.wallet_cmd_tx);
+                ready =
+                    ui::onboarding_view::render(ui, &mut self.onboarding_form, &self.wallet_cmd_tx);
             });
             if ready {
                 self.wallet_initialized = true;
@@ -453,7 +477,10 @@ impl eframe::App for ForgeApp {
 
         egui::CentralPanel::default().show(ctx, |ui| {
             // Show hpub header on wallet-related tabs
-            if matches!(self.active_tab, ActiveTab::Wallet | ActiveTab::Mint | ActiveTab::Send | ActiveTab::Receive) {
+            if matches!(
+                self.active_tab,
+                ActiveTab::Wallet | ActiveTab::Mint | ActiveTab::Send | ActiveTab::Receive
+            ) {
                 if let Some(ref hpub) = self.wallet_hpub {
                     ui.horizontal(|ui| {
                         ui.weak("hpub:");
@@ -466,6 +493,35 @@ impl eframe::App for ForgeApp {
                 }
             }
 
+            // The balance cannot be trusted while the token store is unreadable.
+            if let Some(ref err) = self.wallet_state.store_error {
+                ui.colored_label(
+                    ui::theme::ERROR,
+                    format!("\u{26A0} Token store unreadable, balance unknown: {}", err),
+                );
+                ui.add_space(8.0);
+            }
+
+            // Errors from Send/Mint/Cashout operations
+            if matches!(
+                self.active_tab,
+                ActiveTab::Mint | ActiveTab::Send | ActiveTab::Cashout
+            ) {
+                let mut dismiss = false;
+                if let Some(ref err) = self.last_error {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(ui::theme::ERROR, err);
+                        if ui.small_button("Dismiss").clicked() {
+                            dismiss = true;
+                        }
+                    });
+                    ui.add_space(8.0);
+                }
+                if dismiss {
+                    self.last_error = None;
+                }
+            }
+
             match self.active_tab {
                 ActiveTab::Wallet => {
                     let snapshot = self.build_snapshot();
@@ -475,11 +531,18 @@ impl eframe::App for ForgeApp {
                 ActiveTab::Mint => {
                     if ui::mint_view::render(ui, &self.wallet_state, &self.wallet_cmd_tx) {
                         self.busy = BusyState::Minting;
+                        self.last_error = None;
                     }
                 }
                 ActiveTab::Send => {
-                    if ui::send_view::render(ui, &self.wallet_state, &mut self.send_form, &self.wallet_cmd_tx) {
+                    if ui::send_view::render(
+                        ui,
+                        &self.wallet_state,
+                        &mut self.send_form,
+                        &self.wallet_cmd_tx,
+                    ) {
                         self.busy = BusyState::Sending;
+                        self.last_error = None;
                     }
                 }
                 ActiveTab::Receive => {
@@ -488,19 +551,39 @@ impl eframe::App for ForgeApp {
                     }
                 }
                 ActiveTab::Cashout => {
-                    ui::cashout_view::render(ui, &self.wallet_state, &mut self.melt_form, &self.wallet_cmd_tx, &mut self.confirm_melt);
+                    ui::cashout_view::render(
+                        ui,
+                        &self.wallet_state,
+                        &mut self.melt_form,
+                        &self.wallet_cmd_tx,
+                        &mut self.confirm_melt,
+                    );
                 }
                 ActiveTab::Tranches => {
                     ui::tranches_view::render(ui, &self.wallet_state);
                 }
                 ActiveTab::Translator => {
-                    ui::translator_view::render(ui, &self.translator_status, self.wallet_hpub.as_deref(), &mut self.translator_form);
+                    ui::translator_view::render(
+                        ui,
+                        &self.translator_status,
+                        self.wallet_hpub.as_deref(),
+                        &mut self.translator_form,
+                    );
                 }
                 ActiveTab::PairMobile => {
-                    ui::pair_view::render(ui, &mut self.pair_form, &self.config.mint_node_id, self.pair_service.as_ref());
+                    ui::pair_view::render(
+                        ui,
+                        &mut self.pair_form,
+                        &self.config.mint_node_id,
+                        self.pair_service.as_ref(),
+                    );
                 }
                 ActiveTab::Settings => {
-                    ui::settings_view::render(ui, &mut self.settings_form, self.wallet_hpub.as_deref());
+                    ui::settings_view::render(
+                        ui,
+                        &mut self.settings_form,
+                        self.wallet_hpub.as_deref(),
+                    );
                 }
             }
         });
@@ -542,8 +625,13 @@ impl ForgeApp {
         };
 
         // Build alert data (owned, no borrows from self)
-        let mut alerts: Vec<(String, u64, u64)> = self.wallet_state.keysets.iter()
-            .filter(|kb| kb.lifecycle == crate::wallet_task::KeysetLifecycle::Melting && kb.balance > 0)
+        let mut alerts: Vec<(String, u64, u64)> = self
+            .wallet_state
+            .keysets
+            .iter()
+            .filter(|kb| {
+                kb.lifecycle == crate::wallet_task::KeysetLifecycle::Melting && kb.balance > 0
+            })
             .filter_map(|kb| {
                 kb.expires_at_height.map(|expires| {
                     let remaining_secs = if current_height < expires {
@@ -578,9 +666,17 @@ impl ForgeApp {
                 };
 
                 let time_str = if days_remaining > 0 {
-                    format!("{} day{}", days_remaining, if days_remaining == 1 { "" } else { "s" })
+                    format!(
+                        "{} day{}",
+                        days_remaining,
+                        if days_remaining == 1 { "" } else { "s" }
+                    )
                 } else if hours_remaining > 0 {
-                    format!("{} hour{}", hours_remaining, if hours_remaining == 1 { "" } else { "s" })
+                    format!(
+                        "{} hour{}",
+                        hours_remaining,
+                        if hours_remaining == 1 { "" } else { "s" }
+                    )
                 } else {
                     let minutes = *remaining_secs / 60;
                     format!("{} min", minutes)
@@ -638,7 +734,7 @@ impl ForgeApp {
                         ui.strong("Invoice:");
                         let inv = &self.confirm_melt.invoice;
                         let display = if inv.len() > 40 {
-                            format!("{}...{}", &inv[..20], &inv[inv.len()-12..])
+                            format!("{}...{}", &inv[..20], &inv[inv.len() - 12..])
                         } else {
                             inv.clone()
                         };
@@ -661,6 +757,7 @@ impl ForgeApp {
                 ui.horizontal(|ui| {
                     if ui.button("Confirm").clicked() {
                         self.busy = BusyState::Melting;
+                        self.last_error = None;
                         let _ = self.wallet_cmd_tx.send(WalletCommand::ExecuteMelt {
                             keyset_id: self.confirm_melt.keyset_id.clone(),
                             amount: self.confirm_melt.amount,

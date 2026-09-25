@@ -13,6 +13,10 @@ pub struct OnboardingForm {
     pub error_message: Option<String>,
     pub generated_secret: Option<String>,
     pub backup_acknowledged: bool,
+    /// Path and error of an unreadable wallet.json. While set, generating
+    /// or importing a key is disabled: the file may hold the only copy of
+    /// the current key.
+    pub corrupt: Option<(String, String)>,
 }
 
 /// Render the onboarding (wallet init) view.
@@ -32,11 +36,34 @@ pub fn render(
         ui.add_space(40.0);
         ui.heading("Welcome to ehash Forge");
         ui.add_space(8.0);
-        ui.label("No wallet found. Create or import one to get started.");
+        let blocked = form.corrupt.is_some();
+        if let Some((path, error)) = &form.corrupt {
+            ui.colored_label(
+                theme::ERROR,
+                format!("The wallet file {} cannot be read:", path),
+            );
+            ui.colored_label(theme::ERROR_SOFT, error);
+            ui.add_space(4.0);
+            ui.colored_label(
+                theme::WARNING,
+                "It may hold your only copy of the wallet key. Restore it from a backup, \
+                 or move it aside (it is kept next to the original) to create or import a key.",
+            );
+            ui.add_space(8.0);
+            if ui.button("Move aside").clicked() {
+                form.error_message = None;
+                let _ = cmd_tx.send(WalletCommand::QuarantineWallet);
+            }
+        } else {
+            ui.label("No wallet found. Create or import one to get started.");
+        }
         ui.add_space(24.0);
 
         // Generate button
-        if ui.button("Generate New Wallet").clicked() {
+        if ui
+            .add_enabled(!blocked, egui::Button::new("Generate New Wallet"))
+            .clicked()
+        {
             form.error_message = None;
             let _ = cmd_tx.send(WalletCommand::GenerateWallet);
         }
@@ -57,9 +84,16 @@ pub fn render(
         ui.add_space(8.0);
 
         let hex_valid = form.import_hex.trim().len() == 64
-            && form.import_hex.trim().chars().all(|c| c.is_ascii_hexdigit());
+            && form
+                .import_hex
+                .trim()
+                .chars()
+                .all(|c| c.is_ascii_hexdigit());
 
-        if ui.add_enabled(hex_valid, egui::Button::new("Import")).clicked() {
+        if ui
+            .add_enabled(hex_valid && !blocked, egui::Button::new("Import"))
+            .clicked()
+        {
             form.error_message = None;
             let _ = cmd_tx.send(WalletCommand::ImportWallet {
                 hex_key: form.import_hex.trim().to_string(),
@@ -97,7 +131,10 @@ fn render_backup_screen(ui: &mut egui::Ui, form: &mut OnboardingForm, secret: &s
         });
 
         ui.add_space(16.0);
-        ui.checkbox(&mut form.backup_acknowledged, "I have securely backed up this key");
+        ui.checkbox(
+            &mut form.backup_acknowledged,
+            "I have securely backed up this key",
+        );
         ui.add_space(12.0);
 
         if ui
