@@ -3,23 +3,25 @@
 //! After harvesting tokens from the forge, proofs should be swapped at the mint
 //! to prevent double-spend and ensure the mobile has fresh, independently-valid proofs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::str::FromStr;
 
 use cashu::amount::SplitTarget;
 use cashu::dhke::construct_proofs;
-use cashu::nuts::nut00::{PreMintSecrets, Proof};
+use cashu::nuts::nut00::{BlindedMessage, PreMintSecrets, Proof};
 use cashu::nuts::nut01::Keys;
 use cashu::nuts::nut02::Id as KeysetId;
 use cashu::nuts::nut03::SwapRequest;
-use cashu::{Amount, PublicKey};
+use cashu::nuts::nut09::{RestoreRequest, RestoreResponse};
+use cashu::secret::Secret;
+use cashu::{Amount, PublicKey, SecretKey};
 use tokio::io::AsyncBufReadExt;
 use tracing::{debug, info};
 
 use crate::error::Error;
 use crate::mint_connection::MintConnection;
-use crate::proof_store::{ProofStore, StoredProof};
+use crate::proof_store::{now_secs, PendingOutput, PendingSwap, ProofStore, StoredProof};
 
 /// Result of swapping pending proofs.
 #[derive(Debug, Clone, uniffi::Record)]
@@ -35,10 +37,7 @@ pub struct SwapResult {
 /// This prevents double-spend by exchanging harvested proofs for new ones
 /// that only the mobile wallet knows the secrets to.
 #[uniffi::export]
-pub fn swap_pending_proofs(
-    mint_node_id: String,
-    store_path: String,
-) -> Result<SwapResult, Error> {
+pub fn swap_pending_proofs(mint_node_id: String, store_path: String) -> Result<SwapResult, Error> {
     crate::android_init::runtime().block_on(swap_pending_proofs_inner(mint_node_id, store_path))
 }
 
@@ -49,8 +48,33 @@ async fn swap_pending_proofs_inner(
     let path = PathBuf::from(&store_path);
     let store = ProofStore::load(&path)?;
 
-    // Find unswapped proofs
-    let unswapped: Vec<&StoredProof> = store.proofs.iter().filter(|p| !p.swapped).collect();
+    if store.pending_swaps.is_empty() && store.proofs.iter().all(|p| p.swapped) {
+        return Ok(SwapResult {
+            swapped_count: 0,
+            total_amount: 0,
+        });
+    }
+
+    // Connect to mint
+    let mut conn = MintConnection::new(mint_node_id);
+    conn.connect().await?;
+
+    // Finish swaps interrupted after the request was sent, before swapping
+    // anything new.
+    recover_pending_swaps(&conn, &path).await?;
+
+    // Find unswapped proofs, skipping inputs of swaps still unresolved
+    let store = ProofStore::load(&path)?;
+    let in_flight: HashSet<&str> = store
+        .pending_swaps
+        .iter()
+        .flat_map(|s| s.inputs.iter().map(String::as_str))
+        .collect();
+    let unswapped: Vec<&StoredProof> = store
+        .proofs
+        .iter()
+        .filter(|p| !p.swapped && !in_flight.contains(p.secret.as_str()))
+        .collect();
 
     if unswapped.is_empty() {
         return Ok(SwapResult {
@@ -67,10 +91,6 @@ async fn swap_pending_proofs_inner(
         proof_count, total_amount
     );
 
-    // Connect to mint
-    let mut conn = MintConnection::new(mint_node_id);
-    conn.connect().await?;
-
     // Get active keyset ID from mint
     let keyset_id = get_active_keyset_id(&conn).await?;
 
@@ -86,9 +106,8 @@ async fn swap_pending_proofs_inner(
     // Generate fresh output blinded messages
     let amount = Amount::from(total_amount);
     let fee_and_amounts = (0u64, (0..32).map(|x| 2u64.pow(x)).collect::<Vec<_>>()).into();
-    let pre_mint =
-        PreMintSecrets::random(keyset_id, amount, &SplitTarget::None, &fee_and_amounts)
-            .map_err(|e| Error::Wallet(format!("Failed to generate PreMintSecrets: {e}")))?;
+    let pre_mint = PreMintSecrets::random(keyset_id, amount, &SplitTarget::None, &fee_and_amounts)
+        .map_err(|e| Error::Wallet(format!("Failed to generate PreMintSecrets: {e}")))?;
 
     let outputs = pre_mint.blinded_messages();
     debug!(
@@ -97,12 +116,38 @@ async fn swap_pending_proofs_inner(
         outputs.len()
     );
 
+    // Determine mint_url from old proofs (they all came from same mint)
+    let mint_url = unswapped
+        .first()
+        .map(|p| p.mint_url.clone())
+        .unwrap_or_default();
+    let old_secrets: Vec<String> = unswapped.iter().map(|p| p.secret.clone()).collect();
+
+    // Journal the outputs before sending: once the mint signs, the inputs
+    // are spent and the fresh proofs only exist in these secrets.
+    let pending = PendingSwap::new(&mint_url, old_secrets.clone(), &pre_mint);
+    let pending_id = pending.id.clone();
+    ProofStore::with_locked(&path, |store| {
+        store.pending_swaps.push(pending);
+        Ok(())
+    })?;
+
     // Build and send swap request
     let request = SwapRequest::new(input_proofs, outputs);
     let request_json = serde_json::to_value(&request)
         .map_err(|e| Error::Serialization(format!("Failed to serialize swap request: {e}")))?;
 
-    let response = rpc_swap(&conn, request_json).await?;
+    let response = match rpc_swap(&conn, request_json).await {
+        Ok(r) => r,
+        Err(e) => {
+            // A rejection means nothing was signed; anything else (lost
+            // connection) may have been, so the entry is kept for recovery.
+            if is_mint_rejection(&e) {
+                drop_pending_swap(&path, &pending_id)?;
+            }
+            return Err(e);
+        }
+    };
 
     // Parse blind signatures from response
     let signatures = response
@@ -119,43 +164,184 @@ async fn swap_pending_proofs_inner(
     info!(
         "Swap complete: received {} fresh proofs totaling {} ehash",
         fresh_proofs.len(),
-        fresh_proofs.iter().map(|p| u64::from(p.amount)).sum::<u64>()
+        fresh_proofs
+            .iter()
+            .map(|p| u64::from(p.amount))
+            .sum::<u64>()
     );
 
-    // Mark old proofs as swapped and add fresh ones
-    let mut store = ProofStore::load(&path)?;
-    let old_secrets: Vec<String> = unswapped.iter().map(|p| p.secret.clone()).collect();
-    store.mark_swapped(&old_secrets);
+    // Store the fresh proofs, drop the spent ones and clear the journal
+    // entry in one locked write.
+    commit_swap(&path, &pending_id, &fresh_proofs, &mint_url, &old_secrets)?;
 
-    // Determine mint_url from old proofs (they all came from same mint)
-    let mint_url = unswapped
-        .first()
-        .map(|p| p.mint_url.clone())
-        .unwrap_or_default();
+    Ok(SwapResult {
+        swapped_count: proof_count as u32,
+        total_amount,
+    })
+}
 
-    // Add fresh proofs
-    let fresh_stored: Vec<StoredProof> = fresh_proofs
+/// Whether an error is a definite rejection from the mint (see `rpc_call`),
+/// as opposed to a lost connection after which the request may have been
+/// processed.
+fn is_mint_rejection(err: &Error) -> bool {
+    matches!(err, Error::Daemon(msg) if msg.starts_with("Mint error ("))
+}
+
+fn drop_pending_swap(path: &PathBuf, id: &str) -> Result<(), Error> {
+    ProofStore::with_locked(path, |store| {
+        store.pending_swaps.retain(|s| s.id != id);
+        Ok(())
+    })
+}
+
+/// Adds the fresh proofs of swap `id`, removes its inputs and clears the
+/// journal entry, all in one locked write.
+fn commit_swap(
+    path: &PathBuf,
+    id: &str,
+    fresh: &[Proof],
+    mint_url: &str,
+    inputs: &[String],
+) -> Result<(), Error> {
+    let fresh_stored: Vec<StoredProof> = fresh
         .iter()
         .map(|p| StoredProof {
             amount: u64::from(p.amount),
             keyset_id: p.keyset_id.to_string(),
             secret: p.secret.to_string(),
             c: p.c.to_string(),
-            mint_url: mint_url.clone(),
-            swapped: false,
+            mint_url: mint_url.to_string(),
+            // Fresh from the mint; only this wallet knows the secrets.
+            swapped: true,
         })
         .collect();
-    store.add_proofs(fresh_stored);
-
-    // Remove the old swapped proofs (they're spent now)
-    store.proofs.retain(|p| !old_secrets.contains(&p.secret));
-
-    store.save(&path)?;
-
-    Ok(SwapResult {
-        swapped_count: proof_count as u32,
-        total_amount,
+    ProofStore::with_locked(path, |store| {
+        store.add_proofs(fresh_stored);
+        store.proofs.retain(|p| !inputs.contains(&p.secret));
+        store.pending_swaps.retain(|s| s.id != id);
+        Ok(())
     })
+}
+
+/// Resolves journaled swaps via NUT-09 restore: stores the proofs for any
+/// outputs the mint signed; drops entries the mint never saw once they are
+/// older than [`PENDING_DROP_GRACE_SECS`]. Returns the amount recovered.
+async fn recover_pending_swaps(conn: &MintConnection, path: &PathBuf) -> Result<u64, Error> {
+    let pending = ProofStore::load(path)?.pending_swaps;
+    let mut recovered = 0;
+    for entry in pending {
+        let request = entry.restore_request()?;
+        let response = rpc_call(conn, "restore", request).await?;
+        let response = response.get("result").cloned().unwrap_or(response);
+        let response: RestoreResponse = serde_json::from_value(response)
+            .map_err(|e| Error::Serialization(format!("Failed to parse restore response: {e}")))?;
+
+        if response.signatures.is_empty() {
+            if now_secs().saturating_sub(entry.created_at) >= PENDING_DROP_GRACE_SECS {
+                info!("Dropping swap {} the mint never signed", entry.id);
+                drop_pending_swap(path, &entry.id)?;
+            }
+            continue;
+        }
+
+        let mut keys = HashMap::new();
+        for sig in &response.signatures {
+            if let std::collections::hash_map::Entry::Vacant(v) = keys.entry(sig.keyset_id) {
+                v.insert(get_keyset_keys(conn, &sig.keyset_id).await?);
+            }
+        }
+        let proofs = entry.proofs_from_restore(&response, &keys)?;
+        let amount: u64 = proofs.iter().map(|p| u64::from(p.amount)).sum();
+        info!(
+            "Recovered {} ehash from interrupted swap {}",
+            amount, entry.id
+        );
+        commit_swap(path, &entry.id, &proofs, &entry.mint_url, &entry.inputs)?;
+        recovered += amount;
+    }
+    Ok(recovered)
+}
+
+/// Journaled swaps with no signatures at the mint are only dropped after
+/// this long, so a request still in flight is not mistaken for a lost one.
+const PENDING_DROP_GRACE_SECS: u64 = 300;
+
+impl PendingSwap {
+    /// Journals the outputs of `pre_mint`.
+    fn new(mint_url: &str, inputs: Vec<String>, pre_mint: &PreMintSecrets) -> Self {
+        let outputs = pre_mint
+            .secrets
+            .iter()
+            .map(|pm| PendingOutput {
+                amount: pm.amount.into(),
+                keyset_id: pm.blinded_message.keyset_id.to_string(),
+                blinded: pm.blinded_message.blinded_secret.to_hex(),
+                secret: pm.secret.to_string(),
+                r: pm.r.to_secret_hex(),
+            })
+            .collect();
+        Self {
+            id: hex::encode(rand::random::<[u8; 16]>()),
+            created_at: now_secs(),
+            mint_url: mint_url.to_string(),
+            inputs,
+            outputs,
+        }
+    }
+
+    /// NUT-09 request for the signatures on these outputs.
+    fn restore_request(&self) -> Result<serde_json::Value, Error> {
+        let outputs = self
+            .outputs
+            .iter()
+            .map(|o| {
+                let keyset_id = KeysetId::from_str(&o.keyset_id)
+                    .map_err(|e| Error::Wallet(format!("Invalid keyset ID in journal: {e}")))?;
+                let blinded = PublicKey::from_hex(&o.blinded)
+                    .map_err(|e| Error::Wallet(format!("Invalid B_ in journal: {e}")))?;
+                Ok(BlindedMessage::new(
+                    Amount::from(o.amount),
+                    keyset_id,
+                    blinded,
+                ))
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        serde_json::to_value(RestoreRequest { outputs })
+            .map_err(|e| Error::Serialization(format!("Failed to serialize restore request: {e}")))
+    }
+
+    /// Unblinds the restored signatures for our outputs.
+    fn proofs_from_restore(
+        &self,
+        resp: &RestoreResponse,
+        keys: &HashMap<KeysetId, Keys>,
+    ) -> Result<Vec<Proof>, Error> {
+        let by_blinded: HashMap<&str, &PendingOutput> = self
+            .outputs
+            .iter()
+            .map(|o| (o.blinded.as_str(), o))
+            .collect();
+        let mut proofs = Vec::with_capacity(resp.signatures.len());
+        for (output, sig) in resp.outputs.iter().zip(&resp.signatures) {
+            let hex = output.blinded_secret.to_hex();
+            let Some(ours) = by_blinded.get(hex.as_str()) else {
+                continue;
+            };
+            let keyset_keys = keys
+                .get(&sig.keyset_id)
+                .ok_or_else(|| Error::Wallet(format!("No keys for keyset {}", sig.keyset_id)))?;
+            let secret = Secret::from_str(&ours.secret)
+                .map_err(|e| Error::Wallet(format!("Invalid secret in journal: {e}")))?;
+            let r = SecretKey::from_hex(&ours.r)
+                .map_err(|e| Error::Wallet(format!("Invalid r in journal: {e}")))?;
+            proofs.extend(
+                construct_proofs(vec![sig.clone()], vec![r], vec![secret], keyset_keys).map_err(
+                    |e| Error::Wallet(format!("Failed to unblind restored signature: {e}")),
+                )?,
+            );
+        }
+        Ok(proofs)
+    }
 }
 
 /// Get the active ehash keyset ID from the mint.
@@ -169,7 +355,10 @@ async fn get_active_keyset_id(conn: &MintConnection) -> Result<KeysetId, Error> 
 
     for keyset in keysets {
         let unit = keyset.get("unit").and_then(|u| u.as_str()).unwrap_or("");
-        let active = keyset.get("active").and_then(|a| a.as_bool()).unwrap_or(false);
+        let active = keyset
+            .get("active")
+            .and_then(|a| a.as_bool())
+            .unwrap_or(false);
         if unit == "ehash" && active {
             let id_str = keyset
                 .get("id")
@@ -278,8 +467,8 @@ async fn rpc_call(
         "method": method,
         "params": params,
     });
-    let mut bytes = serde_json::to_vec(&request)
-        .map_err(|e| Error::Serialization(e.to_string()))?;
+    let mut bytes =
+        serde_json::to_vec(&request).map_err(|e| Error::Serialization(e.to_string()))?;
     bytes.push(b'\n');
 
     send.write_all(&bytes)
@@ -328,4 +517,80 @@ fn stored_proof_to_cashu(stored: &StoredProof) -> Result<Proof, Error> {
         .map_err(|e| Error::Wallet(format!("Invalid C value '{}': {e}", stored.c)))?;
 
     Ok(Proof::new(amount, keyset_id, secret, c))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cashu::dhke::sign_message;
+    use cashu::nuts::nut00::BlindSignature;
+
+    #[test]
+    fn journaled_swap_is_rebuilt_from_restore() {
+        let mut sks = BTreeMap::new();
+        let mut pubs = BTreeMap::new();
+        for i in 0..8 {
+            let sk = SecretKey::generate();
+            pubs.insert(Amount::from(1u64 << i), sk.public_key());
+            sks.insert(Amount::from(1u64 << i), sk);
+        }
+        let keys = Keys::new(pubs);
+        let id = KeysetId::v1_from_keys(&keys);
+        let fee_and_amounts = (0u64, (0..8).map(|x| 1u64 << x).collect::<Vec<_>>()).into();
+        let pre =
+            PreMintSecrets::random(id, Amount::from(21), &SplitTarget::None, &fee_and_amounts)
+                .unwrap();
+
+        // Journal round-trips through the store file.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("proofs.json");
+        ProofStore::with_locked(&path, |s| {
+            s.pending_swaps
+                .push(PendingSwap::new("m", vec!["old".into()], &pre));
+            Ok(())
+        })
+        .unwrap();
+        let entry = ProofStore::load(&path).unwrap().pending_swaps.remove(0);
+
+        // The mint signed but the response was lost; restore returns the sigs.
+        let req: RestoreRequest = serde_json::from_value(entry.restore_request().unwrap()).unwrap();
+        assert_eq!(req.outputs, pre.blinded_messages());
+        let signatures: Vec<BlindSignature> = req
+            .outputs
+            .iter()
+            .map(|b| BlindSignature {
+                amount: b.amount,
+                keyset_id: id,
+                c: sign_message(&sks[&b.amount], &b.blinded_secret).unwrap(),
+                dleq: None,
+            })
+            .collect();
+        let resp = RestoreResponse {
+            outputs: req.outputs,
+            signatures: signatures.clone(),
+        };
+        let proofs = entry
+            .proofs_from_restore(&resp, &HashMap::from([(id, keys.clone())]))
+            .unwrap();
+        assert_eq!(
+            proofs,
+            construct_proofs(signatures, pre.rs(), pre.secrets(), &keys).unwrap()
+        );
+
+        commit_swap(&path, &entry.id, &proofs, "m", &entry.inputs).unwrap();
+        let store = ProofStore::load(&path).unwrap();
+        assert!(store.pending_swaps.is_empty());
+        assert_eq!(store.balance(), 21);
+        assert_eq!(store.unswapped_balance(), 0);
+    }
+
+    #[test]
+    fn only_mint_errors_count_as_rejections() {
+        assert!(is_mint_rejection(&Error::Daemon(
+            "Mint error (11001): token already spent".into()
+        )));
+        assert!(!is_mint_rejection(&Error::Daemon(
+            "Failed to read response from mint: reset".into()
+        )));
+    }
 }
