@@ -94,3 +94,7 @@ path = "tests/e2e_lnurl_proxy.rs"
 [[test]]
 name = "e2e_ldk_management_api"
 path = "tests/e2e_ldk_management_api.rs"
+
+[[test]]
+name = "e2e_mint_crash_recovery"
+path = "tests/e2e_mint_crash_recovery.rs"
