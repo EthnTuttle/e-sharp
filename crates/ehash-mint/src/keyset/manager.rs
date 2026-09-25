@@ -904,6 +904,28 @@ impl KeysetLifecycleManager {
         trigger_keyset_ids: &[KeysetId],
         payout_sats: u64,
     ) -> Result<(), ManagerError> {
+        // A payout is paid once. Callers read the cohort outside the lock (the
+        // chain-tip event, the node poll and maintenance all run
+        // `check_confirmations`), so a second call for the same coinbase can
+        // arrive after the first moved the cohort to Melting. Paying it again
+        // would carry the whole pool forward and back it twice.
+        for id in trigger_keyset_ids {
+            if let Some(lc) = self.store.get(id).await {
+                if !matches!(
+                    lc.state,
+                    KeysetState::Calculating { .. } | KeysetState::Orphaned { .. }
+                ) {
+                    warn!(
+                        keyset_id = %id,
+                        state = %lc.state.name(),
+                        payout_sats,
+                        "Payout cohort already left Calculating — payout already distributed, ignoring"
+                    );
+                    return Ok(());
+                }
+            }
+        }
+
         // Collect claimants: the trigger cohort plus every bucketed keyset.
         // Dedup by id — a keyset must never appear twice or it would be
         // allocated two slices of the same pool.
@@ -2308,6 +2330,42 @@ mod tests {
     }
 
     // ---- Payout pool accounting ----
+
+    #[tokio::test]
+    async fn test_repeated_payout_for_same_cohort_is_ignored() {
+        // Concurrent check_confirmations calls read the same Calculating cohort
+        // outside the lock; the second payout must not back the coinbase again.
+        let manager = test_manager_multi_tranche().await;
+        manager
+            .initialize_active_keysets("keyset0".to_string())
+            .await
+            .unwrap();
+        manager.record_issued_for_tranche(1, 100).await.unwrap();
+        manager
+            .handle_block_found([0x44; 32], [0; 32], 10)
+            .await
+            .unwrap();
+        let cohort = calculating_ids(&manager.store.get_all().await);
+        let pool = manager.config.calculate_available_sats(1_000_000);
+
+        let (a, b) = tokio::join!(
+            manager.distribute_payout(&cohort, 1_000_000),
+            manager.distribute_payout(&cohort, 1_000_000)
+        );
+        a.unwrap();
+        b.unwrap();
+
+        let backed: u64 = manager
+            .store
+            .get_melting()
+            .await
+            .iter()
+            .map(melting_sats)
+            .sum();
+        let carry = manager.store.get_payout_carryover().await.unwrap();
+        assert_eq!(backed, pool, "the coinbase backs the cohort once");
+        assert_eq!(carry, 0, "a repeated payout must not carry the pool forward");
+    }
 
     fn calculating_ids(all: &[KeysetLifecycle]) -> Vec<KeysetId> {
         all.iter()
