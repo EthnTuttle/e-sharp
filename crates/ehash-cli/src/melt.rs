@@ -25,6 +25,10 @@ pub struct KeysetLifecycleInfo {
     /// Melt info if keyset is in Melting state
     #[serde(default)]
     pub melt_info: Option<MeltInfo>,
+    /// Hex hash of the found block this keyset rotated on (Calculating on a
+    /// block, or Orphaned).
+    #[serde(default)]
+    pub block_hash: Option<String>,
 }
 
 /// Melt info for a keyset in Melting state
@@ -506,6 +510,7 @@ mod tests {
                     expires_at_height: u64::MAX,
                     bucketed_keysets: vec![],
                 }),
+                block_hash: None,
             },
             KeysetLifecycleInfo {
                 keyset_id: "ks2".to_string(),
@@ -514,6 +519,7 @@ mod tests {
                 total_issued_ehash: 500,
                 redeemed_ehash: 0,
                 melt_info: None,
+                block_hash: None,
             },
         ];
 

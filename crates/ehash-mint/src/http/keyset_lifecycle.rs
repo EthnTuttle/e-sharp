@@ -12,7 +12,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-use crate::keyset::{KeysetLifecycleManager, KeysetState};
+use crate::keyset::{KeysetLifecycleManager, KeysetState, PayoutTrigger};
 
 /// State for keyset lifecycle endpoints.
 #[derive(Clone)]
@@ -43,6 +43,25 @@ pub struct KeysetLifecycleInfo {
     /// Melt info if keyset is in Melting state
     #[serde(skip_serializing_if = "Option::is_none")]
     pub melt_info: Option<MeltInfoResponse>,
+    /// Hex hash of the found block this keyset rotated on (Calculating on a
+    /// block, or Orphaned), in the byte order the block-found report carried.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_hash: Option<String>,
+}
+
+/// Hash of the found block a keyset rotated on, if its state records one.
+fn block_hash_of(state: &KeysetState) -> Option<String> {
+    match state {
+        KeysetState::Calculating {
+            trigger: PayoutTrigger::BlockFound { block_hash, .. },
+            ..
+        } => Some(hex::encode(block_hash)),
+        KeysetState::Orphaned {
+            original_block_hash,
+            ..
+        } => Some(hex::encode(original_block_hash)),
+        _ => None,
+    }
 }
 
 /// Melt info for a keyset in Melting state
@@ -113,6 +132,7 @@ pub async fn get_keysets_lifecycle(
                 total_issued_ehash: lifecycle.total_issued_ehash,
                 redeemed_ehash,
                 melt_info,
+                block_hash: block_hash_of(&lifecycle.state),
             }
         })
         .collect();
@@ -168,6 +188,7 @@ pub async fn get_keyset_lifecycle(
                 total_issued_ehash: lifecycle.total_issued_ehash,
                 redeemed_ehash,
                 melt_info,
+                block_hash: block_hash_of(&lifecycle.state),
             };
 
             (StatusCode::OK, Json(info)).into_response()

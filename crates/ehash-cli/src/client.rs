@@ -86,6 +86,9 @@ pub struct Quote {
     /// Description/memo.
     #[serde(default)]
     pub description: Option<String>,
+    /// Keyset the quote must be minted on (absent from older mints).
+    #[serde(default)]
+    pub keyset_id: Option<String>,
 }
 
 /// Response from quote lookup endpoint.
@@ -118,6 +121,9 @@ pub struct QuoteDetailResponse {
     /// Request hash (for minting).
     #[serde(default)]
     pub request: Option<String>,
+    /// Keyset the quote must be minted on (absent from older mints).
+    #[serde(default)]
+    pub keyset_id: Option<String>,
 }
 
 /// HTTP client for mint API.

@@ -684,6 +684,14 @@ async fn dispatch_rpc_request(
                                 }
                             })
                             .map(|q| serde_json::json!({
+                                // `quote`/`unit`/`state` match the NUT-28 quote
+                                // shape wallets deserialize; `quote_id` and
+                                // `status` are kept for existing callers.
+                                "quote": q.quote_id,
+                                "unit": "ehash",
+                                "state": q.status.to_string(),
+                                "expiry": q.expires_at,
+                                "keyset_id": q.keyset_id,
                                 "quote_id": q.quote_id,
                                 "pubkey": q.pubkey_hex,
                                 "amount": q.amount,

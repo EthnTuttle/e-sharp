@@ -3,7 +3,7 @@
 //! Handles wallet key management, token minting (NUT-20), send/receive,
 //! and melt operations via the Iroh transport layer (no HTTP).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::mpsc::Sender;
@@ -345,6 +345,30 @@ async fn transport_get_ehash_keyset_id(
         .map_err(|e| format!("Invalid keyset ID: {}", e))
 }
 
+/// Keyset a quote must be minted on, with its keys.
+///
+/// This is the quote's bound keyset (the one credited with its issuance; the
+/// mint rejects outputs on any other), falling back to the first active ehash
+/// keyset for quotes from mints that predate binding. Keys are cached per keyset.
+async fn transport_quote_keys(
+    transport: &dyn MintTransportClient,
+    quote: &ehash_cli::client::Quote,
+    cache: &mut HashMap<KeysetId, Keys>,
+) -> Result<(KeysetId, Keys), String> {
+    let keyset_id = match &quote.keyset_id {
+        Some(id) => id
+            .parse()
+            .map_err(|e| format!("Invalid keyset ID {} on quote: {}", id, e))?,
+        None => transport_get_ehash_keyset_id(transport).await?,
+    };
+    if let Some(keys) = cache.get(&keyset_id) {
+        return Ok((keyset_id, keys.clone()));
+    }
+    let keys = transport_get_keyset_keys(transport, &keyset_id).await?;
+    cache.insert(keyset_id, keys.clone());
+    Ok((keyset_id, keys))
+}
+
 /// Get keys for a specific keyset via transport.
 async fn transport_get_keyset_keys(
     transport: &dyn MintTransportClient,
@@ -661,28 +685,20 @@ async fn handle_auto_mint(
         return;
     }
 
-    let keyset_id = match transport_get_ehash_keyset_id(transport).await {
-        Ok(id) => id,
-        Err(e) => {
-            debug!("Auto-mint: failed to get keyset: {}", e);
-            return;
-        }
-    };
-
-    let keys = match transport_get_keyset_keys(transport, &keyset_id).await {
-        Ok(k) => k,
-        Err(e) => {
-            debug!("Auto-mint: failed to get keys: {}", e);
-            return;
-        }
-    };
-
+    let mut keys_cache = HashMap::new();
     let mint_url = iroh_mint_url(transport);
     let mut total_amount = 0u64;
     let mut total_count = 0usize;
     let mut token_store = TokenStore::load(token_path).unwrap_or_default();
 
     for quote in &quotes {
+        let (keyset_id, keys) = match transport_quote_keys(transport, quote, &mut keys_cache).await {
+            Ok(k) => k,
+            Err(e) => {
+                debug!(quote_id = %quote.quote, error = %e, "Auto-mint: failed to get quote keyset");
+                continue;
+            }
+        };
         match transport_mint_tokens(transport, &quote.quote, quote.amount, keyset_id, &keys, wallet).await {
             Ok(proofs) => {
                 let minted: u64 = proofs.iter().map(|p| u64::from(p.amount)).sum();
@@ -735,30 +751,20 @@ async fn handle_mint_all(
         return;
     }
 
-    let keyset_id = match transport_get_ehash_keyset_id(transport).await {
-        Ok(id) => id,
-        Err(e) => {
-            let _ = event_tx.send(WalletEvent::Error(format!("Failed to get keyset: {}", e)));
-            ctx.request_repaint();
-            return;
-        }
-    };
-
-    let keys = match transport_get_keyset_keys(transport, &keyset_id).await {
-        Ok(k) => k,
-        Err(e) => {
-            let _ = event_tx.send(WalletEvent::Error(format!("Failed to get keys: {}", e)));
-            ctx.request_repaint();
-            return;
-        }
-    };
-
+    let mut keys_cache = HashMap::new();
     let mint_url = iroh_mint_url(transport);
     let mut total_amount = 0u64;
     let mut total_count = 0usize;
     let mut token_store = TokenStore::load(token_path).unwrap_or_default();
 
     for quote in &quotes {
+        let (keyset_id, keys) = match transport_quote_keys(transport, quote, &mut keys_cache).await {
+            Ok(k) => k,
+            Err(e) => {
+                warn!(quote_id = %quote.quote, error = %e, "Failed to get quote keyset");
+                continue;
+            }
+        };
         match transport_mint_tokens(transport, &quote.quote, quote.amount, keyset_id, &keys, wallet).await {
             Ok(proofs) => {
                 let minted: u64 = proofs.iter().map(|p| u64::from(p.amount)).sum();
@@ -818,19 +824,10 @@ async fn handle_mint_quote(
         }
     };
 
-    let keyset_id = match transport_get_ehash_keyset_id(transport).await {
-        Ok(id) => id,
-        Err(e) => {
-            let _ = event_tx.send(WalletEvent::Error(format!("Failed to get keyset: {}", e)));
-            ctx.request_repaint();
-            return;
-        }
-    };
-
-    let keys = match transport_get_keyset_keys(transport, &keyset_id).await {
+    let (keyset_id, keys) = match transport_quote_keys(transport, quote, &mut HashMap::new()).await {
         Ok(k) => k,
         Err(e) => {
-            let _ = event_tx.send(WalletEvent::Error(format!("Failed to get keys: {}", e)));
+            let _ = event_tx.send(WalletEvent::Error(format!("Failed to get quote keyset: {}", e)));
             ctx.request_repaint();
             return;
         }

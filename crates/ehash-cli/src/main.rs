@@ -429,16 +429,7 @@ async fn handle_mint_command(
     let client = MintClient::new(&mint_url);
     let redeemer = MintRedeemer::new(&mint_url);
 
-    // Get keyset info upfront
     println!("Connecting to mint at {}...", mint_url);
-    let keyset_id = redeemer
-        .get_ehash_keyset_id()
-        .await
-        .context("Failed to get ehash keyset")?;
-    let keys = redeemer
-        .get_keyset_keys(&keyset_id)
-        .await
-        .context("Failed to get keyset keys")?;
 
     // Collect quotes to mint
     let quotes_to_mint = if all {
@@ -477,8 +468,13 @@ async fn handle_mint_command(
             expiry: detail.expiry,
             created_at: detail.created_at,
             description: detail.description,
+            keyset_id: detail.keyset_id,
         }]
     };
+
+    // Each quote must be minted on the keyset it is bound to; quotes from
+    // mints that predate binding fall back to the first active keyset.
+    let mut keys_by_keyset = std::collections::HashMap::new();
 
     // Mint each quote
     let mut total_minted = 0u64;
@@ -489,7 +485,25 @@ async fn handle_mint_command(
         println!();
         println!("Minting quote {}...", quote.quote);
 
-        match redeemer.mint_tokens(quote, keyset_id, &keys, &wallet).await {
+        let keyset_id = match &quote.keyset_id {
+            Some(id) => id
+                .parse()
+                .with_context(|| format!("Invalid keyset id {id} on quote"))?,
+            None => redeemer
+                .get_ehash_keyset_id()
+                .await
+                .context("Failed to get ehash keyset")?,
+        };
+        if let std::collections::hash_map::Entry::Vacant(slot) = keys_by_keyset.entry(keyset_id) {
+            let keys = redeemer
+                .get_keyset_keys(&keyset_id)
+                .await
+                .with_context(|| format!("Failed to get keys for keyset {keyset_id}"))?;
+            slot.insert(keys);
+        }
+        let keys = &keys_by_keyset[&keyset_id];
+
+        match redeemer.mint_tokens(quote, keyset_id, keys, &wallet).await {
             Ok(proofs) => {
                 let amount: u64 = proofs.iter().map(|p| u64::from(p.amount)).sum();
                 total_minted += amount;
