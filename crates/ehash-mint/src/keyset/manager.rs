@@ -2,7 +2,7 @@
 
 use super::config::KeysetLifecycleConfig;
 use super::state::{KeysetId, KeysetLifecycle, KeysetState, PayoutTrigger, StateTransitionError};
-use super::store::{KeysetStore, StoreError};
+use super::store::{ExpireOutcome, KeysetStore, MeltRedemption, MeltReserveOutcome, StoreError};
 use crate::bitcoin::{BitcoinRpcClient, BitcoinRpcError, ChainTipInfo};
 use crate::config::TrancheConfig;
 use ehash_sv2::HEIGHT_UNKNOWN;
@@ -1108,7 +1108,7 @@ impl KeysetLifecycleManager {
         let melting = self.store.get_melting().await;
         let mut expired = Vec::new();
 
-        for mut lifecycle in melting {
+        for lifecycle in melting {
             if let KeysetState::Melting {
                 entered_at_height, ..
             } = &lifecycle.state
@@ -1124,8 +1124,24 @@ impl KeysetLifecycleManager {
                         "Keyset melting period expired (block-based)"
                     );
 
-                    lifecycle.transition_to_expired()?;
-                    self.store.update(lifecycle.clone()).await?;
+                    // A payout in flight still counts against this keyset's
+                    // melting row; expire it once every melt has resolved.
+                    let lifecycle = match self
+                        .store
+                        .expire_melting_if_idle(&lifecycle.keyset_id)
+                        .await?
+                    {
+                        ExpireOutcome::Expired(lc) => lc,
+                        ExpireOutcome::InFlight(n) => {
+                            info!(
+                                keyset_id = %lifecycle.keyset_id,
+                                in_flight = n,
+                                "Deferring expiry until in-flight melts resolve"
+                            );
+                            continue;
+                        }
+                        ExpireOutcome::NotMelting => continue,
+                    };
                     expired.push(lifecycle.keyset_id.clone());
 
                     // Log forfeited amounts
@@ -1195,50 +1211,88 @@ impl KeysetLifecycleManager {
         Ok(())
     }
 
-    /// Atomically try to reserve liquidity for a melt. Returns true if successful.
-    /// This prevents the TOCTOU race between checking remaining_sats and recording.
-    pub async fn try_record_redemption(
+    /// Reserve liquidity for melt `quote_id` and record the redemption.
+    /// See [`KeysetStore::reserve_melt`].
+    pub async fn reserve_melt(
         &self,
+        quote_id: &str,
         keyset_id: &KeysetId,
         ehash_amount: u64,
         sat_amount: u64,
-    ) -> Result<bool, ManagerError> {
-        let reserved = self
+        payment_hash: &[u8; 32],
+    ) -> Result<MeltReserveOutcome, ManagerError> {
+        let outcome = self
             .store
-            .try_record_redemption(keyset_id, ehash_amount, sat_amount)
+            .reserve_melt(quote_id, keyset_id, ehash_amount, sat_amount, payment_hash)
             .await?;
-
-        if reserved {
-            debug!(
-                keyset_id = %keyset_id,
-                ehash_amount = ehash_amount,
-                sat_amount = sat_amount,
-                "Atomically reserved liquidity for melt"
-            );
-        }
-
-        Ok(reserved)
+        debug!(
+            quote_id,
+            keyset_id = %keyset_id,
+            ehash_amount,
+            sat_amount,
+            outcome = ?outcome,
+            "Melt reservation"
+        );
+        Ok(outcome)
     }
 
-    /// Roll back a previously reserved redemption when LN payment fails.
-    pub async fn rollback_redemption(
+    /// Record a melt refused before any reservation.
+    pub async fn reject_melt(
         &self,
+        quote_id: &str,
         keyset_id: &KeysetId,
         ehash_amount: u64,
         sat_amount: u64,
+        reason: &str,
     ) -> Result<(), ManagerError> {
-        self.store
-            .rollback_redemption(keyset_id, ehash_amount, sat_amount)
-            .await?;
+        Ok(self
+            .store
+            .reject_melt(quote_id, keyset_id, ehash_amount, sat_amount, reason)
+            .await?)
+    }
 
-        warn!(
-            keyset_id = %keyset_id,
-            ehash_amount = ehash_amount,
-            sat_amount = sat_amount,
-            "Rolled back reserved liquidity after LN payment failure"
-        );
+    /// Mark a reserved melt as handed to the LN backend.
+    pub async fn mark_melt_dispatching(&self, quote_id: &str) -> Result<bool, ManagerError> {
+        Ok(self.store.mark_melt_dispatching(quote_id).await?)
+    }
 
-        Ok(())
+    /// Mark a dispatched melt as in flight.
+    pub async fn mark_melt_pending(&self, quote_id: &str) -> Result<bool, ManagerError> {
+        Ok(self.store.mark_melt_pending(quote_id).await?)
+    }
+
+    /// Mark a melt paid; its reservation becomes the payout.
+    pub async fn settle_melt_paid(
+        &self,
+        quote_id: &str,
+        payment_proof: Option<&str>,
+    ) -> Result<bool, ManagerError> {
+        Ok(self.store.settle_melt_paid(quote_id, payment_proof).await?)
+    }
+
+    /// Mark a melt failed and release its reservation (at most once).
+    pub async fn fail_melt(&self, quote_id: &str, reason: &str) -> Result<bool, ManagerError> {
+        let released = self.store.fail_melt(quote_id, reason).await?;
+        if released {
+            warn!(quote_id, reason, "Melt failed; released reserved liquidity");
+        }
+        Ok(released)
+    }
+
+    /// Fetch the redemption record for a melt quote.
+    pub async fn get_melt_redemption(
+        &self,
+        quote_id: &str,
+    ) -> Result<Option<MeltRedemption>, ManagerError> {
+        Ok(self.store.get_melt_redemption(quote_id).await?)
+    }
+
+    /// Fetch the redemption record paying `payment_hash`.
+    pub async fn get_melt_redemption_by_hash(
+        &self,
+        payment_hash: &[u8; 32],
+    ) -> Result<Option<MeltRedemption>, ManagerError> {
+        Ok(self.store.get_melt_redemption_by_hash(payment_hash).await?)
     }
 
     /// Get keyset info for melt validation.
@@ -1526,6 +1580,42 @@ mod tests {
 
         let info = manager.get_melt_info(&"keyset1".to_string()).await.unwrap();
         assert!(info.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_check_expiry_waits_for_in_flight_melts() {
+        let store = Arc::new(KeysetStore::new_in_memory());
+        let mut lc = KeysetLifecycle::new_active("ks_busy".to_string(), 0);
+        lc.transition_to_calculating_ln([1u8; 32], 100_000).unwrap();
+        lc.transition_to_melting(0.001, 100_000, 100_000_000, 1000, vec![], 100)
+            .unwrap();
+        store.upsert(lc).await.unwrap();
+        let manager = KeysetLifecycleManager::new(test_config(), store.clone(), single_tranche());
+
+        let ks = "ks_busy".to_string();
+        manager
+            .reserve_melt("q1", &ks, 2_000_000, 2_000, &[7u8; 32])
+            .await
+            .unwrap();
+        manager.mark_melt_dispatching("q1").await.unwrap();
+        // entered at 100 with a 10-block window: 200 is well past expiry.
+        store.record_chain_tip(200, [9u8; 32], None).await.unwrap();
+
+        assert!(manager.check_expiry().await.unwrap().is_empty());
+        assert!(store.get(&ks).await.unwrap().state.is_melting());
+
+        manager.mark_melt_pending("q1").await.unwrap();
+        assert!(manager.check_expiry().await.unwrap().is_empty());
+
+        manager.fail_melt("q1", "ln failed").await.unwrap();
+        assert_eq!(manager.check_expiry().await.unwrap(), vec![ks.clone()]);
+        assert!(matches!(
+            store.get(&ks).await.unwrap().state,
+            KeysetState::Expired {
+                unredeemed_sats: 100_000,
+                ..
+            }
+        ));
     }
 
     #[tokio::test]

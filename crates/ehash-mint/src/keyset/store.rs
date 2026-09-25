@@ -230,23 +230,340 @@ impl KeysetStore {
         Ok(rows > 0)
     }
 
-    /// Roll back a previously reserved redemption (used when LN payment fails after reservation).
-    pub async fn rollback_redemption(
+    // -----------------------------------------------------------------------
+    // Melt redemption ledger
+    // -----------------------------------------------------------------------
+
+    /// Reserve liquidity for melt `quote_id`, recording the redemption in the
+    /// same transaction as the counter update.
+    ///
+    /// Idempotent per quote: a quote that already holds a live record
+    /// (reserved/dispatching/pending/paid) gets `Existing` and nothing is
+    /// reserved twice. A quote whose earlier attempt failed or was rejected is
+    /// re-reserved as a retry.
+    pub async fn reserve_melt(
         &self,
+        quote_id: &str,
         keyset_id: &KeysetId,
         ehash_amount: u64,
         sat_amount: u64,
+        payment_hash: &[u8; 32],
+    ) -> Result<MeltReserveOutcome, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        let tx = conn.unchecked_transaction().map_err(StoreError::from_db)?;
+        let now = unix_now();
+
+        let existing = get_melt_redemption_with_conn(&tx, quote_id)?;
+        if let Some(record) = existing.as_ref() {
+            if record.state.is_live() {
+                return Ok(MeltReserveOutcome::Existing(record.clone()));
+            }
+        }
+
+        // A live quote already paying this invoice: never dispatch it twice.
+        let hash_in_use: bool = tx
+            .query_row(
+                &format!(
+                    "SELECT 1 FROM ehash_melt_redemptions
+                     WHERE payment_hash = ?1 AND quote_id != ?2 AND state IN ({LIVE_STATES})"
+                ),
+                params![payment_hash.as_slice(), quote_id],
+                |_| Ok(true),
+            )
+            .optional()
+            .map_err(StoreError::from_db)?
+            .unwrap_or(false);
+
+        let (outcome, state, reserved, reason) = if hash_in_use {
+            (
+                MeltReserveOutcome::DuplicateHash,
+                MeltRedemptionState::Rejected,
+                false,
+                Some("invoice already being paid by another melt"),
+            )
+        } else {
+            let rows = tx
+                .execute(
+                    "UPDATE ehash_keyset_melting
+                     SET paid_out_sats = paid_out_sats + ?1,
+                         redeemed_ehash = redeemed_ehash + ?2
+                     WHERE keyset_id = ?3
+                       AND (available_sats - paid_out_sats) >= ?1",
+                    params![sat_amount, ehash_amount, keyset_id],
+                )
+                .map_err(StoreError::from_db)?;
+            if rows > 0 {
+                (
+                    MeltReserveOutcome::Reserved,
+                    MeltRedemptionState::Reserved,
+                    true,
+                    None,
+                )
+            } else {
+                (
+                    MeltReserveOutcome::Insufficient,
+                    MeltRedemptionState::Rejected,
+                    false,
+                    Some("insufficient liquidity"),
+                )
+            }
+        };
+
+        // A rejected row keeps no payment hash so it can never collide with
+        // the live-hash index or be matched by a hash lookup.
+        let stored_hash = reserved.then(|| payment_hash.to_vec());
+        if existing.is_some() {
+            tx.execute(
+                "UPDATE ehash_melt_redemptions
+                 SET keyset_id = ?2, ehash_amount = ?3, sat_amount = ?4, payment_hash = ?5,
+                     state = ?6, reserved = ?7, payment_proof = NULL, failure_reason = ?8,
+                     attempts = attempts + 1, updated_at = ?9
+                 WHERE quote_id = ?1",
+                params![
+                    quote_id,
+                    keyset_id,
+                    ehash_amount,
+                    sat_amount,
+                    stored_hash,
+                    state.as_str(),
+                    reserved,
+                    reason,
+                    now
+                ],
+            )
+            .map_err(StoreError::from_db)?;
+        } else {
+            tx.execute(
+                "INSERT INTO ehash_melt_redemptions
+                     (quote_id, keyset_id, ehash_amount, sat_amount, payment_hash, state,
+                      reserved, failure_reason, attempts, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?9)",
+                params![
+                    quote_id,
+                    keyset_id,
+                    ehash_amount,
+                    sat_amount,
+                    stored_hash,
+                    state.as_str(),
+                    reserved,
+                    reason,
+                    now
+                ],
+            )
+            .map_err(StoreError::from_db)?;
+        }
+
+        tx.commit().map_err(StoreError::from_db)?;
+        Ok(outcome)
+    }
+
+    /// Record a melt that was refused before any liquidity was reserved. Never
+    /// overwrites a live record: a quote that may still be paying stays as is.
+    pub async fn reject_melt(
+        &self,
+        quote_id: &str,
+        keyset_id: &KeysetId,
+        ehash_amount: u64,
+        sat_amount: u64,
+        reason: &str,
     ) -> Result<(), StoreError> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "UPDATE ehash_keyset_melting
-             SET paid_out_sats = paid_out_sats - ?1,
-                 redeemed_ehash = redeemed_ehash - ?2
-             WHERE keyset_id = ?3",
-            params![sat_amount, ehash_amount, keyset_id],
+            "INSERT INTO ehash_melt_redemptions
+                 (quote_id, keyset_id, ehash_amount, sat_amount, payment_hash, state,
+                  reserved, failure_reason, attempts, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, NULL, 'rejected', 0, ?5, 1, ?6, ?6)
+             ON CONFLICT(quote_id) DO UPDATE SET
+                 state = 'rejected', failure_reason = excluded.failure_reason,
+                 attempts = attempts + 1, updated_at = excluded.updated_at
+             WHERE state IN ('failed', 'rejected')",
+            params![
+                quote_id,
+                keyset_id,
+                ehash_amount,
+                sat_amount,
+                reason,
+                unix_now()
+            ],
         )
         .map_err(StoreError::from_db)?;
         Ok(())
+    }
+
+    /// `reserved -> dispatching`, written before the LN backend is called so a
+    /// crash mid-dispatch is never mistaken for "never sent". Returns false
+    /// if the record was not in `reserved`.
+    pub async fn mark_melt_dispatching(&self, quote_id: &str) -> Result<bool, StoreError> {
+        self.set_melt_state(quote_id, "dispatching", "state = 'reserved'")
+    }
+
+    /// Record that the LN backend reported the payment as in flight.
+    pub async fn mark_melt_pending(&self, quote_id: &str) -> Result<bool, StoreError> {
+        self.set_melt_state(quote_id, "pending", "state IN ('dispatching', 'pending')")
+    }
+
+    /// Mark a melt paid. The reservation becomes the permanent payout, so the
+    /// counters are left as they are. Idempotent.
+    pub async fn settle_melt_paid(
+        &self,
+        quote_id: &str,
+        payment_proof: Option<&str>,
+    ) -> Result<bool, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        let rows = conn
+            .execute(
+                "UPDATE ehash_melt_redemptions
+                 SET state = 'paid', payment_proof = COALESCE(?2, payment_proof), updated_at = ?3
+                 WHERE quote_id = ?1 AND state IN ('reserved', 'dispatching', 'pending', 'paid')",
+                params![quote_id, payment_proof, unix_now()],
+            )
+            .map_err(StoreError::from_db)?;
+        Ok(rows > 0)
+    }
+
+    /// Mark a melt failed and release its reservation, exactly once.
+    ///
+    /// Only call this when the payment definitely never settles. A record that
+    /// is already failed/rejected is left alone (no double release), and a
+    /// paid record is never failed. Returns true if this call made the change.
+    pub async fn fail_melt(&self, quote_id: &str, reason: &str) -> Result<bool, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        let tx = conn.unchecked_transaction().map_err(StoreError::from_db)?;
+
+        let Some(record) = get_melt_redemption_with_conn(&tx, quote_id)? else {
+            return Ok(false);
+        };
+        match record.state {
+            MeltRedemptionState::Failed | MeltRedemptionState::Rejected => return Ok(false),
+            MeltRedemptionState::Paid => {
+                tracing::error!(
+                    quote_id,
+                    reason,
+                    "Refusing to fail a melt that is already paid"
+                );
+                return Ok(false);
+            }
+            _ => {}
+        }
+
+        if record.reserved {
+            let rows = tx
+                .execute(
+                    "UPDATE ehash_keyset_melting
+                     SET paid_out_sats = paid_out_sats - ?1,
+                         redeemed_ehash = redeemed_ehash - ?2
+                     WHERE keyset_id = ?3 AND paid_out_sats >= ?1 AND redeemed_ehash >= ?2",
+                    params![record.sat_amount, record.ehash_amount, record.keyset_id],
+                )
+                .map_err(StoreError::from_db)?;
+            if rows == 0 {
+                // The keyset left Melting (or the counters no longer cover this
+                // reservation). Credit the unpaid amount to the expired row so
+                // the forfeited totals stay honest.
+                let expired = tx
+                    .execute(
+                        "UPDATE ehash_keyset_expired
+                         SET unredeemed_sats = unredeemed_sats + ?1,
+                             unredeemed_ehash = unredeemed_ehash + ?2
+                         WHERE keyset_id = ?3",
+                        params![record.sat_amount, record.ehash_amount, record.keyset_id],
+                    )
+                    .map_err(StoreError::from_db)?;
+                tracing::warn!(
+                    quote_id,
+                    keyset_id = %record.keyset_id,
+                    sat_amount = record.sat_amount,
+                    moved_to_expired = expired > 0,
+                    "Released melt reservation outside the melting counters"
+                );
+            }
+        }
+
+        tx.execute(
+            "UPDATE ehash_melt_redemptions
+             SET state = 'failed', reserved = 0, failure_reason = ?2, updated_at = ?3
+             WHERE quote_id = ?1",
+            params![quote_id, reason, unix_now()],
+        )
+        .map_err(StoreError::from_db)?;
+        tx.commit().map_err(StoreError::from_db)?;
+        Ok(true)
+    }
+
+    /// Fetch the redemption record for a melt quote.
+    pub async fn get_melt_redemption(
+        &self,
+        quote_id: &str,
+    ) -> Result<Option<MeltRedemption>, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        get_melt_redemption_with_conn(&conn, quote_id)
+    }
+
+    /// Fetch the live redemption record paying `payment_hash`, if any.
+    pub async fn get_melt_redemption_by_hash(
+        &self,
+        payment_hash: &[u8; 32],
+    ) -> Result<Option<MeltRedemption>, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            &format!(
+                "SELECT {MELT_REDEMPTION_COLUMNS} FROM ehash_melt_redemptions
+                 WHERE payment_hash = ?1
+                 ORDER BY (state IN ({LIVE_STATES})) DESC, updated_at DESC
+                 LIMIT 1"
+            ),
+            params![payment_hash.as_slice()],
+            melt_redemption_from_row,
+        )
+        .optional()
+        .map_err(StoreError::from_db)
+    }
+
+    /// Transition a Melting keyset to Expired unless one of its melts is still
+    /// in flight. The check and the write happen under one lock, so a melt
+    /// cannot reserve against the keyset in between.
+    pub async fn expire_melting_if_idle(
+        &self,
+        keyset_id: &KeysetId,
+    ) -> Result<ExpireOutcome, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        let in_flight: u64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM ehash_melt_redemptions
+                 WHERE keyset_id = ?1 AND state IN ('reserved', 'dispatching', 'pending')",
+                params![keyset_id],
+                |r| r.get(0),
+            )
+            .map_err(StoreError::from_db)?;
+        if in_flight > 0 {
+            return Ok(ExpireOutcome::InFlight(in_flight));
+        }
+
+        let Some(mut lifecycle) = get_with_conn(&conn, keyset_id)? else {
+            return Err(StoreError::NotFound(keyset_id.clone()));
+        };
+        if !matches!(lifecycle.state, KeysetState::Melting { .. }) {
+            return Ok(ExpireOutcome::NotMelting);
+        }
+        lifecycle
+            .transition_to_expired()
+            .map_err(|e| StoreError::InvalidState(e.to_string()))?;
+        write_lifecycle(&conn, &lifecycle, true)?;
+        Ok(ExpireOutcome::Expired(lifecycle))
+    }
+
+    fn set_melt_state(&self, quote_id: &str, state: &str, guard: &str) -> Result<bool, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        let rows = conn
+            .execute(
+                &format!(
+                    "UPDATE ehash_melt_redemptions SET state = ?2, updated_at = ?3
+                     WHERE quote_id = ?1 AND {guard}"
+                ),
+                params![quote_id, state, unix_now()],
+            )
+            .map_err(StoreError::from_db)?;
+        Ok(rows > 0)
     }
 
     // -----------------------------------------------------------------------
@@ -676,6 +993,31 @@ fn create_tables(conn: &Connection) -> Result<(), StoreError> {
 
         CREATE INDEX IF NOT EXISTS idx_ehash_keysets_state
             ON ehash_keysets(state);
+
+        -- One row per melt quote: what was reserved and how the payout ended.
+        -- No FK to ehash_keysets: the record must outlive the melting row.
+        CREATE TABLE IF NOT EXISTS ehash_melt_redemptions (
+            quote_id       TEXT    PRIMARY KEY,
+            keyset_id      TEXT    NOT NULL,
+            ehash_amount   INTEGER NOT NULL,
+            sat_amount     INTEGER NOT NULL,
+            payment_hash   BLOB,
+            state          TEXT    NOT NULL
+                CHECK(state IN ('reserved','dispatching','pending','paid','failed','rejected')),
+            reserved       INTEGER NOT NULL,
+            payment_proof  TEXT,
+            failure_reason TEXT,
+            attempts       INTEGER NOT NULL DEFAULT 1,
+            created_at     INTEGER NOT NULL,
+            updated_at     INTEGER NOT NULL
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_melt_redemptions_live_hash
+            ON ehash_melt_redemptions(payment_hash)
+            WHERE state IN ('reserved','dispatching','pending','paid');
+
+        CREATE INDEX IF NOT EXISTS idx_melt_redemptions_keyset
+            ON ehash_melt_redemptions(keyset_id, state);
         ",
     )
     .map_err(StoreError::from_db)
@@ -723,6 +1065,56 @@ fn migrate(conn: &Connection) -> Result<(), StoreError> {
     }
 
     Ok(())
+}
+
+const LIVE_STATES: &str = "'reserved', 'dispatching', 'pending', 'paid'";
+
+const MELT_REDEMPTION_COLUMNS: &str = "quote_id, keyset_id, ehash_amount, sat_amount, \
+     payment_hash, state, reserved, payment_proof, failure_reason, attempts";
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn get_melt_redemption_with_conn(
+    conn: &Connection,
+    quote_id: &str,
+) -> Result<Option<MeltRedemption>, StoreError> {
+    conn.query_row(
+        &format!(
+            "SELECT {MELT_REDEMPTION_COLUMNS} FROM ehash_melt_redemptions WHERE quote_id = ?1"
+        ),
+        params![quote_id],
+        melt_redemption_from_row,
+    )
+    .optional()
+    .map_err(StoreError::from_db)
+}
+
+fn melt_redemption_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MeltRedemption> {
+    let state: String = r.get(5)?;
+    let payment_hash: Option<Vec<u8>> = r.get(4)?;
+    Ok(MeltRedemption {
+        quote_id: r.get(0)?,
+        keyset_id: r.get(1)?,
+        ehash_amount: r.get(2)?,
+        sat_amount: r.get(3)?,
+        payment_hash: payment_hash.and_then(|h| h.try_into().ok()),
+        state: MeltRedemptionState::parse(&state).ok_or_else(|| {
+            rusqlite::Error::FromSqlConversionFailure(
+                5,
+                rusqlite::types::Type::Text,
+                format!("unknown melt redemption state {state}").into(),
+            )
+        })?,
+        reserved: r.get(6)?,
+        payment_proof: r.get(7)?,
+        failure_reason: r.get(8)?,
+        attempts: r.get(9)?,
+    })
 }
 
 fn get_with_conn(
@@ -1353,6 +1745,101 @@ impl std::fmt::Display for StoreStats {
 }
 
 // ---------------------------------------------------------------------------
+// Melt redemption records
+// ---------------------------------------------------------------------------
+
+/// Where a melt payout stands. `Reserved`, `Dispatching` and `Pending` hold
+/// liquidity; `Paid` keeps it as the payout; `Failed`/`Rejected` hold none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeltRedemptionState {
+    /// Liquidity reserved, LN backend not called yet.
+    Reserved,
+    /// LN backend called; the outcome is not known.
+    Dispatching,
+    /// LN backend reported the payment in flight.
+    Pending,
+    /// Payment settled.
+    Paid,
+    /// Payment definitely did not settle; reservation released.
+    Failed,
+    /// Refused before any reservation.
+    Rejected,
+}
+
+impl MeltRedemptionState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Reserved => "reserved",
+            Self::Dispatching => "dispatching",
+            Self::Pending => "pending",
+            Self::Paid => "paid",
+            Self::Failed => "failed",
+            Self::Rejected => "rejected",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "reserved" => Self::Reserved,
+            "dispatching" => Self::Dispatching,
+            "pending" => Self::Pending,
+            "paid" => Self::Paid,
+            "failed" => Self::Failed,
+            "rejected" => Self::Rejected,
+            _ => return None,
+        })
+    }
+
+    /// True while the quote may still pay (or has paid).
+    pub fn is_live(&self) -> bool {
+        matches!(
+            self,
+            Self::Reserved | Self::Dispatching | Self::Pending | Self::Paid
+        )
+    }
+}
+
+/// Persisted record of one melt quote's payout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MeltRedemption {
+    pub quote_id: String,
+    pub keyset_id: KeysetId,
+    pub ehash_amount: u64,
+    pub sat_amount: u64,
+    pub payment_hash: Option<[u8; 32]>,
+    pub state: MeltRedemptionState,
+    /// True while this record holds liquidity in the melting counters.
+    pub reserved: bool,
+    pub payment_proof: Option<String>,
+    pub failure_reason: Option<String>,
+    pub attempts: u32,
+}
+
+/// Result of [`KeysetStore::reserve_melt`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MeltReserveOutcome {
+    /// Liquidity reserved; the record is in `Reserved`.
+    Reserved,
+    /// The quote already has a live record; nothing was reserved.
+    Existing(MeltRedemption),
+    /// Not enough liquidity left (or the keyset is not Melting).
+    Insufficient,
+    /// Another live melt is already paying this invoice.
+    DuplicateHash,
+}
+
+/// Result of [`KeysetStore::expire_melting_if_idle`].
+#[derive(Debug, Clone)]
+pub enum ExpireOutcome {
+    /// The keyset is now Expired.
+    Expired(KeysetLifecycle),
+    /// This many melts are still in flight; expiry is deferred.
+    InFlight(u64),
+    /// The keyset was no longer Melting.
+    NotMelting,
+}
+
+// ---------------------------------------------------------------------------
 // StoreError
 // ---------------------------------------------------------------------------
 
@@ -1366,6 +1853,9 @@ pub enum StoreError {
 
     #[error("Serialization error: {0}")]
     Serialization(String),
+
+    #[error("Invalid state: {0}")]
+    InvalidState(String),
 }
 
 impl StoreError {
@@ -1980,35 +2470,287 @@ mod tests {
         assert_eq!(lc.remaining_sats(), Some(100_000));
     }
 
-    #[tokio::test]
-    async fn test_rollback_redemption() {
-        let store = in_memory_store();
-        let mut lc = KeysetLifecycle::new_active("ks_rollback".to_string(), 0);
-        lc.transition_to_calculating_ln([3u8; 32], 1_000_000)
+    async fn melting_keyset(store: &KeysetStore, keyset_id: &str, available_sats: u64) {
+        let mut lc = KeysetLifecycle::new_active(keyset_id.to_string(), 0);
+        lc.transition_to_calculating_ln([3u8; 32], available_sats)
             .unwrap();
-        lc.transition_to_melting(0.001, 1_000_000, 1_000_000_000, 1000, vec![], 100)
-            .unwrap();
+        lc.transition_to_melting(
+            0.001,
+            available_sats,
+            available_sats * 1000,
+            1000,
+            vec![],
+            100,
+        )
+        .unwrap();
         store.upsert(lc).await.unwrap();
+    }
 
-        // Reserve 600_000
+    async fn remaining(store: &KeysetStore, keyset_id: &str) -> u64 {
+        store
+            .get(&keyset_id.to_string())
+            .await
+            .unwrap()
+            .remaining_sats()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_fail_melt_releases_exactly_once() {
+        let store = in_memory_store();
+        let ks = "ks_fail".to_string();
+        melting_keyset(&store, &ks, 1_000_000).await;
+
+        let outcome = store
+            .reserve_melt("q1", &ks, 600_000_000, 600_000, &[1u8; 32])
+            .await
+            .unwrap();
+        assert_eq!(outcome, MeltReserveOutcome::Reserved);
+        assert_eq!(remaining(&store, &ks).await, 400_000);
+
+        assert!(store.fail_melt("q1", "ln failed").await.unwrap());
+        assert_eq!(remaining(&store, &ks).await, 1_000_000);
+        // A second release is a no-op, not a double credit.
+        assert!(!store.fail_melt("q1", "ln failed").await.unwrap());
+        assert_eq!(remaining(&store, &ks).await, 1_000_000);
+
+        let record = store.get_melt_redemption("q1").await.unwrap().unwrap();
+        assert_eq!(record.state, MeltRedemptionState::Failed);
+        assert!(!record.reserved);
+        // A missing quote cannot be failed.
+        assert!(!store.fail_melt("nope", "x").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn test_fail_melt_never_underflows() {
+        let store = in_memory_store();
+        let ks = "ks_underflow".to_string();
+        melting_keyset(&store, &ks, 1_000_000).await;
+        store
+            .reserve_melt("q1", &ks, 1_000, 1_000, &[1u8; 32])
+            .await
+            .unwrap();
+        // Counters no longer cover the reservation (e.g. edited by hand).
+        store
+            .conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE ehash_keyset_melting SET paid_out_sats = 10, redeemed_ehash = 10",
+                [],
+            )
+            .unwrap();
+
+        assert!(store.fail_melt("q1", "ln failed").await.unwrap());
+        assert_eq!(remaining(&store, &ks).await, 1_000_000 - 10);
+    }
+
+    #[tokio::test]
+    async fn test_settled_melt_is_never_failed() {
+        let store = in_memory_store();
+        let ks = "ks_paid".to_string();
+        melting_keyset(&store, &ks, 1_000_000).await;
+        store
+            .reserve_melt("q1", &ks, 2_000, 2_000, &[1u8; 32])
+            .await
+            .unwrap();
+        assert!(store.mark_melt_dispatching("q1").await.unwrap());
         assert!(store
-            .try_record_redemption(&"ks_rollback".to_string(), 600_000_000, 600_000)
+            .settle_melt_paid("q1", Some("preimage"))
             .await
             .unwrap());
+        assert!(
+            store.settle_melt_paid("q1", None).await.unwrap(),
+            "idempotent"
+        );
 
-        // Remaining should be 400_000
-        let lc = store.get(&"ks_rollback".to_string()).await.unwrap();
-        assert_eq!(lc.remaining_sats(), Some(400_000));
+        assert!(!store.fail_melt("q1", "late failure").await.unwrap());
+        let record = store.get_melt_redemption("q1").await.unwrap().unwrap();
+        assert_eq!(record.state, MeltRedemptionState::Paid);
+        assert_eq!(record.payment_proof.as_deref(), Some("preimage"));
+        assert_eq!(remaining(&store, &ks).await, 1_000_000 - 2_000);
+    }
 
-        // Rollback
-        store
-            .rollback_redemption(&"ks_rollback".to_string(), 600_000_000, 600_000)
+    #[tokio::test]
+    async fn test_reserve_melt_is_idempotent_and_retries_after_failure() {
+        let store = in_memory_store();
+        let ks = "ks_idem".to_string();
+        melting_keyset(&store, &ks, 1_000_000).await;
+
+        assert_eq!(
+            store
+                .reserve_melt("q1", &ks, 5_000, 5_000, &[1u8; 32])
+                .await
+                .unwrap(),
+            MeltReserveOutcome::Reserved
+        );
+        let again = store
+            .reserve_melt("q1", &ks, 5_000, 5_000, &[1u8; 32])
             .await
             .unwrap();
+        assert!(
+            matches!(again, MeltReserveOutcome::Existing(ref r) if r.state == MeltRedemptionState::Reserved)
+        );
+        assert_eq!(
+            remaining(&store, &ks).await,
+            1_000_000 - 5_000,
+            "reserved once"
+        );
 
-        // Back to 1_000_000
-        let lc = store.get(&"ks_rollback".to_string()).await.unwrap();
-        assert_eq!(lc.remaining_sats(), Some(1_000_000));
+        store.fail_melt("q1", "ln failed").await.unwrap();
+        assert_eq!(
+            store
+                .reserve_melt("q1", &ks, 5_000, 5_000, &[1u8; 32])
+                .await
+                .unwrap(),
+            MeltReserveOutcome::Reserved
+        );
+        let record = store.get_melt_redemption("q1").await.unwrap().unwrap();
+        assert_eq!(record.attempts, 2);
+        assert!(record.reserved);
+        assert_eq!(remaining(&store, &ks).await, 1_000_000 - 5_000);
+    }
+
+    #[tokio::test]
+    async fn test_reserve_melt_rejects_without_reserving() {
+        let store = in_memory_store();
+        let ks = "ks_reject".to_string();
+        melting_keyset(&store, &ks, 10_000).await;
+
+        assert_eq!(
+            store
+                .reserve_melt("big", &ks, 20_000, 20_000, &[1u8; 32])
+                .await
+                .unwrap(),
+            MeltReserveOutcome::Insufficient
+        );
+        let record = store.get_melt_redemption("big").await.unwrap().unwrap();
+        assert_eq!(record.state, MeltRedemptionState::Rejected);
+        assert!(!record.reserved);
+
+        store
+            .reserve_melt("q1", &ks, 2_000, 2_000, &[2u8; 32])
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .reserve_melt("q2", &ks, 2_000, 2_000, &[2u8; 32])
+                .await
+                .unwrap(),
+            MeltReserveOutcome::DuplicateHash
+        );
+        assert_eq!(remaining(&store, &ks).await, 8_000);
+
+        // Once the first quote failed, its invoice may be paid by another quote.
+        store.fail_melt("q1", "ln failed").await.unwrap();
+        assert_eq!(
+            store
+                .reserve_melt("q2", &ks, 2_000, 2_000, &[2u8; 32])
+                .await
+                .unwrap(),
+            MeltReserveOutcome::Reserved
+        );
+        // reject_melt never overwrites a live record.
+        store
+            .reject_melt("q2", &ks, 2_000, 2_000, "late validation")
+            .await
+            .unwrap();
+        let record = store.get_melt_redemption("q2").await.unwrap().unwrap();
+        assert_eq!(record.state, MeltRedemptionState::Reserved);
+    }
+
+    #[tokio::test]
+    async fn test_expiry_waits_for_in_flight_melts_and_record_survives() {
+        let store = in_memory_store();
+        let ks = "ks_expire".to_string();
+        melting_keyset(&store, &ks, 10_000).await;
+        store
+            .reserve_melt("q1", &ks, 2_000, 2_000, &[1u8; 32])
+            .await
+            .unwrap();
+        store.mark_melt_dispatching("q1").await.unwrap();
+
+        assert!(matches!(
+            store.expire_melting_if_idle(&ks).await.unwrap(),
+            ExpireOutcome::InFlight(1)
+        ));
+        store.fail_melt("q1", "ln failed").await.unwrap();
+        let ExpireOutcome::Expired(lc) = store.expire_melting_if_idle(&ks).await.unwrap() else {
+            panic!("keyset should expire once idle");
+        };
+        assert!(matches!(
+            lc.state,
+            KeysetState::Expired {
+                unredeemed_sats: 10_000,
+                ..
+            }
+        ));
+        assert!(store.get_melt_redemption("q1").await.unwrap().is_some());
+        assert!(matches!(
+            store.expire_melting_if_idle(&ks).await.unwrap(),
+            ExpireOutcome::NotMelting
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_migrate_adds_melt_redemptions_to_legacy_db() {
+        let dir = std::env::temp_dir().join(format!(
+            "ehash-melt-migrate-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("store.db");
+        {
+            let store = KeysetStore::new(path.clone()).unwrap();
+            store
+                .conn
+                .lock()
+                .unwrap()
+                .execute_batch("DROP TABLE ehash_melt_redemptions;")
+                .unwrap();
+        }
+        let store = KeysetStore::new(path).unwrap();
+        melting_keyset(&store, "ks_legacy", 10_000).await;
+        assert_eq!(
+            store
+                .reserve_melt("q1", &"ks_legacy".to_string(), 2_000, 2_000, &[1u8; 32])
+                .await
+                .unwrap(),
+            MeltReserveOutcome::Reserved
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_concurrent_reserve_melt_respects_limit() {
+        use std::sync::Arc;
+
+        let store = Arc::new(in_memory_store());
+        let ks = "ks_concurrent_melt".to_string();
+        melting_keyset(&store, &ks, 100_000).await;
+
+        let mut handles = vec![];
+        for i in 0..20u8 {
+            let store = Arc::clone(&store);
+            let ks = ks.clone();
+            handles.push(tokio::spawn(async move {
+                store
+                    .reserve_melt(&format!("q{i}"), &ks, 10_000_000, 10_000, &[i; 32])
+                    .await
+                    .unwrap()
+            }));
+        }
+        let reserved = futures::future::join_all(handles)
+            .await
+            .into_iter()
+            .filter(|r| matches!(r, Ok(MeltReserveOutcome::Reserved)))
+            .count();
+        assert_eq!(reserved, 10);
+        assert_eq!(remaining(&store, &ks).await, 0);
     }
 
     #[tokio::test]
