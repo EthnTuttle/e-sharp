@@ -16,8 +16,8 @@ use std::time::Duration;
 use ehash_dev::config::DevConfig;
 use ehash_dev::env::DevEnvironment;
 use ehash_tests::helpers::{
-    init_tracing, mint_all_quotes, start_mujina_cpu, test_wallet_with_hpub, wait_for_keyset_state,
-    wait_for_mint_api, wait_for_quotes,
+    init_tracing, mint_all_quotes, start_mujina_cpu, test_wallet_with_hpub,
+    wait_for_keyset_id_state, wait_for_mint_api, wait_for_proof_keyset_state, wait_for_quotes,
 };
 use tokio::time::sleep;
 use tokio::time::timeout;
@@ -117,9 +117,16 @@ async fn test_solo_mining_block_found_to_melting() -> anyhow::Result<()> {
 
         // Phase 2: Wait for BlockFoundReport → "calculating"
         // mujina's CPU PoW finds a regtest block quickly (difficulty = 1)
-        info!("Waiting for keyset to reach 'calculating' state (BlockFoundReport)...");
-        let calculating_keyset =
-            match wait_for_keyset_state(&mint_url, "calculating", Duration::from_secs(120)).await {
+        // Every tranche keyset rotates on the block; wait for one our proofs are on.
+        info!("Waiting for our proofs' keyset to reach 'calculating' (BlockFoundReport)...");
+        let calculating_keyset = match wait_for_proof_keyset_state(
+            &mint_url,
+            &store,
+            "calculating",
+            Duration::from_secs(120),
+        )
+        .await
+        {
                 Ok(k) => k,
                 Err(e) => {
                     warn!("Keyset did not reach calculating: {}", e);
@@ -147,15 +154,21 @@ async fn test_solo_mining_block_found_to_melting() -> anyhow::Result<()> {
         }
 
         info!("Waiting for keyset to reach 'melting' state...");
-        let melting_keyset =
-            match wait_for_keyset_state(&mint_url, "melting", Duration::from_secs(60)).await {
-                Ok(k) => k,
-                Err(e) => {
-                    warn!("Keyset did not reach melting: {}", e);
-                    env.stop().await.ok();
-                    return Err(e);
-                }
-            };
+        let melting_keyset = match wait_for_keyset_id_state(
+            &mint_url,
+            &calculating_keyset.keyset_id,
+            "melting",
+            Duration::from_secs(60),
+        )
+        .await
+        {
+            Ok(k) => k,
+            Err(e) => {
+                warn!("Keyset did not reach melting: {}", e);
+                env.stop().await.ok();
+                return Err(e);
+            }
+        };
         info!(
             "Keyset {} reached 'melting'",
             melting_keyset.keyset_id
@@ -180,11 +193,16 @@ async fn test_solo_mining_block_found_to_melting() -> anyhow::Result<()> {
             melt_info.available_sats > 0,
             "available_sats should be positive (coinbase reward)"
         );
-        // Note: ehash_to_sat_ratio may be 0 here. At regtest difficulty every share is
-        // immediately BlockFound, so handle_block_found() races with record_issued().
-        // If handle_block_found wins, the Calculating keyset has total_issued_ehash=0
-        // and ratio=0. In production many shares precede a block, giving ratio>0.
-        // The ratio calculation is covered by unit tests in keyset/config.rs.
+        // Our tokens were minted on this keyset, which was credited with their
+        // issuance, so its payout slice and ratio are non-zero.
+        assert!(
+            melting_keyset.total_issued_ehash > 0,
+            "the proofs' keyset must have recorded their issuance"
+        );
+        assert!(
+            melt_info.ehash_to_sat_ratio > 0.0,
+            "ehash_to_sat_ratio should be positive for the keyset holding our proofs"
+        );
 
         info!(
             "Solo mining E2E verified — keyset {} in melting state, {} sats available",

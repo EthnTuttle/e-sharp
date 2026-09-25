@@ -22,8 +22,8 @@ use std::time::Duration;
 use ehash_dev::config::DevConfig;
 use ehash_dev::env::DevEnvironment;
 use ehash_tests::helpers::{
-    get_best_block_hash, init_tracing, invalidate_block, start_mujina_cpu, test_wallet_with_hpub,
-    wait_for_keyset_id_state, wait_for_keyset_state, wait_for_mint_api,
+    display_block_hash, init_tracing, invalidate_block, start_mujina_cpu, test_wallet_with_hpub,
+    wait_for_keyset_id_state, wait_for_keyset_matching, wait_for_mint_api,
 };
 use tokio::time::sleep;
 use tokio::time::timeout;
@@ -77,10 +77,14 @@ async fn test_double_orphan_bucket_chaining() -> anyhow::Result<()> {
         }
 
         info!("Waiting for keyset A to reach 'calculating' (up to 300s)...");
-        let keyset_a = match wait_for_keyset_state(
+        // Every tranche keyset rotates on a block, most with no issuance;
+        // follow one credited with issuance, from a block not seen before.
+        let seen = non_active_keysets(&mint_url).await?;
+        let keyset_a = match wait_for_keyset_matching(
             &mint_url,
-            "calculating",
+            "calculating keyset A with issuance",
             Duration::from_secs(300),
+            |k| k.state == "calculating" && k.total_issued_ehash > 0 && !seen.contains(&k.keyset_id),
         )
         .await
         {
@@ -94,14 +98,9 @@ async fn test_double_orphan_bucket_chaining() -> anyhow::Result<()> {
         };
         info!("Keyset A {} reached 'calculating'", keyset_a.keyset_id);
 
-        let block_a_hash = match get_best_block_hash(env.config()).await {
-            Ok(h) => h,
-            Err(e) => {
-                miner.kill().await.ok();
-                env.stop().await.ok();
-                return Err(e);
-            }
-        };
+        // The block keyset A rotated on, not merely the current best block.
+        let block_a_hash =
+            display_block_hash(keyset_a.block_hash.as_deref().unwrap_or_default())?;
         info!("Block A to orphan: {}", block_a_hash);
 
         // ── Phase 2: orphan block A → keyset A enters Orphaned ────────────────
@@ -166,10 +165,14 @@ async fn test_double_orphan_bucket_chaining() -> anyhow::Result<()> {
         }
 
         info!("Waiting for keyset B to reach 'calculating' (up to 300s)...");
-        let keyset_b = match wait_for_keyset_state(
+        // Every tranche keyset rotates on a block, most with no issuance;
+        // follow one credited with issuance, from a block not seen before.
+        let seen = non_active_keysets(&mint_url).await?;
+        let keyset_b = match wait_for_keyset_matching(
             &mint_url,
-            "calculating",
+            "calculating keyset B with issuance",
             Duration::from_secs(300),
+            |k| k.state == "calculating" && k.total_issued_ehash > 0 && !seen.contains(&k.keyset_id),
         )
         .await
         {
@@ -187,14 +190,9 @@ async fn test_double_orphan_bucket_chaining() -> anyhow::Result<()> {
         );
         info!("Keyset B {} reached 'calculating'", keyset_b.keyset_id);
 
-        let block_b_hash = match get_best_block_hash(env.config()).await {
-            Ok(h) => h,
-            Err(e) => {
-                miner.kill().await.ok();
-                env.stop().await.ok();
-                return Err(e);
-            }
-        };
+        // The block keyset B rotated on, not merely the current best block.
+        let block_b_hash =
+            display_block_hash(keyset_b.block_hash.as_deref().unwrap_or_default())?;
         info!("Block B to orphan: {}", block_b_hash);
 
         // ── Phase 4: orphan block B → keyset B enters Orphaned ────────────────
@@ -251,10 +249,14 @@ async fn test_double_orphan_bucket_chaining() -> anyhow::Result<()> {
         }
 
         info!("Waiting for keyset C to reach 'calculating' (up to 300s)...");
-        let keyset_c = match wait_for_keyset_state(
+        // Every tranche keyset rotates on a block, most with no issuance;
+        // follow one credited with issuance, from a block not seen before.
+        let seen = non_active_keysets(&mint_url).await?;
+        let keyset_c = match wait_for_keyset_matching(
             &mint_url,
-            "calculating",
+            "calculating keyset C with issuance",
             Duration::from_secs(300),
+            |k| k.state == "calculating" && k.total_issued_ehash > 0 && !seen.contains(&k.keyset_id),
         )
         .await
         {
@@ -337,11 +339,27 @@ async fn test_double_orphan_bucket_chaining() -> anyhow::Result<()> {
             keyset_b.keyset_id,
             melt_info.bucketed_keysets,
         );
+        // Every tranche keyset that rotated on an orphaned block is orphaned, so
+        // the bucket holds all of them: every accumulated orphan, not just the
+        // most recent round.
+        let mut orphaned: Vec<String> = ehash_cli::MintClient::new(&mint_url)
+            .get_keysets_lifecycle()
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to query lifecycle: {}", e))?
+            .into_iter()
+            .filter(|k| k.state == "orphaned" || melt_info.bucketed_keysets.contains(&k.keyset_id))
+            .map(|k| k.keyset_id)
+            .collect();
+        orphaned.sort();
+        let mut bucketed = melt_info.bucketed_keysets.clone();
+        bucketed.sort();
         assert_eq!(
-            melt_info.bucketed_keysets.len(),
-            2,
-            "Exactly 2 keysets (A and B) should be bucketed, got {:?}",
-            melt_info.bucketed_keysets,
+            bucketed, orphaned,
+            "keyset C's payout must bucket every orphaned keyset"
+        );
+        assert!(
+            melt_info.ehash_to_sat_ratio > 0.0,
+            "keyset C was credited with issuance, so its ratio must be positive"
         );
 
         info!(
@@ -355,4 +373,16 @@ async fn test_double_orphan_bucket_chaining() -> anyhow::Result<()> {
     })
     .await
     .map_err(|_| anyhow::anyhow!("Test timed out after {}s", TEST_TIMEOUT.as_secs()))?
+}
+
+/// Ids of every keyset that has left Active.
+async fn non_active_keysets(mint_url: &str) -> anyhow::Result<Vec<String>> {
+    Ok(ehash_cli::MintClient::new(mint_url)
+        .get_keysets_lifecycle()
+        .await
+        .map_err(|e| anyhow::anyhow!("Failed to query lifecycle: {}", e))?
+        .into_iter()
+        .filter(|k| k.state != "active")
+        .map(|k| k.keyset_id)
+        .collect())
 }

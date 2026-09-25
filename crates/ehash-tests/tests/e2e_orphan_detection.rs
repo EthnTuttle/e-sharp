@@ -16,8 +16,8 @@ use std::time::Duration;
 use ehash_dev::config::DevConfig;
 use ehash_dev::env::DevEnvironment;
 use ehash_tests::helpers::{
-    get_best_block_hash, init_tracing, invalidate_block, start_mujina_cpu, test_wallet_with_hpub,
-    wait_for_keyset_id_state, wait_for_keyset_state, wait_for_mint_api,
+    display_block_hash, init_tracing, invalidate_block, start_mujina_cpu, test_wallet_with_hpub,
+    wait_for_keyset_id_state, wait_for_keyset_matching, wait_for_mint_api,
 };
 use tokio::time::sleep;
 use tokio::time::timeout;
@@ -81,8 +81,18 @@ async fn test_orphan_detection_and_bucket_chaining() -> anyhow::Result<()> {
 
         // 300s: vardiff starts tuned for 1 GH/s but mujina runs at ~20 MH/s.
         // After 2 vardiff cycles (~120s) difficulty drops enough for CPU mining.
+        //
+        // Every tranche keyset rotates on a block, most with no issuance; follow
+        // one that was credited with issuance before its block.
         info!("Waiting for keyset A to reach 'calculating' (up to 300s)...");
-        let keyset_a = match wait_for_keyset_state(&mint_url, "calculating", Duration::from_secs(300)).await {
+        let keyset_a = match wait_for_keyset_matching(
+            &mint_url,
+            "a calculating keyset with issuance",
+            Duration::from_secs(300),
+            |k| k.state == "calculating" && k.total_issued_ehash > 0 && k.block_hash.is_some(),
+        )
+        .await
+        {
             Ok(k) => k,
             Err(e) => {
                 warn!("Keyset did not reach calculating: {}", e);
@@ -93,19 +103,13 @@ async fn test_orphan_detection_and_bucket_chaining() -> anyhow::Result<()> {
         };
         info!("Keyset A {} reached 'calculating'", keyset_a.keyset_id);
 
-        // Capture the block hash that triggered keyset A's Calculating state.
+        // The block that triggered keyset A's Calculating state (not merely the
+        // best block, which the still-running miner may have moved past).
         // Miner is still running — DO NOT kill it yet. Keeping it alive means its
         // channel stays open with the already-adjusted vardiff difficulty. After
         // invalidateblock (below), JDC sends miner a new job on the same easy channel
         // so it finds keyset B's block quickly.
-        let block_hash = match get_best_block_hash(env.config()).await {
-            Ok(h) => h,
-            Err(e) => {
-                miner.kill().await.ok();
-                env.stop().await.ok();
-                return Err(e);
-            }
-        };
+        let block_hash = display_block_hash(keyset_a.block_hash.as_deref().unwrap_or_default())?;
         info!("Block to orphan: {}", block_hash);
 
         // ── Phase 2: invalidate block → keyset A enters Orphaned ─────────────
@@ -125,7 +129,14 @@ async fn test_orphan_detection_and_bucket_chaining() -> anyhow::Result<()> {
         }
 
         info!("Waiting for keyset A to reach 'orphaned'...");
-        let orphaned_keyset = match wait_for_keyset_state(&mint_url, "orphaned", Duration::from_secs(30)).await {
+        let orphaned_keyset = match wait_for_keyset_id_state(
+            &mint_url,
+            &keyset_a.keyset_id,
+            "orphaned",
+            Duration::from_secs(30),
+        )
+        .await
+        {
             Ok(k) => k,
             Err(e) => {
                 warn!("Keyset did not reach orphaned: {}", e);
@@ -139,6 +150,17 @@ async fn test_orphan_detection_and_bucket_chaining() -> anyhow::Result<()> {
             "The orphaned keyset should be keyset A"
         );
         info!("Keyset A {} confirmed orphaned", keyset_a.keyset_id);
+
+        // Keysets that rotated on A's block or its descendants are orphaned too;
+        // keyset B must come from a block found after the orphan.
+        let before_orphan: Vec<String> = ehash_cli::MintClient::new(&mint_url)
+            .get_keysets_lifecycle()
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to query lifecycle: {}", e))?
+            .into_iter()
+            .filter(|k| k.state != "active")
+            .map(|k| k.keyset_id)
+            .collect();
 
         // ── Phase 3: mine second block → keyset B enters Calculating ─────────
         //
@@ -156,7 +178,18 @@ async fn test_orphan_detection_and_bucket_chaining() -> anyhow::Result<()> {
 
         // Miner's channel has low difficulty from Phase 1 — keyset B should be found quickly.
         info!("Waiting for keyset B to reach 'calculating' (miner still running, up to 120s)...");
-        let keyset_b = match wait_for_keyset_state(&mint_url, "calculating", Duration::from_secs(120)).await {
+        let keyset_b = match wait_for_keyset_matching(
+            &mint_url,
+            "a calculating keyset with issuance, found after the orphan",
+            Duration::from_secs(120),
+            |k| {
+                k.state == "calculating"
+                    && k.total_issued_ehash > 0
+                    && !before_orphan.contains(&k.keyset_id)
+            },
+        )
+        .await
+        {
             Ok(k) => k,
             Err(e) => {
                 warn!("Keyset B did not reach calculating: {}", e);
@@ -218,9 +251,10 @@ async fn test_orphan_detection_and_bucket_chaining() -> anyhow::Result<()> {
             melt_info.available_sats > 0,
             "available_sats should reflect coinbase reward (sats > 0)"
         );
-        // Note: ehash_to_sat_ratio may be 0 — same race as solo mining test
-        // (handle_block_found vs record_issued). In production many pre-block shares
-        // populate total_issued_ehash, giving ratio > 0.
+        assert!(
+            melt_info.ehash_to_sat_ratio > 0.0,
+            "keyset B was credited with issuance, so its ratio must be positive"
+        );
         assert!(
             melt_info.bucketed_keysets.contains(&keyset_a.keyset_id),
             "Orphaned keyset A ({}) should be bucketed into keyset B's payout. Got: {:?}",

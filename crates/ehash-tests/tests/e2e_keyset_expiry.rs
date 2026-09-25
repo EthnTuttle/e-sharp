@@ -17,7 +17,8 @@ use ehash_dev::config::DevConfig;
 use ehash_dev::env::DevEnvironment;
 use ehash_tests::helpers::{
     get_bolt12_offer, init_tracing, mint_all_quotes, pay_bolt12_offer_via_cln, start_mujina,
-    test_wallet_with_hpub, wait_for_keyset_state, wait_for_mint_api, wait_for_quotes,
+    test_wallet_with_hpub, wait_for_keyset_id_state, wait_for_mint_api,
+    wait_for_proof_keyset_state, wait_for_quotes,
 };
 use tokio::time::timeout;
 use tracing::{info, warn};
@@ -127,9 +128,13 @@ async fn test_melting_keyset_expires() -> anyhow::Result<()> {
             }
         }
 
-        info!("Waiting for keyset to reach 'melting' state...");
+        // Every tranche keyset rotates at once; follow one holding our proofs,
+        // since keysets without issuance carry nothing to forfeit.
+        info!("Waiting for a proof keyset to reach 'melting' state...");
         let melting_keyset =
-            match wait_for_keyset_state(&mint_url, "melting", Duration::from_secs(60)).await {
+            match wait_for_proof_keyset_state(&mint_url, &store, "melting", Duration::from_secs(60))
+                .await
+            {
                 Ok(k) => k,
                 Err(e) => {
                     warn!("Keyset did not rotate: {}", e);
@@ -142,9 +147,29 @@ async fn test_melting_keyset_expires() -> anyhow::Result<()> {
             melting_keyset.keyset_id, MELTING_EXPIRY_BLOCKS
         );
 
-        // Phase 3: Wait for the melting window to expire without redeeming anything
+        // Phase 3: Advance the chain past the melting window without redeeming
+        // anything. Space the blocks out so each arrives as its own chain-tip
+        // update rather than being coalesced.
+        let blocks = MELTING_EXPIRY_BLOCKS + 2;
+        info!("Mining {} blocks to pass the melting window...", blocks);
+        for _ in 0..blocks {
+            if let Err(e) = env.generate_blocks(1).await {
+                warn!("Failed to generate block: {}", e);
+                env.stop().await.ok();
+                return Err(e);
+            }
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+        }
+
         let expired_keyset =
-            match wait_for_keyset_state(&mint_url, "expired", EXPIRY_WAIT).await {
+            match wait_for_keyset_id_state(
+                &mint_url,
+                &melting_keyset.keyset_id,
+                "expired",
+                EXPIRY_WAIT,
+            )
+            .await
+            {
                 Ok(k) => k,
                 Err(e) => {
                     warn!("Keyset did not expire: {}", e);

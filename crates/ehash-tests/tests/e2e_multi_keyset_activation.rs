@@ -9,8 +9,10 @@
 //! The test:
 //! 1. Starts the environment and mines until tokens are issued
 //! 2. Triggers rotation via BOLT12 (calls CDK rotate_keyset + our activate_all_keysets)
-//! 3. Verifies old keyset transitions to "melting" and new keyset enters "calculating"
-//! 4. Verifies minting still works (using whatever keyset CDK considers active)
+//! 3. Verifies the old keyset transitions to "melting" and each rotated tranche
+//!    gets a new "active" keyset
+//! 4. Verifies the pre-rotation quotes still mint on the (now melting) keyset
+//!    they are bound to
 //! 5. Checks the /v1/keysets endpoint reports correct active state
 //!
 //! Run with:
@@ -23,7 +25,8 @@ use ehash_dev::config::DevConfig;
 use ehash_dev::env::DevEnvironment;
 use ehash_tests::helpers::{
     get_bolt12_offer, init_tracing, mint_all_quotes, pay_bolt12_offer_via_cln, start_mujina,
-    test_wallet_with_hpub, wait_for_keyset_state, wait_for_mint_api, wait_for_quotes,
+    test_wallet_with_hpub, wait_for_keyset_id_state, wait_for_keyset_matching, wait_for_mint_api,
+    wait_for_quotes,
 };
 use tokio::time::{sleep, timeout};
 use tracing::info;
@@ -69,16 +72,20 @@ async fn test_keyset_remains_signable_after_rotation() -> anyhow::Result<()> {
 
         miner.kill().await.ok();
 
-        // Record the pre-rotation keyset state
+        // Record the pre-rotation keyset state. No block has been found, so the
+        // keyset credited with the issuance is still active.
+        let issued_keyset = wait_for_keyset_matching(
+            &mint_url,
+            "an active keyset with issuance",
+            Duration::from_secs(30),
+            |k| k.state == "active" && k.total_issued_ehash > 0,
+        )
+        .await?;
         let pre_rotation_keysets = client.get_keysets_lifecycle().await?;
-        let calculating_keyset = pre_rotation_keysets
-            .iter()
-            .find(|k| k.state == "calculating" && k.total_issued_ehash > 0)
-            .ok_or_else(|| anyhow::anyhow!("No calculating keyset with issued tokens found"))?;
-        let pre_keyset_id = calculating_keyset.keyset_id.clone();
+        let pre_keyset_id = issued_keyset.keyset_id.clone();
         info!(
             "Pre-rotation keyset: {} (tranche={}, issued={})",
-            pre_keyset_id, calculating_keyset.tranche_index, calculating_keyset.total_issued_ehash
+            pre_keyset_id, issued_keyset.tranche_index, issued_keyset.total_issued_ehash
         );
 
         // Phase 2: Trigger keyset rotation via BOLT12 payment
@@ -88,18 +95,15 @@ async fn test_keyset_remains_signable_after_rotation() -> anyhow::Result<()> {
         info!("BOLT12 payment sent — rotation triggered");
 
         // Wait for the old keyset to reach "melting"
-        info!("Waiting for keyset to reach 'melting' state...");
-        let melting = wait_for_keyset_state(&mint_url, "melting", Duration::from_secs(60)).await?;
-        assert_eq!(
-            melting.keyset_id, pre_keyset_id,
-            "The keyset that entered melting should be the one we were calculating with"
-        );
+        info!("Waiting for keyset {} to reach 'melting' state...", pre_keyset_id);
+        wait_for_keyset_id_state(&mint_url, &pre_keyset_id, "melting", Duration::from_secs(60))
+            .await?;
         info!("Keyset {} entered 'melting' state", pre_keyset_id);
 
-        // Phase 3: Mint tokens AFTER rotation — verifies the new active keyset signs.
-        // The broader regression value is exercising the full rotation path that depends
-        // on activate_all_keysets keeping SQL state consistent for future restarts.
-        info!("Minting tokens after rotation (new active keyset)...");
+        // Phase 3: Mint tokens AFTER rotation. The quotes are bound to the keyset
+        // credited with their issuance, which is now melting — it must still sign
+        // (activate_all_keysets keeps it CDK-active after rotate_keyset).
+        info!("Minting pre-rotation quotes after rotation (bound, melting keyset)...");
         let (store, total_minted) = mint_all_quotes(&mint_url, &wallet).await?;
         assert!(
             total_minted > 0,
@@ -110,23 +114,40 @@ async fn test_keyset_remains_signable_after_rotation() -> anyhow::Result<()> {
             total_minted,
             store.proofs.len()
         );
+        assert!(
+            store.proofs.iter().any(|p| p.keyset_id == pre_keyset_id),
+            "Pre-rotation quotes must mint on the keyset they are bound to"
+        );
 
-        // Phase 4: Verify lifecycle state shows multiple keysets in different states
-        // After rotation there should be at least one "melting" and one new "calculating"
+        // Phase 4: Verify lifecycle state. The LN payment melts the rotated
+        // cohort immediately and gives every rotated tranche a fresh 'active'
+        // keyset.
         sleep(Duration::from_secs(3)).await;
         let post_rotation_keysets = client.get_keysets_lifecycle().await?;
         let states: Vec<&str> = post_rotation_keysets.iter().map(|k| k.state.as_str()).collect();
         info!("Post-rotation keyset states: {:?}", states);
 
-        let has_melting = states.iter().any(|s| *s == "melting");
-        let has_calculating = states.iter().any(|s| *s == "calculating");
+        let pre_ids: std::collections::HashSet<&str> = pre_rotation_keysets
+            .iter()
+            .map(|k| k.keyset_id.as_str())
+            .collect();
+        let pre_active: std::collections::HashSet<usize> = pre_rotation_keysets
+            .iter()
+            .filter(|k| k.state == "active")
+            .map(|k| k.tranche_index)
+            .collect();
+        let new_active: std::collections::HashSet<usize> = post_rotation_keysets
+            .iter()
+            .filter(|k| k.state == "active" && !pre_ids.contains(k.keyset_id.as_str()))
+            .map(|k| k.tranche_index)
+            .collect();
         assert!(
-            has_melting,
+            states.contains(&"melting"),
             "After rotation, old keyset should be in 'melting' state"
         );
-        assert!(
-            has_calculating,
-            "After rotation, new keyset should be in 'calculating' state"
+        assert_eq!(
+            new_active, pre_active,
+            "Every rotated tranche should have a new 'active' keyset"
         );
         assert!(
             post_rotation_keysets.len() > pre_rotation_keysets.len(),
@@ -157,7 +178,7 @@ async fn test_keyset_remains_signable_after_rotation() -> anyhow::Result<()> {
         );
 
         info!(
-            "Lifecycle regression gate passed: old keyset {} in 'melting', new keysets calculating, {} CDK-active",
+            "Lifecycle regression gate passed: old keyset {} in 'melting', new keysets active, {} CDK-active",
             pre_keyset_id, active_count
         );
 

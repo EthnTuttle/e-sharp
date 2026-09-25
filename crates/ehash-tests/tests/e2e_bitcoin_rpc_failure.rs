@@ -15,8 +15,8 @@ use std::time::Duration;
 use ehash_dev::config::DevConfig;
 use ehash_dev::env::DevEnvironment;
 use ehash_tests::helpers::{
-    init_tracing, start_mujina_cpu, test_wallet_with_hpub, wait_for_keyset_id_state,
-    wait_for_keyset_state, wait_for_mint_api,
+    init_tracing, mint_all_quotes, start_mujina_cpu, test_wallet_with_hpub,
+    wait_for_keyset_id_state, wait_for_mint_api, wait_for_proof_keyset_state, wait_for_quotes,
 };
 use tokio::time::sleep;
 use tokio::time::timeout;
@@ -39,7 +39,7 @@ async fn test_keyset_stays_calculating_when_rpc_fails() -> anyhow::Result<()> {
     timeout(TEST_TIMEOUT, async {
         info!("Starting E2E test: Bitcoin RPC failure + recovery");
 
-        let (_wallet, hpub) = test_wallet_with_hpub();
+        let (wallet, hpub) = test_wallet_with_hpub();
         info!("Test wallet hpub: {}", hpub);
 
         let mut config = DevConfig::default();
@@ -81,8 +81,34 @@ async fn test_keyset_stays_calculating_when_rpc_fails() -> anyhow::Result<()> {
             return Err(e);
         }
 
-        info!("Waiting for keyset to reach 'calculating' (up to 300s)...");
-        let keyset = match wait_for_keyset_state(&mint_url, "calculating", Duration::from_secs(300)).await {
+        // Mint our quotes so we can follow the keyset credited with their
+        // issuance: every tranche keyset rotates on the block, and ones with no
+        // issuance get a zero payout slice.
+        info!("Waiting for at least 1 PAID quote (up to 300s)...");
+        if let Err(e) = wait_for_quotes(&mint_url, &wallet, 1, Duration::from_secs(300)).await {
+            miner.kill().await.ok();
+            env.stop().await.ok();
+            return Err(e);
+        }
+        let (store, total_minted) = match mint_all_quotes(&mint_url, &wallet).await {
+            Ok(r) => r,
+            Err(e) => {
+                miner.kill().await.ok();
+                env.stop().await.ok();
+                return Err(e);
+            }
+        };
+        info!("Minted {} ehash", total_minted);
+
+        info!("Waiting for our proofs' keyset to reach 'calculating' (up to 300s)...");
+        let keyset = match wait_for_proof_keyset_state(
+            &mint_url,
+            &store,
+            "calculating",
+            Duration::from_secs(300),
+        )
+        .await
+        {
             Ok(k) => k,
             Err(e) => {
                 warn!("Keyset did not reach calculating: {}", e);

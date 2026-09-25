@@ -273,21 +273,32 @@ pub async fn mint_all_quotes(mint_url: &str, wallet: &Wallet) -> Result<(TokenSt
         return Ok((TokenStore::default(), 0));
     }
 
-    let keyset_id = redeemer
-        .get_ehash_keyset_id()
-        .await
-        .context("Failed to get active ehash keyset")?;
-    let keys = redeemer
-        .get_keyset_keys(&keyset_id)
-        .await
-        .context("Failed to get keyset keys")?;
-
+    let mut keys_by_keyset = std::collections::HashMap::new();
     let mut store = TokenStore::default();
     let mut total: u64 = 0;
 
     for quote in &quotes {
+        // Each quote must be minted on the keyset credited with its issuance.
+        let keyset_id = match &quote.keyset_id {
+            Some(id) => id
+                .parse()
+                .with_context(|| format!("Invalid keyset id {id} on quote {}", quote.quote))?,
+            None => redeemer
+                .get_ehash_keyset_id()
+                .await
+                .context("Failed to get active ehash keyset")?,
+        };
+        if let std::collections::hash_map::Entry::Vacant(slot) = keys_by_keyset.entry(keyset_id) {
+            let keys = redeemer
+                .get_keyset_keys(&keyset_id)
+                .await
+                .with_context(|| format!("Failed to get keys for keyset {keyset_id}"))?;
+            slot.insert(keys);
+        }
+        let keys = &keys_by_keyset[&keyset_id];
+
         let proofs = redeemer
-            .mint_tokens(quote, keyset_id.clone(), &keys, wallet)
+            .mint_tokens(quote, keyset_id, keys, wallet)
             .await
             .with_context(|| format!("Failed to mint quote {}", quote.quote))?;
 
@@ -338,6 +349,97 @@ pub async fn wait_for_keyset_state(
         target_state,
         mint_url
     )
+}
+
+/// Poll until a keyset holding some of `store`'s proofs reaches `target_state`.
+///
+/// Rotations move every tranche keyset at once, so "some keyset reached the
+/// state" can be a keyset these proofs never touched (whose payout share is
+/// zero). This waits for one the proofs are actually on; among several, the
+/// one with the most issuance is returned.
+pub async fn wait_for_proof_keyset_state(
+    mint_url: &str,
+    store: &TokenStore,
+    target_state: &str,
+    timeout: Duration,
+) -> Result<KeysetLifecycleInfo> {
+    let proof_keysets: std::collections::HashSet<&str> =
+        store.proofs.iter().map(|p| p.keyset_id.as_str()).collect();
+    anyhow::ensure!(!proof_keysets.is_empty(), "token store holds no proofs");
+
+    let start = std::time::Instant::now();
+    let client = MintClient::new(mint_url);
+
+    while start.elapsed() < timeout {
+        match client.get_keysets_lifecycle().await {
+            Ok(keysets) => {
+                if let Some(k) = keysets
+                    .into_iter()
+                    .filter(|k| {
+                        k.state == target_state && proof_keysets.contains(k.keyset_id.as_str())
+                    })
+                    .max_by_key(|k| k.total_issued_ehash)
+                {
+                    info!(keyset_id = %k.keyset_id, state = target_state, "Proof keyset reached target state");
+                    return Ok(k);
+                }
+                debug!(target_state, "No proof keyset in target state yet");
+            }
+            Err(e) => {
+                debug!(error = %e, "get_keysets_lifecycle failed, retrying");
+            }
+        }
+        sleep(Duration::from_secs(2)).await;
+    }
+
+    anyhow::bail!(
+        "Timeout waiting for a proof keyset ({:?}) in state '{}' at {}",
+        proof_keysets,
+        target_state,
+        mint_url
+    )
+}
+
+/// Poll until some keyset satisfies `pred`; among several, the one with the
+/// most issuance is returned. `what` describes the wait in logs and errors.
+pub async fn wait_for_keyset_matching(
+    mint_url: &str,
+    what: &str,
+    timeout: Duration,
+    pred: impl Fn(&KeysetLifecycleInfo) -> bool,
+) -> Result<KeysetLifecycleInfo> {
+    let start = std::time::Instant::now();
+    let client = MintClient::new(mint_url);
+
+    while start.elapsed() < timeout {
+        match client.get_keysets_lifecycle().await {
+            Ok(keysets) => {
+                if let Some(k) = keysets
+                    .into_iter()
+                    .filter(|k| pred(k))
+                    .max_by_key(|k| k.total_issued_ehash)
+                {
+                    info!(keyset_id = %k.keyset_id, state = %k.state, what, "Found keyset");
+                    return Ok(k);
+                }
+                debug!(what, "No matching keyset yet");
+            }
+            Err(e) => {
+                debug!(error = %e, "get_keysets_lifecycle failed, retrying");
+            }
+        }
+        sleep(Duration::from_secs(2)).await;
+    }
+
+    anyhow::bail!("Timeout waiting for {} at {}", what, mint_url)
+}
+
+/// Convert a lifecycle `block_hash` (internal byte order, as carried by the
+/// block-found report) to the display order `bitcoin-cli` uses.
+pub fn display_block_hash(internal_hex: &str) -> Result<String> {
+    let mut bytes = hex::decode(internal_hex).context("block_hash is not hex")?;
+    bytes.reverse();
+    Ok(hex::encode(bytes))
 }
 
 /// Poll until the keyset with `keyset_id` reaches `target_state`.
