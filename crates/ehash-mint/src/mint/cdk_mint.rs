@@ -313,6 +313,37 @@ impl EhashCdkMint {
         &self.melt_payment
     }
 
+    /// Resolve ehash melt quotes left Pending by an earlier run.
+    ///
+    /// The mint never calls CDK's `Mint::start`, so without this a pending
+    /// melt only resolves when its wallet polls. Each check asks the melt
+    /// processor, which finalizes paid melts and returns the proofs of
+    /// failed ones. Returns the number of quotes checked.
+    pub async fn reconcile_pending_melts(&self) -> Result<usize> {
+        let quotes = self
+            .mint
+            .localstore()
+            .get_melt_quotes()
+            .await
+            .map_err(|e| Error::Database(e.to_string()))?;
+        let mut checked = 0;
+        for quote in quotes
+            .into_iter()
+            .filter(|q| q.state == cdk::nuts::MeltQuoteState::Pending && q.unit == ehash_unit())
+        {
+            checked += 1;
+            match self.mint.check_melt_quote(&quote.id).await {
+                Ok(resp) => {
+                    info!(quote_id = %quote.id, state = ?resp.state(), "Reconciled pending melt quote")
+                }
+                Err(e) => {
+                    warn!(quote_id = %quote.id, error = %e, "Could not reconcile pending melt quote")
+                }
+            }
+        }
+        Ok(checked)
+    }
+
     /// Create quotes for a batch of epoch flushes in a single transaction.
     ///
     /// This is the batched counterpart to `process_share` — instead of one

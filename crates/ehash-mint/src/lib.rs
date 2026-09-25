@@ -409,6 +409,14 @@ impl EhashMintDaemon {
             info!("LDK backend connected to EhashMeltPayment processor");
         }
 
+        // Resolve melts left pending by a previous run now that the LN backend
+        // (if any) can answer status checks.
+        match cdk_mint.reconcile_pending_melts().await {
+            Ok(0) => {}
+            Ok(n) => info!(checked = n, "Reconciled pending ehash melt quotes"),
+            Err(e) => warn!(error = %e, "Failed to reconcile pending ehash melt quotes"),
+        }
+
         // Create channels for events
         let (share_tx, share_rx) = async_channel::bounded(1000);
         let (block_found_tx, block_found_rx) = async_channel::bounded::<BlockFoundEvent>(100);
