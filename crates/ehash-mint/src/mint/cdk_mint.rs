@@ -165,6 +165,11 @@ impl EhashCdkMint {
 
         let mint = Arc::new(mint);
 
+        // Melts are checked against the keysets of the proofs they burn.
+        melt_processor
+            .set_melt_inputs(Arc::new(super::melt::LocalstoreMeltInputs(mint.localstore())))
+            .await;
+
         // Verify keyset was created
         let keysets = mint.keysets();
         info!("Found {} keysets after initialization", keysets.keysets.len());

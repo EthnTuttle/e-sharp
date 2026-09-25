@@ -51,6 +51,50 @@ pub struct EhashMeltPayment {
     /// Optional LN backend for actual sat payments
     /// If None, melt operations are not supported (dry-run only)
     ln_backend: RwLock<Option<Arc<dyn MintPayment<Err = PaymentError> + Send + Sync>>>,
+    /// Looks up the keysets of the proofs a melt quote is spending. The melt
+    /// request names the keyset whose payout is debited; without this lookup
+    /// any ehash proofs could claim any Melting keyset's slice.
+    melt_inputs: RwLock<Option<Arc<dyn MeltInputs>>>,
+}
+
+/// Source of the keyset ids of the proofs a melt quote spends.
+///
+/// CDK stores the melt inputs, tagged with the quote id, before it calls
+/// `make_payment`, so the lookup sees exactly the proofs being burned.
+#[async_trait]
+pub trait MeltInputs: Send + Sync {
+    /// Keyset id of every input proof reserved for `quote_id`.
+    async fn input_keyset_ids(&self, quote_id: &cdk_common::QuoteId)
+        -> Result<Vec<String>, String>;
+}
+
+/// [`MeltInputs`] backed by the CDK mint database.
+pub struct LocalstoreMeltInputs(pub cdk_common::database::DynMintDatabase);
+
+#[async_trait]
+impl MeltInputs for LocalstoreMeltInputs {
+    async fn input_keyset_ids(
+        &self,
+        quote_id: &cdk_common::QuoteId,
+    ) -> Result<Vec<String>, String> {
+        let ys = self
+            .0
+            .get_proof_ys_by_quote_id(quote_id)
+            .await
+            .map_err(|e| format!("failed to load melt inputs: {e}"))?;
+        let proofs = self
+            .0
+            .get_proofs_by_ys(&ys)
+            .await
+            .map_err(|e| format!("failed to load melt inputs: {e}"))?;
+        proofs
+            .into_iter()
+            .map(|p| {
+                p.map(|p| p.keyset_id.to_string())
+                    .ok_or_else(|| "melt input proof missing from the store".to_string())
+            })
+            .collect()
+    }
 }
 
 impl EhashMeltPayment {
@@ -60,6 +104,7 @@ impl EhashMeltPayment {
         Self {
             keyset_manager: RwLock::new(None),
             ln_backend: RwLock::new(None),
+            melt_inputs: RwLock::new(None),
         }
     }
 
@@ -68,12 +113,41 @@ impl EhashMeltPayment {
         Self {
             keyset_manager: RwLock::new(Some(keyset_manager)),
             ln_backend: RwLock::new(None),
+            melt_inputs: RwLock::new(None),
         }
     }
 
     /// Wire up the keyset manager after CDK mint construction.
     pub async fn set_keyset_manager(&self, manager: Arc<KeysetLifecycleManager>) {
         *self.keyset_manager.write().await = Some(manager);
+    }
+
+    /// Wire up the lookup of melt input keysets. Until set, every melt is
+    /// refused: the payout keyset cannot be checked against the inputs.
+    pub async fn set_melt_inputs(&self, inputs: Arc<dyn MeltInputs>) {
+        *self.melt_inputs.write().await = Some(inputs);
+    }
+
+    /// Check that every input proof of the melt is on `keyset_id`, the keyset
+    /// whose payout the melt debits.
+    async fn check_input_keysets(
+        &self,
+        quote_id: &cdk_common::QuoteId,
+        keyset_id: &str,
+    ) -> Result<(), String> {
+        let Some(inputs) = self.melt_inputs.read().await.clone() else {
+            return Err("melt input lookup not initialized".to_string());
+        };
+        let ids = inputs.input_keyset_ids(quote_id).await?;
+        if ids.is_empty() {
+            return Err("melt has no recorded input proofs".to_string());
+        }
+        if let Some(other) = ids.iter().find(|id| id.as_str() != keyset_id) {
+            return Err(format!(
+                "melt inputs on keyset {other} cannot redeem keyset {keyset_id}'s payout"
+            ));
+        }
+        Ok(())
     }
 
     /// Set the LN backend for actual sat payments.
@@ -359,6 +433,14 @@ impl MintPayment for EhashMeltPayment {
             warn!(quote_id = %quote_id, "Melt request is missing keyset_id or ehash_amount");
             return Ok(Self::response(&quote_id, MeltQuoteState::Failed, None, 0));
         };
+
+        // The request names the keyset to debit; the proofs being burned must
+        // be on it, or cheap proofs could drain another keyset's payout.
+        if let Err(reason) = self.check_input_keysets(&quote_id, &keyset_id).await {
+            return Ok(self
+                .reject(&manager, &quote_id, &keyset_id, ehash_amount, 0, &reason)
+                .await);
+        }
 
         let checked = match self
             .validate_melt(
@@ -1120,6 +1202,19 @@ mod tests {
         }))
     }
 
+    /// Melt inputs that are always on the given keysets.
+    struct StubInputs(Vec<String>);
+
+    #[async_trait]
+    impl MeltInputs for StubInputs {
+        async fn input_keyset_ids(
+            &self,
+            _quote_id: &cdk_common::QuoteId,
+        ) -> Result<Vec<String>, String> {
+            Ok(self.0.clone())
+        }
+    }
+
     /// ratio 0.001, 1_000_000 sats available, min 1000 sats.
     const KS: &str = "ks_melt";
     const EHASH: u64 = 2_000_000;
@@ -1140,6 +1235,9 @@ mod tests {
                 crate::config::default_tranches(),
             ));
             let payment = EhashMeltPayment::new(manager);
+            payment
+                .set_melt_inputs(Arc::new(StubInputs(vec![KS.to_string()])))
+                .await;
             if let Some(ln) = ln {
                 payment.set_ln_backend(ln).await;
             }
@@ -1625,8 +1723,18 @@ mod tests {
             &self,
             proofs: &cdk_common::Proofs,
         ) -> (cdk_common::QuoteId, Result<(), cdk::Error>) {
+            self.melt_claiming(&self.keyset_id.to_string(), proofs)
+                .await
+        }
+
+        /// Melt `proofs` with a request that debits `keyset_id`'s payout.
+        async fn melt_claiming(
+            &self,
+            keyset_id: &str,
+            proofs: &cdk_common::Proofs,
+        ) -> (cdk_common::QuoteId, Result<(), cdk::Error>) {
             let request = serde_json::json!({
-                "keyset_id": self.keyset_id.to_string(),
+                "keyset_id": keyset_id,
                 "ehash_amount": EHASH,
                 "bolt11": invoice(SATS, 1),
             });
@@ -1765,6 +1873,70 @@ mod tests {
             cdk_common::State::Spent
         ));
         assert_eq!(fx.remaining().await, AVAILABLE - SATS);
+    }
+
+    #[tokio::test]
+    async fn cdk_melt_refuses_inputs_from_another_keyset() {
+        // The request names the keyset whose payout is debited. Proofs on the
+        // melting keyset must not be able to claim a richer keyset's slice.
+        let ln = MockLn::new(Scripted::Status(MeltQuoteState::Paid));
+        let fx = CdkFixture::new(ln.clone()).await;
+        let rich = "00ffffffffffffff";
+        let mut lc = KeysetLifecycle::new_active(rich.to_string(), 0);
+        lc.transition_to_calculating_ln([2u8; 32], AVAILABLE)
+            .unwrap();
+        lc.transition_to_melting(0.001, AVAILABLE, 1_000_000_000, 1000, vec![], 100)
+            .unwrap();
+        fx.store.upsert(lc).await.unwrap();
+        let proofs = fx.proofs().await;
+
+        let (_, result) = fx.melt_claiming(rich, &proofs).await;
+        assert!(result.is_err(), "melt across keysets must fail");
+        assert_eq!(ln.pay_calls(), 0, "nothing may be paid");
+        assert!(all(
+            &fx.proof_states(&proofs).await,
+            cdk_common::State::Unspent
+        ));
+        let rich_remaining = fx
+            .store
+            .get(&rich.to_string())
+            .await
+            .unwrap()
+            .remaining_sats()
+            .unwrap();
+        assert_eq!(rich_remaining, AVAILABLE);
+        assert_eq!(fx.remaining().await, AVAILABLE);
+
+        // The same proofs still melt against their own keyset.
+        let (_, result) = fx.melt(&proofs).await;
+        assert!(result.is_ok(), "own-keyset melt: {result:?}");
+        assert_eq!(ln.pay_calls(), 1);
+        assert_eq!(fx.remaining().await, AVAILABLE - SATS);
+    }
+
+    #[tokio::test]
+    async fn melt_without_input_lookup_is_refused() {
+        let ln = MockLn::new(Scripted::Status(MeltQuoteState::Paid));
+        let fx = Fixture::new(Some(ln.clone())).await;
+        *fx.payment.melt_inputs.write().await = None;
+        let q = cdk_common::QuoteId::new();
+        let resp = fx.melt(&q, Some(&invoice(SATS, 1))).await;
+        assert_eq!(resp.status, MeltQuoteState::Failed);
+        assert_eq!(ln.pay_calls(), 0);
+        assert_eq!(fx.remaining().await, AVAILABLE);
+
+        // Inputs on another keyset are refused the same way.
+        fx.payment
+            .set_melt_inputs(Arc::new(StubInputs(vec![
+                KS.to_string(),
+                "other".to_string(),
+            ])))
+            .await;
+        let q = cdk_common::QuoteId::new();
+        let resp = fx.melt(&q, Some(&invoice(SATS, 2))).await;
+        assert_eq!(resp.status, MeltQuoteState::Failed);
+        assert_eq!(ln.pay_calls(), 0);
+        assert_eq!(fx.remaining().await, AVAILABLE);
     }
 
     #[tokio::test]
