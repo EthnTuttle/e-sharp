@@ -300,11 +300,12 @@ async fn refresh_wallet_state(
     mint_http_display: Option<u16>,
     token_path: &PathBuf,
 ) -> WalletState {
-    // Load local token store
+    // Load local token store. It is never written from here, so an
+    // unreadable store only hides the balance (the file is left untouched).
     let token_store = match TokenStore::load(token_path) {
         Ok(ts) => ts,
         Err(e) => {
-            debug!("Could not load token store: {}", e);
+            warn!("Could not load token store: {:#}", e);
             TokenStore::default()
         }
     };
@@ -647,7 +648,16 @@ async fn handle_melt(
         Ok(q) => q,
         Err(e) => {
             error!("Failed to create melt quote: {}", e);
-            send_melt_error(event_tx, ctx, &format!("Melt quote failed: {}", e));
+            melt_failed(
+                client,
+                ldk_web_port,
+                mint_http_display,
+                token_path,
+                event_tx,
+                ctx,
+                &format!("Melt quote failed: {}", e),
+            )
+            .await;
             return;
         }
     };
@@ -660,11 +670,20 @@ async fn handle_melt(
     );
 
     // Step 2: Load token store and select proofs
-    let mut token_store = match TokenStore::load(token_path) {
+    let token_store = match TokenStore::load(token_path) {
         Ok(ts) => ts,
         Err(e) => {
-            error!("Failed to load token store for melt: {}", e);
-            send_melt_error(event_tx, ctx, &format!("Token store error: {}", e));
+            error!("Failed to load token store for melt: {:#}", e);
+            melt_failed(
+                client,
+                ldk_web_port,
+                mint_http_display,
+                token_path,
+                event_tx,
+                ctx,
+                &format!("Token store error: {:#}", e),
+            )
+            .await;
             return;
         }
     };
@@ -675,7 +694,16 @@ async fn handle_melt(
             Ok(result) => result,
             Err(e) => {
                 error!("Insufficient proofs for melt: {}", e);
-                send_melt_error(event_tx, ctx, &format!("Insufficient balance: {}", e));
+                melt_failed(
+                    client,
+                    ldk_web_port,
+                    mint_http_display,
+                    token_path,
+                    event_tx,
+                    ctx,
+                    &format!("Insufficient balance: {}", e),
+                )
+                .await;
                 return;
             }
         };
@@ -701,10 +729,20 @@ async fn handle_melt(
                 .iter()
                 .map(|&idx| token_store.proofs[idx].secret.clone())
                 .collect();
-            token_store.remove_proofs(&spent_secrets);
-
-            if let Err(e) = token_store.save(token_path) {
-                error!("Failed to save token store after melt: {}", e);
+            if let Err(e) = TokenStore::with_locked(token_path, |s| {
+                s.remove_proofs(&spent_secrets);
+                Ok(())
+            }) {
+                error!("Failed to save token store after melt: {:#}", e);
+                send_melt_error(
+                    event_tx,
+                    ctx,
+                    &format!(
+                        "Melt paid, but the spent proofs could not be removed from the wallet \
+                         ({:#}); the balance overstates what can be spent.",
+                        e
+                    ),
+                );
             }
 
             // Refresh and send updated state
@@ -716,9 +754,36 @@ async fn handle_melt(
         }
         Err(e) => {
             error!("Melt execution failed: {}", e);
-            send_melt_error(event_tx, ctx, &format!("Melt failed: {}", e));
+            melt_failed(
+                client,
+                ldk_web_port,
+                mint_http_display,
+                token_path,
+                event_tx,
+                ctx,
+                &format!("Melt failed: {}", e),
+            )
+            .await;
         }
     }
+}
+
+/// Reports a failed melt and sends fresh wallet state, clearing the
+/// pending-melt placeholder (zero balance) sent when the melt started.
+async fn melt_failed(
+    client: &MintClient,
+    ldk_web_port: Option<u16>,
+    mint_http_display: Option<u16>,
+    token_path: &PathBuf,
+    event_tx: &Sender<Event>,
+    ctx: &egui::Context,
+    msg: &str,
+) {
+    send_melt_error(event_tx, ctx, msg);
+    let state =
+        refresh_wallet_state(Some(client), ldk_web_port, mint_http_display, token_path).await;
+    let _ = event_tx.send(Event::WalletUpdate(state));
+    ctx.request_repaint();
 }
 
 /// Send an error state back to the UI via the wallet update channel.
