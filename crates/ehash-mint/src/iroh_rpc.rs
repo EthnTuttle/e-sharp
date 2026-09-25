@@ -70,6 +70,24 @@ fn cdk_error(err: cdk_common::Error) -> serde_json::Value {
     let resp: cdk_common::error::ErrorResponse = err.into();
     serde_json::json!({"detail": resp.detail, "code": resp.code})
 }
+
+/// NUT-09 restore: returns the mint's signatures on previously signed
+/// outputs, so a wallet that lost a mint/swap response can rebuild the
+/// proofs from its journaled secrets.
+async fn rpc_restore(mint: &Mint, params: serde_json::Value) -> serde_json::Value {
+    let req = match serde_json::from_value::<cdk_common::nuts::RestoreRequest>(params) {
+        Ok(req) => req,
+        Err(err) => return rpc_error(EHASH_ERR_INVALID_PARAMS, format!("invalid params: {err}")),
+    };
+    match mint.restore(req).await {
+        Ok(resp) => match serde_json::to_value(resp) {
+            Ok(v) => serde_json::json!({"result": v}),
+            Err(e) => rpc_error(EHASH_ERR_SERIALIZATION, format!("serialization error: {e}")),
+        },
+        Err(err) => cdk_error(err),
+    }
+}
+
 /// Handler context for processing SV2 connections received over Iroh.
 ///
 /// Holds the authority keys and event channels needed to run the Noise
@@ -941,6 +959,10 @@ async fn dispatch_rpc_request(
                 None => rpc_error(EHASH_ERR_CDK_MINT, "CDK mint not available"),
             }
         }
+        "restore" => match &handler.cdk_mint {
+            Some(mint) => rpc_restore(mint, params).await,
+            None => rpc_error(EHASH_ERR_CDK_MINT, "CDK mint not available"),
+        },
         "get_mint_quote" => {
             match &handler.cdk_mint {
                 Some(mint) => {
@@ -1066,4 +1088,103 @@ async fn handle_sv2_iroh_connection(
     .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mint::cdk_mint::{ehash_unit, EhashCdkMint};
+    use cdk_common::amount::SplitTarget;
+    use cdk_common::{Amount, PreMintSecrets};
+
+    async fn test_mint() -> (EhashCdkMint, cdk_common::Id, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "ehash-restore-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = crate::config::MintConfig {
+            listen_host: "127.0.0.1".to_string(),
+            listen_port: 0,
+            name: "restore test".to_string(),
+            description: "restore test".to_string(),
+            base_reward: 1_000,
+            block_bonus_multiplier: 100,
+            quote_expiry_secs: 86400,
+            mint_seed: None,
+        };
+        let mint = EhashCdkMint::new(config, dir.join("mint.db"), [5u8; 32])
+            .await
+            .unwrap();
+        let keyset_id = mint
+            .mint()
+            .keysets()
+            .keysets
+            .iter()
+            .find(|k| k.unit == ehash_unit() && k.active)
+            .unwrap()
+            .id;
+        (mint, keyset_id, dir)
+    }
+
+    fn premint(keyset_id: cdk_common::Id, amount: u64) -> PreMintSecrets {
+        let amounts: Vec<u64> = (0..32).map(|i| 1u64 << i).collect();
+        PreMintSecrets::random(
+            keyset_id,
+            Amount::from(amount),
+            &SplitTarget::default(),
+            &(0, amounts).into(),
+        )
+        .unwrap()
+    }
+
+    /// A swap whose response is lost can be recovered: restore returns the
+    /// same signatures for the swap outputs, and nothing for outputs the
+    /// mint never signed.
+    #[tokio::test]
+    async fn restore_returns_signatures_of_a_lost_swap() {
+        let (mint, keyset_id, dir) = test_mint().await;
+        let cdk = mint.mint().clone();
+
+        let input = premint(keyset_id, 21);
+        let sigs = cdk.blind_sign(input.blinded_messages()).await.unwrap();
+        let keys = cdk.keyset_pubkeys(&keyset_id).unwrap().keysets[0].keys.clone();
+        let proofs =
+            cdk_common::dhke::construct_proofs(sigs, input.rs(), input.secrets(), &keys).unwrap();
+
+        let outputs = premint(keyset_id, 21);
+        let swap = cdk
+            .process_swap_request(cdk_common::nuts::SwapRequest::new(
+                proofs,
+                outputs.blinded_messages(),
+            ))
+            .await
+            .unwrap();
+
+        let resp = rpc_restore(
+            &cdk,
+            serde_json::json!({ "outputs": outputs.blinded_messages() }),
+        )
+        .await;
+        let restored: cdk_common::nuts::RestoreResponse =
+            serde_json::from_value(resp["result"].clone()).unwrap();
+        assert_eq!(restored.outputs, outputs.blinded_messages());
+        assert_eq!(restored.signatures, swap.signatures);
+
+        let unknown = premint(keyset_id, 5);
+        let resp = rpc_restore(
+            &cdk,
+            serde_json::json!({ "outputs": unknown.blinded_messages() }),
+        )
+        .await;
+        let restored: cdk_common::nuts::RestoreResponse =
+            serde_json::from_value(resp["result"].clone()).unwrap();
+        assert!(restored.signatures.is_empty());
+
+        let resp = rpc_restore(&cdk, serde_json::json!({ "bogus": 1 })).await;
+        assert_eq!(resp["code"], EHASH_ERR_INVALID_PARAMS);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
