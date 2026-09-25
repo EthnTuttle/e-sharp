@@ -20,6 +20,7 @@ use cashu::{Amount, PublicKey};
 use reqwest::Client;
 use tracing::{debug, info};
 
+use crate::journal::{OutgoingToken, PendingKind, PendingOutputs};
 use crate::mint::{token_store_path, KeysResponse, KeysetsResponse, StoredProof, TokenStore};
 
 /// Execute the send command.
@@ -31,7 +32,7 @@ pub async fn execute(
 ) -> Result<String> {
     // Load token store
     let store_path = token_store_path(wallet_path);
-    let mut store = TokenStore::load(&store_path)?;
+    let store = TokenStore::load(&store_path)?;
 
     let balance = store.balance();
     if balance < amount {
@@ -85,9 +86,10 @@ pub async fn execute(
     let selected_cashu_proofs = stored_proofs_to_cashu(&selected)?;
 
     // If we have exact match, use directly; otherwise swap to get correct denominations
-    let (send_proofs, change_proofs) = if selected_total == amount {
+    let secrets_to_remove: Vec<String> = selected.iter().map(|p| p.secret.clone()).collect();
+    let (send_proofs, change_proofs, pending_id) = if selected_total == amount {
         info!("Exact match found, no swap needed");
-        (selected_cashu_proofs, vec![])
+        (selected_cashu_proofs, vec![], String::new())
     } else {
         info!(
             "Need to swap: selected {} ehash, sending {} ehash, change {} ehash",
@@ -104,6 +106,9 @@ pub async fn execute(
             selected_total - amount,
             &keyset_id,
             &keys,
+            &store_path,
+            &mint_url,
+            secrets_to_remove.clone(),
         )
         .await?
     };
@@ -116,23 +121,27 @@ pub async fn execute(
         CurrencyUnit::Custom("ehash".into()),
     );
 
-    // Remove the selected proofs from store
-    let secrets_to_remove: Vec<String> = selected.iter().map(|p| p.secret.clone()).collect();
-    store.remove_proofs(&secrets_to_remove);
-
-    // Add change proofs back to store
-    if !change_proofs.is_empty() {
-        let change_stored: Vec<StoredProof> = change_proofs
-            .iter()
-            .map(|p| StoredProof::from_proof(p, &mint_url))
-            .collect();
-        store.add_proofs(change_stored);
+    // Spend the inputs, keep the change and record the token, in one
+    // atomic write that also clears the swap's journal entry.
+    let token_str = token.to_string();
+    let change_stored: Vec<StoredProof> = change_proofs
+        .iter()
+        .map(|p| StoredProof::from_proof(p, &mint_url))
+        .collect();
+    if let Err(e) = TokenStore::commit_pending(
+        &store_path,
+        &pending_id,
+        change_stored,
+        &secrets_to_remove,
+        Some(OutgoingToken::new(token_str.clone(), amount, "send")),
+    ) {
+        // The inputs are spent: never drop the token. The change stays
+        // journaled and is recovered on the next mint.
+        eprintln!("Warning: failed to save the token store: {:#}", e);
+        eprintln!("Your token (copy it now):\n{}", token_str);
+        return Err(e.context("Token created but the wallet could not be saved"));
     }
 
-    // Save updated store
-    store.save(&store_path)?;
-
-    let token_str = token.to_string();
     info!(
         "Created token for {} ehash ({} proofs)",
         amount,
@@ -228,6 +237,7 @@ async fn get_keyset_keys(client: &Client, base_url: &str, keyset_id: &KeysetId) 
 }
 
 /// Swap proofs to get exact send amount and change.
+#[allow(clippy::too_many_arguments)]
 async fn swap_for_send(
     client: &Client,
     base_url: &str,
@@ -236,15 +246,22 @@ async fn swap_for_send(
     change_amount: u64,
     keyset_id: &KeysetId,
     keys: &Keys,
-) -> Result<(Vec<Proof>, Vec<Proof>)> {
+    store_path: &Path,
+    mint_url: &str,
+    input_secrets: Vec<String>,
+) -> Result<(Vec<Proof>, Vec<Proof>, String)> {
     let total = send_amount + change_amount;
 
     // Generate outputs for both send and change amounts
     let fee_and_amounts = (0u64, (0..32).map(|x| 2u64.pow(x)).collect::<Vec<_>>()).into();
 
-    let send_pre_mint =
-        PreMintSecrets::random(*keyset_id, Amount::from(send_amount), &SplitTarget::None, &fee_and_amounts)
-            .context("Failed to generate send PreMintSecrets")?;
+    let send_pre_mint = PreMintSecrets::random(
+        *keyset_id,
+        Amount::from(send_amount),
+        &SplitTarget::None,
+        &fee_and_amounts,
+    )
+    .context("Failed to generate send PreMintSecrets")?;
 
     let change_pre_mint = if change_amount > 0 {
         Some(
@@ -277,6 +294,13 @@ async fn swap_for_send(
         all_outputs.len() - send_output_count
     );
 
+    // Journal the outputs before the inputs can be spent.
+    let premints: Vec<&PreMintSecrets> = std::iter::once(&send_pre_mint)
+        .chain(change_pre_mint.as_ref())
+        .collect();
+    let entry = PendingOutputs::new(PendingKind::Send, None, mint_url, input_secrets, &premints);
+    TokenStore::begin_pending(store_path, &entry)?;
+
     // Send swap request
     let request = SwapRequest::new(input_proofs, all_outputs);
     let url = format!("{}/v1/swap", base_url);
@@ -291,6 +315,9 @@ async fn swap_for_send(
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
+        if status.is_client_error() {
+            TokenStore::drop_pending(store_path, &entry.id)?;
+        }
         anyhow::bail!("Swap request failed ({}): {}", status, body);
     }
 
@@ -314,13 +341,9 @@ async fn swap_for_send(
         .collect();
 
     // Construct send proofs
-    let send_proofs = construct_proofs(
-        send_sigs,
-        send_pre_mint.rs(),
-        send_pre_mint.secrets(),
-        keys,
-    )
-    .context("Failed to construct send proofs")?;
+    let send_proofs =
+        construct_proofs(send_sigs, send_pre_mint.rs(), send_pre_mint.secrets(), keys)
+            .context("Failed to construct send proofs")?;
 
     // Construct change proofs
     let change_proofs = if let Some(change) = change_pre_mint {
@@ -336,7 +359,7 @@ async fn swap_for_send(
         change_proofs.len()
     );
 
-    Ok((send_proofs.into(), change_proofs.into()))
+    Ok((send_proofs, change_proofs, entry.id))
 }
 
 use std::str::FromStr;

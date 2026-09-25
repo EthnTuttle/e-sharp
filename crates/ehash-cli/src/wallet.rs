@@ -3,13 +3,15 @@
 //! Handles generation, storage, and signing with secp256k1 keypairs.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use bitcoin::secp256k1::{self, Keypair, PublicKey, Secp256k1, SecretKey};
 use cashu::nuts::SecretKey as CashuSecretKey;
 use ehash_core::EhashPubkey;
 use serde::{Deserialize, Serialize};
+
+use crate::store_io;
 
 /// Wallet data stored on disk.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,41 +135,68 @@ pub fn wallet_exists_at(path: &std::path::Path) -> bool {
     path.exists()
 }
 
-/// Saves a wallet to the specified path.
-pub fn save_wallet_to(wallet: &Wallet, path: &std::path::Path) -> Result<()> {
-    // Ensure parent directory exists
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).context("Failed to create wallet directory")?;
-    }
+/// Saves a new wallet to the specified path (atomically, mode 0600).
+///
+/// Refuses to replace an existing file (`ErrorKind::AlreadyExists`): the
+/// key may be the only way to redeem PAID quotes locked to it (NUT-20).
+/// Use [`save_wallet_to_overwrite`] to replace a key deliberately.
+pub fn save_wallet_to(wallet: &Wallet, path: &Path) -> Result<()> {
+    let json = serde_json::to_string_pretty(&wallet.to_wallet_data())?;
+    store_io::atomic_write_new(path, json.as_bytes(), Some(0o600))
+        .with_context(|| format!("Failed to save wallet to {:?}", path))
+}
 
-    let data = wallet.to_wallet_data();
-    let json = serde_json::to_string_pretty(&data)?;
-
-    // Write with restrictive permissions (0600)
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)?;
-        std::io::Write::write_all(&mut file, json.as_bytes())?;
+/// Saves a wallet, replacing any existing one. The old file is first
+/// copied to `wallet.json.replaced-<ts>` so the key it held is not lost.
+pub fn save_wallet_to_overwrite(wallet: &Wallet, path: &Path) -> Result<()> {
+    if path.exists() {
+        store_io::quarantine(path, "replaced").context("Failed to back up existing wallet")?;
     }
-    #[cfg(not(unix))]
-    {
-        fs::write(path, json)?;
-    }
-
-    Ok(())
+    let json = serde_json::to_string_pretty(&wallet.to_wallet_data())?;
+    store_io::atomic_write(path, json.as_bytes(), Some(0o600))
+        .with_context(|| format!("Failed to save wallet to {:?}", path))
 }
 
 /// Loads a wallet from the specified path.
-pub fn load_wallet_from(path: &std::path::Path) -> Result<Wallet> {
+pub fn load_wallet_from(path: &Path) -> Result<Wallet> {
     let json = fs::read_to_string(path).context("Failed to read wallet file")?;
     let data: WalletData = serde_json::from_str(&json).context("Invalid wallet file format")?;
     Wallet::from_wallet_data(&data)
+}
+
+/// Why [`load_wallet_checked`] could not produce a wallet.
+#[derive(Debug)]
+pub enum WalletLoadError {
+    /// No wallet file: onboarding may create one.
+    NotFound,
+    /// The file exists but cannot be read or parsed. It must not be
+    /// replaced without the user's consent.
+    Unreadable(anyhow::Error),
+}
+
+impl std::fmt::Display for WalletLoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound => f.write_str("wallet file not found"),
+            Self::Unreadable(e) => write!(f, "wallet file unreadable: {:#}", e),
+        }
+    }
+}
+
+/// Loads a wallet, telling a missing file apart from a damaged one.
+pub fn load_wallet_checked(path: &Path) -> std::result::Result<Wallet, WalletLoadError> {
+    match fs::metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(WalletLoadError::NotFound),
+        _ => load_wallet_from(path).map_err(WalletLoadError::Unreadable),
+    }
+}
+
+/// Moves a damaged wallet file aside to `wallet.json.corrupt-<ts>` so a new
+/// one can be created. The bytes are kept; nothing is deleted.
+pub fn quarantine_wallet(path: &Path) -> Result<PathBuf> {
+    let backup = store_io::quarantine(path, "corrupt").context("Failed to back up wallet")?;
+    fs::remove_file(path).context("Failed to move damaged wallet aside")?;
+    Ok(backup)
 }
 
 #[cfg(test)]
@@ -212,5 +241,78 @@ mod tests {
         let message = [0u8; 32];
         let sig = wallet.sign_schnorr(&message);
         assert_eq!(sig.len(), 128); // 64 bytes = 128 hex chars
+    }
+
+    #[test]
+    fn save_refuses_to_replace_an_existing_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wallet.json");
+        let first = Wallet::generate();
+        save_wallet_to(&first, &path).unwrap();
+        let before = fs::read(&path).unwrap();
+
+        let err = save_wallet_to(&Wallet::generate(), &path).unwrap_err();
+        let io = err.downcast_ref::<std::io::Error>().expect("io error");
+        assert_eq!(io.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_wallet_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wallet.json");
+        save_wallet_to(&Wallet::generate(), &path).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        save_wallet_to_overwrite(&Wallet::generate(), &path).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn overwrite_keeps_the_old_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wallet.json");
+        let old = Wallet::generate();
+        save_wallet_to(&old, &path).unwrap();
+        let before = fs::read(&path).unwrap();
+        save_wallet_to_overwrite(&Wallet::generate(), &path).unwrap();
+        let backup = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .find(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("wallet.json.replaced-")
+            })
+            .expect("backup");
+        assert_eq!(fs::read(backup.path()).unwrap(), before);
+    }
+
+    #[test]
+    fn checked_load_distinguishes_missing_from_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wallet.json");
+        assert!(matches!(
+            load_wallet_checked(&path),
+            Err(WalletLoadError::NotFound)
+        ));
+
+        fs::write(&path, b"{\"secret_key\": \"zz").unwrap();
+        assert!(matches!(
+            load_wallet_checked(&path),
+            Err(WalletLoadError::Unreadable(_))
+        ));
+
+        let backup = quarantine_wallet(&path).unwrap();
+        assert!(!path.exists());
+        assert_eq!(fs::read(backup).unwrap(), b"{\"secret_key\": \"zz");
+
+        let w = Wallet::generate();
+        save_wallet_to(&w, &path).unwrap();
+        let loaded = load_wallet_checked(&path).unwrap();
+        assert_eq!(loaded.public_key(), w.public_key());
     }
 }

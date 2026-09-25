@@ -8,13 +8,17 @@
 //! - `melt`: Token melting to convert ehash to sats
 //! - `send`: Create Cashu tokens for transfer
 //! - `receive`: Import and swap Cashu tokens
+//! - `store_io`: Crash-safe writes and locks for wallet files
+//! - `journal`: Write-ahead journal of outputs sent to the mint
 
 pub mod client;
 pub mod config;
+pub mod journal;
 pub mod melt;
 pub mod mint;
 pub mod receive;
 pub mod send;
+pub mod store_io;
 pub mod wallet;
 
 pub use client::{MintClient, Quote, QuoteLookupRequest, QuoteLookupResponse, QuoteState};
@@ -24,4 +28,7 @@ pub use melt::{
     ProofForMelt, TrancheConfigResponse, TrancheEntry,
 };
 pub use mint::{MintRedeemer, StoredProof, TokenStore};
-pub use wallet::{load_wallet_from, save_wallet_to, wallet_exists_at, wallet_path, Wallet};
+pub use wallet::{
+    load_wallet_checked, load_wallet_from, save_wallet_to, save_wallet_to_overwrite,
+    wallet_exists_at, wallet_path, Wallet, WalletLoadError,
+};

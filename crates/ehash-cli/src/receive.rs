@@ -18,6 +18,7 @@ use cashu::{Amount, PublicKey};
 use reqwest::Client;
 use tracing::{debug, info};
 
+use crate::journal::{PendingKind, PendingOutputs};
 use crate::mint::{token_store_path, KeysResponse, KeysetsResponse, StoredProof, TokenStore};
 
 /// Execute the receive command.
@@ -41,7 +42,9 @@ pub async fn execute(wallet_path: &Path, token_str: &str) -> Result<u64> {
     let client = Client::new();
     let keysets_info = get_keysets_info(&client, base_url).await?;
 
-    let proofs = token.proofs(&keysets_info).context("Failed to extract proofs from token")?;
+    let proofs = token
+        .proofs(&keysets_info)
+        .context("Failed to extract proofs from token")?;
 
     debug!("Token contains {} proofs", proofs.len());
 
@@ -49,20 +52,29 @@ pub async fn execute(wallet_path: &Path, token_str: &str) -> Result<u64> {
     let keyset_id = get_ehash_keyset_id(&client, base_url).await?;
     let keys = get_keyset_keys(&client, base_url, &keyset_id).await?;
 
-    // Always swap to prevent double-spend and get fresh proofs
-    let fresh_proofs = swap_proofs(&client, base_url, proofs, amount, &keyset_id, &keys).await?;
-
-    // Load token store and add new proofs
+    // Always swap to prevent double-spend and get fresh proofs. The new
+    // outputs are journaled first, then stored in the same write that
+    // clears the journal entry.
     let store_path = token_store_path(wallet_path);
-    let mut store = TokenStore::load(&store_path)?;
+    TokenStore::load(&store_path)?;
+    let (fresh_proofs, pending_id) = swap_proofs(
+        &client,
+        base_url,
+        proofs,
+        amount,
+        &keyset_id,
+        &keys,
+        &store_path,
+        &mint_url_str,
+    )
+    .await?;
 
     let stored_proofs: Vec<StoredProof> = fresh_proofs
         .iter()
         .map(|p| StoredProof::from_proof(p, &mint_url_str))
         .collect();
-
-    store.add_proofs(stored_proofs);
-    store.save(&store_path)?;
+    TokenStore::commit_pending(&store_path, &pending_id, stored_proofs, &[], None)
+        .context("Received, but failed to save the proofs (they stay recoverable)")?;
 
     info!("Received {} ehash ({} proofs)", amount, fresh_proofs.len());
 
@@ -146,6 +158,7 @@ async fn get_keyset_keys(client: &Client, base_url: &str, keyset_id: &KeysetId) 
 /// Swap proofs at the mint to get fresh signatures.
 /// This is critical to prevent double-spending - the original proofs become
 /// invalid after the swap, and only the receiver has the new valid proofs.
+#[allow(clippy::too_many_arguments)]
 async fn swap_proofs(
     client: &Client,
     base_url: &str,
@@ -153,13 +166,19 @@ async fn swap_proofs(
     amount: u64,
     keyset_id: &KeysetId,
     keys: &Keys,
-) -> Result<Vec<Proof>> {
+    store_path: &Path,
+    mint_url: &str,
+) -> Result<(Vec<Proof>, String)> {
     // Generate outputs for the same amount
     let fee_and_amounts = (0u64, (0..32).map(|x| 2u64.pow(x)).collect::<Vec<_>>()).into();
 
-    let pre_mint =
-        PreMintSecrets::random(*keyset_id, Amount::from(amount), &SplitTarget::None, &fee_and_amounts)
-            .context("Failed to generate PreMintSecrets")?;
+    let pre_mint = PreMintSecrets::random(
+        *keyset_id,
+        Amount::from(amount),
+        &SplitTarget::None,
+        &fee_and_amounts,
+    )
+    .context("Failed to generate PreMintSecrets")?;
 
     let outputs = pre_mint.blinded_messages();
 
@@ -168,6 +187,9 @@ async fn swap_proofs(
         input_proofs.len(),
         outputs.len()
     );
+
+    let entry = PendingOutputs::new(PendingKind::Swap, None, mint_url, vec![], &[&pre_mint]);
+    TokenStore::begin_pending(store_path, &entry)?;
 
     // Send swap request
     let request = SwapRequest::new(input_proofs, outputs);
@@ -183,6 +205,9 @@ async fn swap_proofs(
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
+        if status.is_client_error() {
+            TokenStore::drop_pending(store_path, &entry.id)?;
+        }
         anyhow::bail!("Swap request failed ({}): {}", status, body);
     }
 
@@ -206,5 +231,5 @@ async fn swap_proofs(
         proofs.iter().map(|p| u64::from(p.amount)).sum::<u64>()
     );
 
-    Ok(proofs.into())
+    Ok((proofs, entry.id))
 }

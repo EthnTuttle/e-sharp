@@ -7,11 +7,11 @@ use clap::{Parser, Subcommand};
 
 use ehash_cli::client::{MintClient, QuoteState};
 use ehash_cli::config::{get_mint_url, load_config, save_config};
-use ehash_cli::melt::{
-    calculate_meltable_balance, format_blocks_remaining, list_meltable_keysets,
+use ehash_cli::melt::{calculate_meltable_balance, format_blocks_remaining, list_meltable_keysets};
+use ehash_cli::mint::{token_store_path, MintRedeemer, TokenStore};
+use ehash_cli::wallet::{
+    load_wallet_from, save_wallet_to, save_wallet_to_overwrite, wallet_exists_at, Wallet,
 };
-use ehash_cli::mint::{token_store_path, MintRedeemer, StoredProof, TokenStore};
-use ehash_cli::wallet::{load_wallet_from, save_wallet_to, wallet_exists_at, Wallet};
 use ehash_cli::{config, wallet};
 
 /// Get the wallet path from CLI args, env var, or default.
@@ -221,7 +221,12 @@ async fn handle_wallet_command(command: WalletCommands, wallet_path: &PathBuf) -
             }
 
             let wallet = Wallet::generate();
-            save_wallet_to(&wallet, wallet_path)?;
+            if force {
+                // The replaced key is backed up next to the new one.
+                save_wallet_to_overwrite(&wallet, wallet_path)?;
+            } else {
+                save_wallet_to(&wallet, wallet_path)?;
+            }
 
             println!("Wallet initialized successfully!");
             println!();
@@ -422,14 +427,24 @@ async fn handle_mint_command(
     let mint_url = get_mint_url(mint.as_deref())?;
     let token_path = token_store_path(wallet_path);
 
-    // Load existing token store
-    let mut token_store = TokenStore::load(&token_path)?;
+    // Refuse to run against an unreadable store rather than replace it.
+    TokenStore::load(&token_path)?;
 
     // Create clients
     let client = MintClient::new(&mint_url);
     let redeemer = MintRedeemer::new(&mint_url);
 
     println!("Connecting to mint at {}...", mint_url);
+
+    // Finish anything an earlier run sent to the mint but did not store.
+    match redeemer.recover_pending(&token_path).await {
+        Ok(0) => {}
+        Ok(amount) => println!(
+            "Recovered {} ehash from an interrupted earlier run.",
+            amount
+        ),
+        Err(e) => eprintln!("Warning: could not recover journaled outputs: {:#}", e),
+    }
 
     // Collect quotes to mint
     let quotes_to_mint = if all {
@@ -503,31 +518,25 @@ async fn handle_mint_command(
         }
         let keys = &keys_by_keyset[&keyset_id];
 
-        match redeemer.mint_tokens(quote, keyset_id, keys, &wallet).await {
+        // Each quote's proofs are journaled and saved before the next one.
+        match redeemer
+            .mint_tokens_journaled(quote, keyset_id, keys, &wallet, &token_path)
+            .await
+        {
             Ok(proofs) => {
                 let amount: u64 = proofs.iter().map(|p| u64::from(p.amount)).sum();
                 total_minted += amount;
                 success_count += 1;
-
-                // Convert to stored proofs
-                let stored: Vec<StoredProof> = proofs
-                    .iter()
-                    .map(|p| StoredProof::from_proof(p, &mint_url))
-                    .collect();
-
-                token_store.add_proofs(stored);
-
                 println!("  Minted {} ehash ({} proofs)", amount, proofs.len());
             }
             Err(e) => {
                 fail_count += 1;
-                eprintln!("  Failed: {}", e);
+                eprintln!("  Failed: {:#}", e);
             }
         }
     }
 
-    // Save token store
-    token_store.save(&token_path)?;
+    let token_store = TokenStore::load(&token_path)?;
 
     // Summary
     println!();
@@ -566,7 +575,11 @@ async fn handle_balance_command(wallet_path: &PathBuf) -> Result<()> {
     }
 
     println!();
-    println!("Total: {} ehash ({} proofs)", token_store.balance(), token_store.proofs.len());
+    println!(
+        "Total: {} ehash ({} proofs)",
+        token_store.balance(),
+        token_store.proofs.len()
+    );
     println!();
     println!("Token store: {:?}", token_path);
 
@@ -622,7 +635,11 @@ async fn handle_melt_command(command: MeltCommands, wallet_path: &PathBuf) -> Re
             Ok(())
         }
 
-        MeltCommands::Preview { amount, mint, keyset } => {
+        MeltCommands::Preview {
+            amount,
+            mint,
+            keyset,
+        } => {
             let mint_url = get_mint_url(mint.as_deref())?;
             let client = MintClient::new(&mint_url);
 
@@ -679,7 +696,7 @@ async fn handle_melt_command(command: MeltCommands, wallet_path: &PathBuf) -> Re
             let _wallet = load_wallet_from(wallet_path)?;
             let mint_url = get_mint_url(mint.as_deref())?;
             let token_path = token_store_path(wallet_path);
-            let mut token_store = TokenStore::load(&token_path)?;
+            let token_store = TokenStore::load(&token_path)?;
 
             // Parse the bolt11 invoice to get the amount
             let invoice_amount_sats = parse_bolt11_amount(&bolt11)?;
@@ -713,7 +730,8 @@ async fn handle_melt_command(command: MeltCommands, wallet_path: &PathBuf) -> Re
 
                     if sat_value >= invoice_amount_sats {
                         // Calculate ehash needed for this invoice
-                        ehash_needed = (invoice_amount_sats as f64 / melt_info.ehash_to_sat_ratio).ceil() as u64;
+                        ehash_needed = (invoice_amount_sats as f64 / melt_info.ehash_to_sat_ratio)
+                            .ceil() as u64;
                         target_keyset = Some(keyset);
                         break;
                     }
@@ -779,15 +797,17 @@ async fn handle_melt_command(command: MeltCommands, wallet_path: &PathBuf) -> Re
                 println!("Preimage: {}", preimage);
             }
 
-            // Step 4: Remove spent proofs from token store
-            // Remove in reverse order to maintain indices
-            let mut indices_to_remove = proof_indices.clone();
-            indices_to_remove.sort_by(|a, b| b.cmp(a)); // Sort descending
-            for idx in indices_to_remove {
-                token_store.proofs.remove(idx);
-            }
-
-            token_store.save(&token_path)?;
+            // Step 4: Remove spent proofs from token store (by secret, under
+            // the store lock, so concurrent writers are not overwritten)
+            let spent: Vec<String> = proof_indices
+                .iter()
+                .map(|&i| token_store.proofs[i].secret.clone())
+                .collect();
+            let token_store = TokenStore::with_locked(&token_path, |s| {
+                s.remove_proofs(&spent);
+                Ok(s.clone())
+            })
+            .context("Melt paid, but failed to remove the spent proofs from the token store")?;
 
             println!();
             println!("Token balance: {} ehash", token_store.balance());
@@ -807,8 +827,13 @@ fn parse_bolt11_amount(bolt11: &str) -> Result<u64> {
     let lower = bolt11.to_lowercase();
     let prefix_end = if lower.starts_with("lnbc") {
         4
-    } else if lower.starts_with("lntb") || lower.starts_with("lnts") || lower.starts_with("lnbcrt") {
-        if lower.starts_with("lnbcrt") { 6 } else { 4 }
+    } else if lower.starts_with("lntb") || lower.starts_with("lnts") || lower.starts_with("lnbcrt")
+    {
+        if lower.starts_with("lnbcrt") {
+            6
+        } else {
+            4
+        }
     } else {
         anyhow::bail!("Invalid bolt11 invoice prefix");
     };
@@ -824,10 +849,10 @@ fn parse_bolt11_amount(bolt11: &str) -> Result<u64> {
         } else {
             // Check for multiplier
             multiplier = match c {
-                'm' => 100_000,      // milli-BTC = 100,000 sats
-                'u' => 100,          // micro-BTC = 100 sats
-                'n' => 1,            // nano-BTC / 10 = 0.1 sat (round up)
-                'p' => 1,            // pico-BTC / 10000 (minimum 1 sat)
+                'm' => 100_000, // milli-BTC = 100,000 sats
+                'u' => 100,     // micro-BTC = 100 sats
+                'n' => 1,       // nano-BTC / 10 = 0.1 sat (round up)
+                'p' => 1,       // pico-BTC / 10000 (minimum 1 sat)
                 _ if i == 0 => {
                     // Amountless invoice
                     anyhow::bail!("Amountless invoices not supported. Please provide an invoice with an amount.");
@@ -842,9 +867,7 @@ fn parse_bolt11_amount(bolt11: &str) -> Result<u64> {
         anyhow::bail!("Could not parse amount from invoice");
     }
 
-    let base_amount: u64 = amount_str
-        .parse()
-        .context("Invalid amount in invoice")?;
+    let base_amount: u64 = amount_str.parse().context("Invalid amount in invoice")?;
 
     // For nano and pico, we need special handling
     let sats = if multiplier == 1 && rest.contains('n') {

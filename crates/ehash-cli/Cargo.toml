@@ -32,3 +32,6 @@ toml = "0.8"
 sha2 = "0.10"
 chrono = { version = "0.4", features = ["serde"] }
 rand = "0.8"
+# Crash-safe wallet file writes (temp + fsync + rename) and advisory locks
+tempfile = "3"
+fs2 = "0.4"
