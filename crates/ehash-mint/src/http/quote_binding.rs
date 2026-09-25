@@ -6,8 +6,9 @@
 //! and mint the tokens on a high-weight one, or on a keyset that never
 //! recorded the issuance and whose payout would then ignore it.
 //!
-//! The guard runs before CDK on `POST /v1/mint/ehash` and
-//! `POST /v1/mint/ehash/batch`, and [`check_quote_binding`] is shared with the
+//! The guard runs before CDK on every `POST /v1/mint/{method}` and
+//! `POST /v1/mint/{method}/batch`, matched on the percent-decoded path the way
+//! CDK's router decodes it, and [`check_quote_binding`] is shared with the
 //! iroh RPC mint methods.
 
 use crate::mint::quote::bound_keyset_id;
@@ -78,8 +79,24 @@ fn parse_mint_body(body: &[u8]) -> Option<(Vec<QuoteId>, Vec<String>)> {
     Some((quote_ids, output_ids))
 }
 
+/// Whether a request is a mint request the binding must be checked on.
+///
+/// CDK serves mints on `/v1/mint/{method}` and `/v1/mint/{method}/batch`,
+/// and its `Path` extractor percent-decodes `{method}`, so `/v1/mint/e%68ash`
+/// reaches the ehash handler. Match every decoded mint path, whatever the
+/// method: a request that is not a bound ehash mint passes the check anyway.
 fn is_guarded(method: &Method, path: &str) -> bool {
-    method == Method::POST && matches!(path, "/v1/mint/ehash" | "/v1/mint/ehash/batch")
+    if method != Method::POST {
+        return false;
+    }
+    let segments: Vec<std::borrow::Cow<'_, str>> = path
+        .split('/')
+        .map(|s| percent_encoding::percent_decode_str(s).decode_utf8_lossy())
+        .collect();
+    let segments: Vec<&str> = segments.iter().map(|s| s.as_ref()).collect();
+    // Everything under /v1/mint except the quote routes; extra segments are
+    // guarded rather than guessed at.
+    matches!(segments.as_slice(), ["", "v1", "mint", method, ..] if *method != "quote")
 }
 
 /// Axum middleware rejecting ehash mint requests whose outputs are not on the
@@ -272,6 +289,59 @@ mod tests {
 
         assert!(!is_guarded(&Method::POST, "/v1/swap"));
         assert!(!is_guarded(&Method::GET, "/v1/mint/ehash"));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_is_guarded_matches_decoded_mint_paths() {
+        for path in [
+            "/v1/mint/ehash",
+            "/v1/mint/ehash/batch",
+            "/v1/mint/e%68ash",
+            "/v1/mint/%65%68%61%73%68",
+            "/v1/mint/e%68ash/batch",
+            "/v1/mint/ehash/b%61tch",
+            "/v1/%6dint/ehash",
+            "/v1/mint/bolt11",
+        ] {
+            assert!(is_guarded(&Method::POST, path), "{path} must be guarded");
+        }
+        for path in [
+            "/v1/mint/quote/ehash",
+            "/v1/mint/q%75ote/ehash",
+            "/v1/melt/ehash",
+            "/v1/swap",
+        ] {
+            assert!(!is_guarded(&Method::POST, path), "{path} is not a mint");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_guard_rejects_percent_encoded_mint_path() {
+        // axum percent-decodes `{method}`, so the encoded path reaches CDK's
+        // ehash mint handler and must be checked like the plain one.
+        let (mint, dir) = test_mint().await;
+        let bound = "00aaaaaaaaaaaaaa".to_string();
+        let other = "00bbbbbbbbbbbbbb";
+        let quote = create_quote(&mint, Some(bound.clone()), 3).await;
+        let router = Router::new()
+            .route(
+                "/v1/mint/{method}",
+                post(
+                    |axum::extract::Path(method): axum::extract::Path<String>| async move {
+                        method
+                    },
+                ),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                Arc::clone(mint.mint()),
+                guard,
+            ));
+
+        let (status, body) = send(router, "/v1/mint/e%68ash", mint_body(&quote, other)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], KEYSET_NOT_BOUND_CODE);
 
         let _ = std::fs::remove_dir_all(dir);
     }
