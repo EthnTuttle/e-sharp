@@ -21,14 +21,21 @@ use reqwest::Client;
 use tracing::{debug, info};
 
 use crate::journal::{OutgoingToken, PendingKind, PendingOutputs};
-use crate::mint::{token_store_path, KeysResponse, KeysetsResponse, StoredProof, TokenStore};
+use crate::mint::{token_store_path, KeysResponse, StoredProof, TokenStore};
+use crate::units::{plan_send, resolve_send_unit, KeysetDirectory, SendPlan};
 
 /// Execute the send command.
+///
+/// A send is in one unit (`unit`, or the wallet's only funded unit). An
+/// exact combination of the unit's proofs goes out as is; otherwise proofs
+/// on the unit's active keyset are split by a swap. Proofs on inactive
+/// keysets can only be sent exact, since the mint refuses to swap them.
 pub async fn execute(
     wallet_path: &Path,
     amount: u64,
     memo: Option<String>,
     mint_url_override: Option<&str>,
+    unit: Option<&str>,
 ) -> Result<String> {
     // Load token store
     let store_path = token_store_path(wallet_path);
@@ -62,55 +69,60 @@ pub async fn execute(
         .filter(|p| p.mint_url == mint_url)
         .collect();
 
-    let mint_balance: u64 = mint_proofs.iter().map(|p| p.amount).sum();
-    if mint_balance < amount {
-        anyhow::bail!(
-            "Insufficient balance at {}: have {} ehash, need {} ehash",
-            mint_url,
-            mint_balance,
-            amount
-        );
-    }
-
-    // Try to select exact proofs first
-    let (selected, selected_total) = select_proofs_greedy(&mint_proofs, amount);
-
     let client = Client::new();
     let base_url = mint_url.trim_end_matches('/');
 
-    // Get keyset info
-    let keyset_id = get_ehash_keyset_id(&client, base_url).await?;
-    let keys = get_keyset_keys(&client, base_url, &keyset_id).await?;
+    let directory = KeysetDirectory::fetch(&client, base_url).await?;
+    let unit = resolve_send_unit(unit, &directory.unit_balances(mint_proofs.iter().copied()))?;
+
+    let plan = plan_send(&mint_proofs, &directory, &unit, amount)?;
+    let (selected_idx, swap) = match plan {
+        SendPlan::Exact(idx) => (idx, None),
+        SendPlan::Swap {
+            inputs,
+            total,
+            keyset_id,
+        } => (inputs, Some((total, keyset_id))),
+    };
+    let selected: Vec<StoredProof> = selected_idx
+        .iter()
+        .map(|&i| mint_proofs[i].clone())
+        .collect();
 
     // Convert selected proofs to Cashu proofs
     let selected_cashu_proofs = stored_proofs_to_cashu(&selected)?;
 
     // If we have exact match, use directly; otherwise swap to get correct denominations
     let secrets_to_remove: Vec<String> = selected.iter().map(|p| p.secret.clone()).collect();
-    let (send_proofs, change_proofs, pending_id) = if selected_total == amount {
-        info!("Exact match found, no swap needed");
-        (selected_cashu_proofs, vec![], String::new())
-    } else {
-        info!(
-            "Need to swap: selected {} ehash, sending {} ehash, change {} ehash",
-            selected_total,
-            amount,
-            selected_total - amount
-        );
-        // Swap to split into send amount and change
-        swap_for_send(
-            &client,
-            base_url,
-            selected_cashu_proofs,
-            amount,
-            selected_total - amount,
-            &keyset_id,
-            &keys,
-            &store_path,
-            &mint_url,
-            secrets_to_remove.clone(),
-        )
-        .await?
+    let (send_proofs, change_proofs, pending_id) = match swap {
+        None => {
+            info!("Exact match found, no swap needed");
+            (selected_cashu_proofs, vec![], String::new())
+        }
+        Some((selected_total, keyset_id)) => {
+            info!(
+                "Need to swap: selected {} {}, sending {}, change {}",
+                selected_total,
+                unit,
+                amount,
+                selected_total - amount
+            );
+            let keys = get_keyset_keys(&client, base_url, &keyset_id).await?;
+            // Swap to split into send amount and change
+            swap_for_send(
+                &client,
+                base_url,
+                selected_cashu_proofs,
+                amount,
+                selected_total - amount,
+                &keyset_id,
+                &keys,
+                &store_path,
+                &mint_url,
+                secrets_to_remove.clone(),
+            )
+            .await?
+        }
     };
 
     // Create the token
@@ -118,7 +130,7 @@ pub async fn execute(
         parse_mint_url(&mint_url)?,
         send_proofs.clone(),
         memo,
-        CurrencyUnit::Custom("ehash".into()),
+        CurrencyUnit::custom(unit.clone()),
     );
 
     // Spend the inputs, keep the change and record the token, in one
@@ -143,32 +155,13 @@ pub async fn execute(
     }
 
     info!(
-        "Created token for {} ehash ({} proofs)",
+        "Created token for {} {} ({} proofs)",
         amount,
+        unit,
         send_proofs.len()
     );
 
     Ok(token_str)
-}
-
-/// Select proofs using greedy algorithm (largest first).
-/// Returns (selected proofs, total amount).
-fn select_proofs_greedy(proofs: &[&StoredProof], target: u64) -> (Vec<StoredProof>, u64) {
-    let mut sorted: Vec<&StoredProof> = proofs.to_vec();
-    sorted.sort_by(|a, b| b.amount.cmp(&a.amount)); // Descending
-
-    let mut selected = Vec::new();
-    let mut total = 0u64;
-
-    for proof in sorted {
-        if total >= target {
-            break;
-        }
-        selected.push((*proof).clone());
-        total += proof.amount;
-    }
-
-    (selected, total)
 }
 
 /// Convert StoredProofs to Cashu Proofs.
@@ -189,28 +182,12 @@ fn stored_proofs_to_cashu(proofs: &[StoredProof]) -> Result<Vec<Proof>> {
         .collect()
 }
 
-/// Get active ehash keyset ID.
-async fn get_ehash_keyset_id(client: &Client, base_url: &str) -> Result<KeysetId> {
-    let url = format!("{}/v1/keysets", base_url);
-    let response: KeysetsResponse = client
-        .get(&url)
-        .send()
-        .await?
-        .json()
-        .await
-        .context("Failed to parse keysets response")?;
-
-    let keyset = response
-        .keysets
-        .iter()
-        .find(|k| k.unit == "ehash" && k.active)
-        .context("No active ehash keyset found")?;
-
-    keyset.id.parse().context("Invalid keyset ID")
-}
-
 /// Get keys for a keyset.
-async fn get_keyset_keys(client: &Client, base_url: &str, keyset_id: &KeysetId) -> Result<Keys> {
+pub(crate) async fn get_keyset_keys(
+    client: &Client,
+    base_url: &str,
+    keyset_id: &KeysetId,
+) -> Result<Keys> {
     let url = format!("{}/v1/keys/{}", base_url, keyset_id);
     let response: KeysResponse = client
         .get(&url)

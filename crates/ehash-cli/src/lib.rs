@@ -10,6 +10,7 @@
 //! - `receive`: Import and swap Cashu tokens
 //! - `store_io`: Crash-safe writes and locks for wallet files
 //! - `journal`: Write-ahead journal of outputs sent to the mint
+//! - `units`: Tranche units and the keyset-to-unit map
 
 pub mod client;
 pub mod config;
@@ -19,6 +20,7 @@ pub mod mint;
 pub mod receive;
 pub mod send;
 pub mod store_io;
+pub mod units;
 pub mod wallet;
 
 pub use client::{MintClient, Quote, QuoteLookupRequest, QuoteLookupResponse, QuoteState};

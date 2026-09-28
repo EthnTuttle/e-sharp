@@ -51,10 +51,7 @@ async fn test_minted_proofs_survive_a_crash_before_save() -> anyhow::Result<()> 
             info!(quote_id = %quote.quote, amount = quote.amount, "Minting with a simulated crash");
 
             let redeemer = MintRedeemer::new(&mint_url);
-            let keyset_id = match &quote.keyset_id {
-                Some(id) => id.parse()?,
-                None => redeemer.get_ehash_keyset_id().await?,
-            };
+            let keyset_id = redeemer.active_keyset_for_unit(&quote.unit).await?;
             let keys = redeemer.get_keyset_keys(&keyset_id).await?;
 
             let dir = tempfile::tempdir()?;

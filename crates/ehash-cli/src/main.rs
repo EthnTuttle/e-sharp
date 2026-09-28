@@ -85,6 +85,10 @@ enum Commands {
         /// Mint URL (overrides config/auto-detected).
         #[arg(short, long)]
         mint: Option<String>,
+        /// Unit to send (`ehash-t2`, `t2` or `2`). Required when the wallet
+        /// holds more than one unit; a token carries a single unit.
+        #[arg(short, long, visible_alias = "tranche")]
+        unit: Option<String>,
     },
     /// Receive tokens from a Cashu token string.
     Receive {
@@ -203,9 +207,12 @@ async fn main() -> Result<()> {
         Commands::Melt { command } => handle_melt_command(command, &wallet_path).await,
         Commands::Balance => handle_balance_command(&wallet_path).await,
         Commands::Config { command } => handle_config_command(command).await,
-        Commands::Send { amount, memo, mint } => {
-            handle_send_command(amount, memo, mint, &wallet_path).await
-        }
+        Commands::Send {
+            amount,
+            memo,
+            mint,
+            unit,
+        } => handle_send_command(amount, memo, mint, unit, &wallet_path).await,
         Commands::Receive { token } => handle_receive_command(&token, &wallet_path).await,
     }
 }
@@ -451,7 +458,7 @@ async fn handle_mint_command(
         // Query all PAID quotes
         println!("Querying paid quotes for {}...", wallet.public_key_hpub());
         let quotes = client
-            .query_quotes_by_pubkey(&wallet, Some("ehash"), QuoteState::Paid)
+            .query_quotes_by_pubkey(&wallet, None, QuoteState::Paid)
             .await?;
 
         if quotes.is_empty() {
@@ -483,12 +490,14 @@ async fn handle_mint_command(
             expiry: detail.expiry,
             created_at: detail.created_at,
             description: detail.description,
-            keyset_id: detail.keyset_id,
         }]
     };
 
-    // Each quote must be minted on the keyset it is bound to; quotes from
-    // mints that predate binding fall back to the first active keyset.
+    // Each quote is minted on the active keyset of its unit (its tranche).
+    let directory = redeemer
+        .keyset_directory()
+        .await
+        .context("Failed to get the mint's keysets")?;
     let mut keys_by_keyset = std::collections::HashMap::new();
 
     // Mint each quote
@@ -498,16 +507,12 @@ async fn handle_mint_command(
 
     for quote in &quotes_to_mint {
         println!();
-        println!("Minting quote {}...", quote.quote);
+        println!("Minting quote {} ({})...", quote.quote, quote.unit);
 
-        let keyset_id = match &quote.keyset_id {
-            Some(id) => id
-                .parse()
-                .with_context(|| format!("Invalid keyset id {id} on quote"))?,
-            None => redeemer
-                .get_ehash_keyset_id()
-                .await
-                .context("Failed to get ehash keyset")?,
+        let Some(keyset_id) = directory.active_keyset(&quote.unit) else {
+            fail_count += 1;
+            eprintln!("  Failed: no active keyset for unit {}", quote.unit);
+            continue;
         };
         if let std::collections::hash_map::Entry::Vacant(slot) = keys_by_keyset.entry(keyset_id) {
             let keys = redeemer
@@ -568,12 +573,15 @@ async fn handle_balance_command(wallet_path: &PathBuf) -> Result<()> {
         return Ok(());
     }
 
-    // Show balance by mint
+    // Show balance by mint, then per unit and keyset state when the mint
+    // is reachable
     let by_mint = token_store.balance_by_mint();
     for (mint_url, balance) in &by_mint {
         println!("{}: {} ehash", mint_url, balance);
+        if let Err(e) = print_unit_balances(&token_store, mint_url).await {
+            println!("  (per-unit breakdown unavailable: {:#})", e);
+        }
     }
-
     println!();
     println!(
         "Total: {} ehash ({} proofs)",
@@ -583,6 +591,62 @@ async fn handle_balance_command(wallet_path: &PathBuf) -> Result<()> {
     println!();
     println!("Token store: {:?}", token_path);
 
+    Ok(())
+}
+
+/// Prints one mint's balance per unit, with the tier label and the
+/// lifecycle state of each keyset holding proofs.
+async fn print_unit_balances(token_store: &TokenStore, mint_url: &str) -> Result<()> {
+    let client = MintClient::new(mint_url);
+    let directory = ehash_cli::units::KeysetDirectory::fetch(client.client(), mint_url).await?;
+    let lifecycle = client.get_keysets_lifecycle().await.unwrap_or_default();
+    let tiers: std::collections::HashMap<usize, String> = client
+        .get_tranches()
+        .await
+        .map(|t| {
+            t.tranches
+                .into_iter()
+                .map(|e| (e.index, e.display.tier_label))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let proofs: Vec<_> = token_store
+        .proofs
+        .iter()
+        .filter(|p| p.mint_url == mint_url)
+        .collect();
+    let balances = directory.unit_balances(proofs.iter().copied());
+    for (unit, balance) in &balances {
+        let tier = ehash_cli::units::tranche_index_of(unit)
+            .and_then(|i| tiers.get(&i).cloned())
+            .unwrap_or_else(|| match ehash_cli::units::ehash_unit_kind(unit) {
+                Some(ehash_cli::units::UnitKind::Legacy) => "legacy, melt only".to_string(),
+                _ => String::new(),
+            });
+        println!(
+            "  {:<10} {:<18} {:>10} ehash ({} splittable)",
+            unit, tier, balance.total, balance.active
+        );
+        // Per keyset of this unit, with its lifecycle state
+        let mut by_keyset: std::collections::BTreeMap<&str, u64> = Default::default();
+        for p in proofs.iter().filter(|p| {
+            directory
+                .unit_of(&p.keyset_id)
+                .unwrap_or(ehash_cli::units::UNKNOWN_UNIT)
+                == unit
+        }) {
+            *by_keyset.entry(p.keyset_id.as_str()).or_default() += p.amount;
+        }
+        for (keyset_id, amount) in by_keyset {
+            let state = lifecycle
+                .iter()
+                .find(|k| k.keyset_id == keyset_id)
+                .map(|k| k.state.as_str())
+                .unwrap_or("-");
+            println!("    {} {:<12} {:>10} ehash", keyset_id, state, amount);
+        }
+    }
     Ok(())
 }
 
@@ -611,16 +675,17 @@ async fn handle_melt_command(command: MeltCommands, wallet_path: &PathBuf) -> Re
             }
 
             println!(
-                "{:<20} {:>15} {:>15} {:>12} {:>12}",
-                "KEYSET ID", "RATIO", "REMAINING", "MIN SATS", "EXPIRES"
+                "{:<20} {:<10} {:>15} {:>15} {:>12} {:>12}",
+                "KEYSET ID", "UNIT", "RATIO", "REMAINING", "MIN SATS", "EXPIRES"
             );
-            println!("{}", "-".repeat(80));
+            println!("{}", "-".repeat(91));
 
             for keyset in &meltable {
                 if let Some(ref melt_info) = keyset.melt_info {
                     println!(
-                        "{:<20} {:>15.8} {:>12} sat {:>12} {:>12}",
+                        "{:<20} {:<10} {:>15.8} {:>12} sat {:>12} {:>12}",
                         &keyset.keyset_id[..20.min(keyset.keyset_id.len())],
+                        keyset.unit,
                         melt_info.ehash_to_sat_ratio,
                         melt_info.remaining_sats,
                         melt_info.min_melt_sats,
@@ -745,7 +810,7 @@ async fn handle_melt_command(command: MeltCommands, wallet_path: &PathBuf) -> Re
                 )
             })?;
 
-            println!("Using keyset: {}", keyset.keyset_id);
+            println!("Using keyset: {} ({})", keyset.keyset_id, keyset.unit);
             println!("Ehash needed: {} ehash", ehash_needed);
             println!();
 
@@ -771,7 +836,7 @@ async fn handle_melt_command(command: MeltCommands, wallet_path: &PathBuf) -> Re
             // Step 2: Create melt quote
             println!("Creating melt quote...");
             let quote = client
-                .create_melt_quote(&keyset.keyset_id, ehash_needed, &bolt11)
+                .create_melt_quote_in_unit(&keyset.keyset_id, &keyset.unit, ehash_needed, &bolt11)
                 .await
                 .context("Failed to create melt quote")?;
 
@@ -887,6 +952,7 @@ async fn handle_send_command(
     amount: u64,
     memo: Option<String>,
     mint: Option<String>,
+    unit: Option<String>,
     wallet_path: &PathBuf,
 ) -> Result<()> {
     if !wallet_exists_at(wallet_path) {
@@ -906,7 +972,9 @@ async fn handle_send_command(
 
     println!("Sending {} ehash...", amount);
 
-    let token = ehash_cli::send::execute(wallet_path, amount, memo, mint.as_deref()).await?;
+    let token =
+        ehash_cli::send::execute(wallet_path, amount, memo, mint.as_deref(), unit.as_deref())
+            .await?;
 
     // Load updated balance
     let store = TokenStore::load(&token_path)?;

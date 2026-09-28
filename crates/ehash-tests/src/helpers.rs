@@ -278,16 +278,11 @@ pub async fn mint_all_quotes(mint_url: &str, wallet: &Wallet) -> Result<(TokenSt
     let mut total: u64 = 0;
 
     for quote in &quotes {
-        // Each quote must be minted on the keyset credited with its issuance.
-        let keyset_id = match &quote.keyset_id {
-            Some(id) => id
-                .parse()
-                .with_context(|| format!("Invalid keyset id {id} on quote {}", quote.quote))?,
-            None => redeemer
-                .get_ehash_keyset_id()
-                .await
-                .context("Failed to get active ehash keyset")?,
-        };
+        // Each quote is minted on the active keyset of its unit.
+        let keyset_id = redeemer
+            .active_keyset_for_unit(&quote.unit)
+            .await
+            .with_context(|| format!("No active keyset for quote {}", quote.quote))?;
         if let std::collections::hash_map::Entry::Vacant(slot) = keys_by_keyset.entry(keyset_id) {
             let keys = redeemer
                 .get_keyset_keys(&keyset_id)

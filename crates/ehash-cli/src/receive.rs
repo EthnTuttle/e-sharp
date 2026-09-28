@@ -1,9 +1,10 @@
 //! Receive functionality for ehash-cli.
 //!
 //! Parses Cashu tokens and swaps them at the mint to prevent double-spending,
-//! then stores the fresh proofs in the wallet.
+//! then stores the fresh proofs in the wallet. Only proofs on their unit's
+//! active keyset can be swapped (the mint refuses the rest); those are
+//! checked with NUT-07 and stored as received.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::str::FromStr;
 
@@ -14,12 +15,15 @@ use cashu::nuts::nut00::{PreMintSecrets, Proof, Token};
 use cashu::nuts::nut01::Keys;
 use cashu::nuts::nut02::Id as KeysetId;
 use cashu::nuts::nut03::{SwapRequest, SwapResponse};
-use cashu::{Amount, PublicKey};
+use cashu::nuts::{CheckStateRequest, CheckStateResponse, State};
+use cashu::Amount;
 use reqwest::Client;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::journal::{PendingKind, PendingOutputs};
-use crate::mint::{token_store_path, KeysResponse, KeysetsResponse, StoredProof, TokenStore};
+use crate::mint::{token_store_path, StoredProof, TokenStore};
+use crate::send::get_keyset_keys;
+use crate::units::{ehash_unit_kind, KeysetDirectory};
 
 /// Execute the receive command.
 pub async fn execute(wallet_path: &Path, token_str: &str) -> Result<u64> {
@@ -37,122 +41,142 @@ pub async fn execute(wallet_path: &Path, token_str: &str) -> Result<u64> {
 
     info!("Receiving token: {} ehash from {}", amount, base_url);
 
-    // Extract proofs from token - we need keysets info for this
-    // First get keyset info from mint
+    // Extract proofs from token - we need the mint's keysets for this
     let client = Client::new();
-    let keysets_info = get_keysets_info(&client, base_url).await?;
+    let directory = KeysetDirectory::fetch(&client, base_url).await?;
 
     let proofs = token
-        .proofs(&keysets_info)
+        .proofs(&directory.keyset_infos())
         .context("Failed to extract proofs from token")?;
 
     debug!("Token contains {} proofs", proofs.len());
 
-    // Get current keyset
-    let keyset_id = get_ehash_keyset_id(&client, base_url).await?;
-    let keys = get_keyset_keys(&client, base_url, &keyset_id).await?;
-
-    // Always swap to prevent double-spend and get fresh proofs. The new
-    // outputs are journaled first, then stored in the same write that
-    // clears the journal entry.
-    let store_path = token_store_path(wallet_path);
-    TokenStore::load(&store_path)?;
-    let (fresh_proofs, pending_id) = swap_proofs(
-        &client,
-        base_url,
-        proofs,
-        amount,
-        &keyset_id,
-        &keys,
-        &store_path,
-        &mint_url_str,
-    )
-    .await?;
-
-    let stored_proofs: Vec<StoredProof> = fresh_proofs
-        .iter()
-        .map(|p| StoredProof::from_proof(p, &mint_url_str))
-        .collect();
-    TokenStore::commit_pending(&store_path, &pending_id, stored_proofs, &[], None)
-        .context("Received, but failed to save the proofs (they stay recoverable)")?;
-
-    info!("Received {} ehash ({} proofs)", amount, fresh_proofs.len());
-
-    Ok(amount)
-}
-
-/// Get keysets info from mint (for proof extraction).
-async fn get_keysets_info(client: &Client, base_url: &str) -> Result<Vec<cashu::KeySetInfo>> {
-    let url = format!("{}/v1/keysets", base_url);
-    let response: KeysetsResponse = client
-        .get(&url)
-        .send()
-        .await?
-        .json()
-        .await
-        .context("Failed to parse keysets response")?;
-
-    // Convert to cashu::KeySetInfo
-    response
-        .keysets
-        .iter()
-        .map(|k| {
-            Ok(cashu::KeySetInfo {
-                id: k.id.parse().context("Invalid keyset ID")?,
-                unit: cashu::nuts::CurrencyUnit::Custom("ehash".into()),
-                active: k.active,
-                input_fee_ppk: 0,
-                final_expiry: None,
-            })
-        })
-        .collect()
-}
-
-/// Get active ehash keyset ID.
-async fn get_ehash_keyset_id(client: &Client, base_url: &str) -> Result<KeysetId> {
-    let url = format!("{}/v1/keysets", base_url);
-    let response: KeysetsResponse = client
-        .get(&url)
-        .send()
-        .await?
-        .json()
-        .await
-        .context("Failed to parse keysets response")?;
-
-    let keyset = response
-        .keysets
-        .iter()
-        .find(|k| k.unit == "ehash" && k.active)
-        .context("No active ehash keyset found")?;
-
-    keyset.id.parse().context("Invalid keyset ID")
-}
-
-/// Get keys for a keyset.
-async fn get_keyset_keys(client: &Client, base_url: &str, keyset_id: &KeysetId) -> Result<Keys> {
-    let url = format!("{}/v1/keys/{}", base_url, keyset_id);
-    let response: KeysResponse = client
-        .get(&url)
-        .send()
-        .await?
-        .json()
-        .await
-        .context("Failed to parse keys response")?;
-
-    let keyset = response
-        .keysets
-        .iter()
-        .find(|k| k.id == keyset_id.to_string())
-        .context("Keyset not found in response")?;
-
-    let mut keys = BTreeMap::new();
-    for (amount_str, pubkey_hex) in &keyset.keys {
-        let amount: u64 = amount_str.parse().context("Invalid amount in keys")?;
-        let pubkey: PublicKey = pubkey_hex.parse().context("Invalid pubkey in keys")?;
-        keys.insert(Amount::from(amount), pubkey);
+    // Every proof must be on a keyset of an ehash unit this mint lists.
+    for p in &proofs {
+        let id = p.keyset_id.to_string();
+        let unit = directory
+            .unit_of(&id)
+            .with_context(|| format!("Token proof on keyset {} the mint does not list", id))?;
+        if ehash_unit_kind(unit).is_none() {
+            anyhow::bail!(
+                "Token proof on keyset {} is in unit {}, not ehash",
+                id,
+                unit
+            );
+        }
     }
 
-    Ok(Keys::new(keys))
+    // Proofs on their unit's active keyset are swapped onto it, grouped by
+    // keyset (one swap per unit). The rest cannot be swapped.
+    let mut swap_groups: Vec<(KeysetId, Vec<Proof>)> = Vec::new();
+    let mut unswappable: Vec<Proof> = Vec::new();
+    for p in proofs {
+        if directory.is_swappable(&p.keyset_id.to_string()) {
+            match swap_groups.iter_mut().find(|(id, _)| *id == p.keyset_id) {
+                Some((_, group)) => group.push(p),
+                None => swap_groups.push((p.keyset_id, vec![p])),
+            }
+        } else {
+            unswappable.push(p);
+        }
+    }
+
+    let store_path = token_store_path(wallet_path);
+    TokenStore::load(&store_path)?;
+
+    // Check the unswappable proofs first, so a spent token is refused
+    // before anything is swapped.
+    if !unswappable.is_empty() {
+        check_unspent(&client, base_url, &unswappable).await?;
+    }
+
+    // Swap to prevent double-spend and get fresh proofs. The new outputs
+    // are journaled first, then stored in the same write that clears the
+    // journal entry.
+    let mut received = 0u64;
+    for (keyset_id, group) in swap_groups {
+        let group_amount: u64 = group.iter().map(|p| u64::from(p.amount)).sum();
+        let keys = get_keyset_keys(&client, base_url, &keyset_id).await?;
+        let (fresh_proofs, pending_id) = swap_proofs(
+            &client,
+            base_url,
+            group,
+            group_amount,
+            &keyset_id,
+            &keys,
+            &store_path,
+            &mint_url_str,
+        )
+        .await?;
+
+        let stored_proofs: Vec<StoredProof> = fresh_proofs
+            .iter()
+            .map(|p| StoredProof::from_proof(p, &mint_url_str))
+            .collect();
+        TokenStore::commit_pending(&store_path, &pending_id, stored_proofs, &[], None)
+            .context("Received, but failed to save the proofs (they stay recoverable)")?;
+        received += group_amount;
+    }
+
+    if !unswappable.is_empty() {
+        let unswapped_amount: u64 = unswappable.iter().map(|p| u64::from(p.amount)).sum();
+        let stored: Vec<StoredProof> = unswappable
+            .iter()
+            .map(|p| StoredProof::from_proof(p, &mint_url_str))
+            .collect();
+        TokenStore::with_locked(&store_path, |s| {
+            s.add_proofs(stored);
+            Ok(())
+        })
+        .context("Failed to save the received proofs")?;
+        received += unswapped_amount;
+        warn!(
+            "{} ehash is on inactive keysets and was stored unswapped; \
+             the sender can still spend it until you melt it",
+            unswapped_amount
+        );
+        eprintln!(
+            "Warning: {} ehash was received on inactive keysets and could not be swapped. \
+             It is unspent now, but the sender can still spend it; melt it soon.",
+            unswapped_amount
+        );
+    }
+
+    info!("Received {} ehash", received);
+
+    Ok(received)
+}
+
+/// Fails unless every proof is unspent (NUT-07).
+async fn check_unspent(client: &Client, base_url: &str, proofs: &[Proof]) -> Result<()> {
+    let ys = proofs
+        .iter()
+        .map(|p| p.y().context("Invalid proof secret"))
+        .collect::<Result<Vec<_>>>()?;
+    let url = format!("{}/v1/checkstate", base_url);
+    let response = client
+        .post(&url)
+        .json(&CheckStateRequest { ys: ys.clone() })
+        .send()
+        .await
+        .context("Failed to send checkstate request")?;
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        anyhow::bail!("Checkstate request failed ({}): {}", status, body);
+    }
+    let resp: CheckStateResponse = response
+        .json()
+        .await
+        .context("Failed to parse checkstate response")?;
+    for y in &ys {
+        match resp.states.iter().find(|s| s.y == *y).map(|s| s.state) {
+            Some(State::Unspent) => {}
+            Some(state) => anyhow::bail!("Token already used: a proof is {}", state),
+            None => anyhow::bail!("Mint did not report the state of every proof"),
+        }
+    }
+    Ok(())
 }
 
 /// Swap proofs at the mint to get fresh signatures.

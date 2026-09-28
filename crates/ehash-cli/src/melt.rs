@@ -13,13 +13,20 @@ use crate::mint::TokenStore;
 pub struct KeysetLifecycleInfo {
     /// Keyset ID
     pub keyset_id: String,
+    /// Currency unit of the keyset (`ehash-t{i}`, or legacy `ehash` from
+    /// mints that predate tranche units).
+    #[serde(default = "legacy_unit")]
+    pub unit: String,
     /// Current state name (Active, Calculating, Melting, Expired, Orphaned)
     pub state: String,
     /// Difficulty tranche index (indexes into /v1/tranches response)
     #[serde(default)]
     pub tranche_index: usize,
-    /// Total ehash issued against this keyset
+    /// Total ehash credited to this keyset at share time (informational)
     pub total_issued_ehash: u64,
+    /// Outstanding signed supply (the payout basis), if the mint reports it
+    #[serde(default)]
+    pub outstanding_ehash: Option<u64>,
     /// Total ehash redeemed (for melting keysets)
     pub redeemed_ehash: u64,
     /// Melt info if keyset is in Melting state
@@ -29,6 +36,10 @@ pub struct KeysetLifecycleInfo {
     /// block, or Orphaned).
     #[serde(default)]
     pub block_hash: Option<String>,
+}
+
+fn legacy_unit() -> String {
+    crate::units::LEGACY_UNIT.to_string()
 }
 
 /// Melt info for a keyset in Melting state
@@ -83,7 +94,7 @@ pub struct MeltQuoteRequest {
     pub method: String,
     /// For ehash: keyset_id
     pub request: String,
-    /// Unit ("ehash")
+    /// Unit of the keyset being melted (`ehash-t{i}` or legacy `ehash`)
     pub unit: String,
     /// Extra data: ehash_amount and bolt11
     #[serde(flatten)]
@@ -204,10 +215,30 @@ impl MintClient {
         Ok(preview)
     }
 
-    /// Create a melt quote for ehash tokens
+    /// Create a melt quote for ehash tokens on `keyset_id`, in the unit
+    /// the mint lists for that keyset.
     pub async fn create_melt_quote(
         &self,
         keyset_id: &str,
+        ehash_amount: u64,
+        bolt11: &str,
+    ) -> Result<MeltQuoteResponse> {
+        let directory =
+            crate::units::KeysetDirectory::fetch(self.client(), self.base_url()).await?;
+        let unit = directory
+            .unit_of(keyset_id)
+            .with_context(|| format!("Mint does not list keyset {}", keyset_id))?
+            .to_string();
+        self.create_melt_quote_in_unit(keyset_id, &unit, ehash_amount, bolt11)
+            .await
+    }
+
+    /// Create a melt quote for ehash tokens on `keyset_id`, whose unit is
+    /// `unit` (the mint refuses a quote unit that is not the keyset's).
+    pub async fn create_melt_quote_in_unit(
+        &self,
+        keyset_id: &str,
+        unit: &str,
         ehash_amount: u64,
         bolt11: &str,
     ) -> Result<MeltQuoteResponse> {
@@ -226,7 +257,7 @@ impl MintClient {
         let request = MeltQuoteRequest {
             method: "ehash".to_string(),
             request: request_json,
-            unit: "ehash".to_string(),
+            unit: unit.to_string(),
             extra: serde_json::Value::Null,
         };
 
@@ -299,6 +330,10 @@ pub struct TrancheConfigResponse {
 #[derive(Debug, Clone, Deserialize)]
 pub struct TrancheEntry {
     pub index: usize,
+    /// Currency unit of the tranche (`ehash-t{index}`); empty from mints
+    /// that predate tranche units.
+    #[serde(default)]
+    pub unit: String,
     pub raw: RawTrancheConfig,
     pub display: DisplayTrancheConfig,
 }
@@ -389,7 +424,8 @@ pub fn calculate_meltable_balance(token_store: &TokenStore, keyset_id: &str) -> 
         .sum()
 }
 
-/// Select proofs for exact amount (greedy algorithm, largest first)
+/// Select proofs of one keyset for `target_amount`: an exact combination
+/// when one exists, otherwise largest-first greedy.
 /// Returns indices of selected proofs and any overage
 pub fn select_proofs_for_amount(
     token_store: &TokenStore,
@@ -404,6 +440,10 @@ pub fn select_proofs_for_amount(
         .filter(|(_, p)| p.keyset_id == keyset_id)
         .map(|(i, p)| (i, p.amount))
         .collect();
+
+    if let Some(exact) = crate::units::exact_subset(&indexed_proofs, target_amount) {
+        return Ok((exact, 0));
+    }
 
     indexed_proofs.sort_by(|a, b| b.1.cmp(&a.1)); // Sort descending by amount
 
@@ -497,9 +537,11 @@ mod tests {
         let keysets = vec![
             KeysetLifecycleInfo {
                 keyset_id: "ks1".to_string(),
+                unit: "ehash-t0".to_string(),
                 state: "Melting".to_string(),
                 tranche_index: 0,
                 total_issued_ehash: 1000,
+                outstanding_ehash: Some(1000),
                 redeemed_ehash: 0,
                 melt_info: Some(MeltInfo {
                     ehash_to_sat_ratio: 0.001,
@@ -514,9 +556,11 @@ mod tests {
             },
             KeysetLifecycleInfo {
                 keyset_id: "ks2".to_string(),
+                unit: "ehash-t1".to_string(),
                 state: "Active".to_string(),
                 tranche_index: 1,
                 total_issued_ehash: 500,
+                outstanding_ehash: None,
                 redeemed_ehash: 0,
                 melt_info: None,
                 block_hash: None,
@@ -526,5 +570,31 @@ mod tests {
         let meltable = list_meltable_keysets(&keysets);
         assert_eq!(meltable.len(), 1);
         assert_eq!(meltable[0].keyset_id, "ks1");
+    }
+
+    #[test]
+    fn select_prefers_an_exact_combination() {
+        let proof = |keyset: &str, amount: u64, secret: &str| crate::mint::StoredProof {
+            amount,
+            keyset_id: keyset.into(),
+            secret: secret.into(),
+            c: "02".into(),
+            mint_url: "m".into(),
+        };
+        let mut store = TokenStore::default();
+        store.proofs = vec![
+            proof("ks1", 6, "a"),
+            proof("ks1", 4, "b"),
+            proof("ks2", 2, "c"),
+            proof("ks1", 4, "d"),
+        ];
+        // Greedy would take 6 + 4 and overpay; 4 + 4 is exact.
+        let (mut idx, overage) = select_proofs_for_amount(&store, "ks1", 8).unwrap();
+        idx.sort();
+        assert_eq!((idx, overage), (vec![1, 3], 0));
+        // No exact combination on ks1 (the ks2 proof is never used).
+        let (_, overage) = select_proofs_for_amount(&store, "ks1", 3).unwrap();
+        assert!(overage > 0);
+        assert!(select_proofs_for_amount(&store, "ks1", 15).is_err());
     }
 }

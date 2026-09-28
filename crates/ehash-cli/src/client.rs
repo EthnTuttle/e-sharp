@@ -56,7 +56,7 @@ pub struct QuoteLookupRequest {
     pub pubkey: String,
     /// Unix timestamp of the request.
     pub timestamp: u64,
-    /// Unit filter (e.g., "sat", "ehash").
+    /// Unit filter (e.g., "ehash-t2"; "ehash" matches every ehash unit).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
     /// State filter.
@@ -73,7 +73,7 @@ pub struct Quote {
     pub quote: String,
     /// Amount in the unit specified.
     pub amount: u64,
-    /// Unit (e.g., "sat", "ehash").
+    /// Unit (`ehash-t{i}` for a tranche quote).
     pub unit: String,
     /// Quote state.
     pub state: String,
@@ -86,9 +86,6 @@ pub struct Quote {
     /// Description/memo.
     #[serde(default)]
     pub description: Option<String>,
-    /// Keyset the quote must be minted on (absent from older mints).
-    #[serde(default)]
-    pub keyset_id: Option<String>,
 }
 
 /// Response from quote lookup endpoint.
@@ -121,9 +118,6 @@ pub struct QuoteDetailResponse {
     /// Request hash (for minting).
     #[serde(default)]
     pub request: Option<String>,
-    /// Keyset the quote must be minted on (absent from older mints).
-    #[serde(default)]
-    pub keyset_id: Option<String>,
 }
 
 /// HTTP client for mint API.
@@ -226,7 +220,6 @@ impl MintClient {
 
         Ok(quote)
     }
-
 }
 
 /// Builds the message to sign for quote lookup.

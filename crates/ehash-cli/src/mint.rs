@@ -25,6 +25,7 @@ use tracing::{debug, info};
 use crate::client::Quote;
 use crate::journal::{MintRejected, OutgoingToken, PendingKind, PendingOutputs, MAX_OUTGOING};
 use crate::store_io;
+use crate::units::KeysetDirectory;
 use crate::wallet::Wallet;
 
 /// A stored ecash proof (token).
@@ -225,6 +226,9 @@ pub struct KeysetInfo {
     pub id: String,
     pub unit: String,
     pub active: bool,
+    /// Final expiry (unix seconds); the legacy tombstone keyset has one.
+    #[serde(default)]
+    pub final_expiry: Option<u64>,
 }
 
 /// Keysets response.
@@ -261,26 +265,17 @@ impl MintRedeemer {
         }
     }
 
-    /// Get active keyset ID for ehash unit.
-    pub async fn get_ehash_keyset_id(&self) -> Result<KeysetId> {
-        let url = format!("{}/v1/keysets", self.base_url);
-        let response: KeysetsResponse = self
-            .client
-            .get(&url)
-            .send()
+    /// Fetch the mint's keyset-to-unit map.
+    pub async fn keyset_directory(&self) -> Result<KeysetDirectory> {
+        KeysetDirectory::fetch(&self.client, &self.base_url).await
+    }
+
+    /// Active keyset of `unit` (the keyset a quote in `unit` is minted on).
+    pub async fn active_keyset_for_unit(&self, unit: &str) -> Result<KeysetId> {
+        self.keyset_directory()
             .await?
-            .json()
-            .await
-            .context("Failed to parse keysets response")?;
-
-        // Find active ehash keyset
-        let keyset = response
-            .keysets
-            .iter()
-            .find(|k| k.unit == "ehash" && k.active)
-            .context("No active ehash keyset found")?;
-
-        keyset.id.parse().context("Invalid keyset ID")
+            .active_keyset(unit)
+            .with_context(|| format!("No active keyset for unit {}", unit))
     }
 
     /// Get keys for a keyset.
