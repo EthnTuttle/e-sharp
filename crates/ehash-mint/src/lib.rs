@@ -246,33 +246,14 @@ impl EhashMintDaemon {
 
         info!("CDK mint initialized: {}", cdk_mint.info().0);
 
-        // Connect the CDK mint to the QuoteManager for share processing, and
-        // credit each share's issuance to (and bind its quote to) a keyset.
+        // Connect the CDK mint to the QuoteManager for share processing
         self.quote_manager.set_cdk_mint(Arc::clone(&cdk_mint)).await;
-        self.quote_manager
-            .set_keyset_manager(Arc::clone(&self.keyset_manager))
-            .await;
 
         // Set up the keyset rotate callback before initialization so all tranches can rotate.
-        //
-        // CDK's rotate_keyset deactivates every other ehash keyset. Quotes stay
-        // bound to the keyset credited with their issuance and may be minted
-        // after it leaves Active, so re-activate every non-expired keyset.
         let cdk_mint_for_rotate = Arc::clone(&cdk_mint);
-        let store_for_rotate = Arc::clone(self.keyset_manager.store());
         let rotate_callback: keyset::RotateCallback = Box::new(move || {
             let cdk_mint = Arc::clone(&cdk_mint_for_rotate);
-            let store = Arc::clone(&store_for_rotate);
-            Box::pin(async move {
-                let new_id = cdk_mint.rotate_keyset().await.map_err(|e| e.to_string())?;
-                let mut ids = store.get_signable_ids().await.map_err(|e| e.to_string())?;
-                ids.push(new_id.clone());
-                cdk_mint
-                    .activate_all_keysets(&ids)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                Ok(new_id)
-            })
+            Box::pin(async move { cdk_mint.rotate_keyset().await.map_err(|e| e.to_string()) })
         });
         self.keyset_manager
             .set_rotate_callback(rotate_callback)
@@ -293,14 +274,12 @@ impl EhashMintDaemon {
             } else {
                 info!(keyset_id = %keyset_id_str, "Keyset lifecycles initialized (one per tranche)");
 
-                // Re-activate every keyset whose quotes or tokens CDK must still sign.
-                match self.keyset_manager.store().get_signable_ids().await {
-                    Ok(keyset_ids) => {
-                        if let Err(e) = cdk_mint.activate_all_keysets(&keyset_ids).await {
-                            warn!(error = %e, "Failed to re-activate tranche keysets in CDK");
-                        }
-                    }
-                    Err(e) => warn!(error = %e, "Failed to list signable keysets"),
+                // Re-activate all tranche keyset IDs in CDK's database.
+                let all_active = self.keyset_manager.store().get_all_active().await;
+                let keyset_ids: Vec<String> =
+                    all_active.iter().map(|lc| lc.keyset_id.clone()).collect();
+                if let Err(e) = cdk_mint.activate_all_keysets(&keyset_ids).await {
+                    warn!(error = %e, "Failed to re-activate tranche keysets in CDK");
                 }
             }
         }
@@ -568,10 +547,12 @@ impl EhashMintDaemon {
             }
         });
 
-        // Start the share processing loop
+        // Start the share processing loop (also records credited issuance
+        // to the keyset manager; informational, payout uses signed supply)
         let quote_manager = self.quote_manager.clone();
+        let keyset_manager_for_shares = self.keyset_manager.clone();
         let processor_handle = tokio::spawn(async move {
-            Self::process_shares(share_rx, quote_manager).await;
+            Self::process_shares(share_rx, quote_manager, keyset_manager_for_shares).await;
         });
 
         // Start block found event processor
@@ -850,13 +831,12 @@ impl EhashMintDaemon {
     async fn process_shares(
         share_rx: async_channel::Receiver<sv2::listener::ShareReportEvent>,
         quote_manager: Arc<QuoteManager>,
+        keyset_manager: Arc<KeysetLifecycleManager>,
     ) {
         info!("Share processor started");
 
         while let Ok(event) = share_rx.recv().await {
             match quote_manager.process_share(&event.report).await {
-                // Issuance is credited to the tranche keyset inside
-                // process_share, which binds the quote to that keyset.
                 Ok(ShareAccepted::Queued {
                     amount,
                     tranche_index,
@@ -868,12 +848,34 @@ impl EhashMintDaemon {
                         block_found = event.report.block_found,
                         "Share queued in epoch"
                     );
+
+                    if let Err(e) = keyset_manager
+                        .record_issued_for_tranche(tranche_index, amount)
+                        .await
+                    {
+                        warn!(
+                            connection_id = event.connection_id,
+                            tranche_index,
+                            amount,
+                            error = %e,
+                            "Failed to record issued tokens in keyset manager"
+                        );
+                    }
                 }
                 Ok(ShareAccepted::AccumulatedAndFlushed { amount }) => {
                     debug!(
                         connection_id = event.connection_id,
                         amount, "Sub-floor threshold crossed, Iron entry queued"
                     );
+
+                    if let Err(e) = keyset_manager.record_issued_for_tranche(0, amount).await {
+                        warn!(
+                            connection_id = event.connection_id,
+                            amount,
+                            error = %e,
+                            "Failed to record sub-floor issued tokens"
+                        );
+                    }
                 }
                 Ok(ShareAccepted::Accumulated) => {
                     debug!(

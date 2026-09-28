@@ -37,6 +37,43 @@ pub fn ehash_unit() -> CurrencyUnit {
     CurrencyUnit::Custom("ehash".into())
 }
 
+/// Which ehash unit a [`CurrencyUnit`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitKind {
+    /// `ehash-t{i}`: the unit of tranche `i`.
+    Tranche(usize),
+    /// `ehash`: the single unit used before per-tranche units (melt-only).
+    Legacy,
+}
+
+/// Name of tranche `i`'s unit.
+///
+/// Keys derive from the unit string, so the name must stay a pure function
+/// of the tranche index: renaming a unit would re-key it and strand its proofs.
+pub fn tranche_unit_name(tranche_index: usize) -> String {
+    format!("ehash-t{tranche_index}")
+}
+
+/// Currency unit of tranche `i`.
+pub fn tranche_unit(tranche_index: usize) -> CurrencyUnit {
+    CurrencyUnit::custom(tranche_unit_name(tranche_index))
+}
+
+/// Classify `unit` as a tranche unit, the legacy unit, or not ehash (`None`).
+///
+/// Only the canonical spelling is accepted (`ehash-t3`, not `ehash-t03`).
+pub fn is_ehash_unit(unit: &CurrencyUnit) -> Option<UnitKind> {
+    let CurrencyUnit::Custom(name) = unit else {
+        return None;
+    };
+    let name = name.to_ascii_lowercase();
+    if name == "ehash" {
+        return Some(UnitKind::Legacy);
+    }
+    let index: usize = name.strip_prefix("ehash-t")?.parse().ok()?;
+    (tranche_unit_name(index) == name).then_some(UnitKind::Tranche(index))
+}
+
 /// Get current unix timestamp.
 fn unix_time() -> u64 {
     std::time::SystemTime::now()
@@ -353,11 +390,8 @@ impl EhashCdkMint {
     ///
     /// This is the batched counterpart to `process_share` — instead of one
     /// transaction per share, it commits all accumulated shares in one go.
-    /// Create one paid quote per epoch flush in a single transaction.
-    ///
-    /// A flush bound to a keyset (see [`EpochFlush::keyset_id`]) records that
-    /// keyset, and the tranche it belongs to, in the quote's `extra_json`, so
-    /// the quote can only be minted on the keyset its issuance was credited to.
+    /// Each flush holds a single tranche, recorded as `tranche_index` in the
+    /// quote's `extra_json`.
     pub async fn batch_create_quotes(&self, flushes: Vec<EpochFlush>) -> Result<Vec<MintQuote>> {
         if flushes.is_empty() {
             return Ok(vec![]);
@@ -516,13 +550,7 @@ fn quote_extra_json(flush: &EpochFlush) -> serde_json::Value {
         extra.insert("block_found".into(), true.into());
     }
     extra.insert("batch_size".into(), flush.share_hashes.len().into());
-    if let Some(keyset_id) = &flush.keyset_id {
-        extra.insert("keyset_id".into(), keyset_id.clone().into());
-    }
-    // A keyset belongs to exactly one tranche, so a bound flush has one tranche.
-    if let [(tranche_index, _)] = flush.tranche_amounts.as_slice() {
-        extra.insert("tranche_index".into(), (*tranche_index).into());
-    }
+    extra.insert("tranche_index".into(), flush.tranche_index.into());
     serde_json::Value::Object(extra)
 }
 

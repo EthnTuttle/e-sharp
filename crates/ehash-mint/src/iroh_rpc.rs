@@ -687,6 +687,7 @@ async fn dispatch_rpc_request(
                 Some(qm) => {
                     let pubkey = params.get("pubkey").and_then(|v| v.as_str()).unwrap_or("");
                     let state_filter = params.get("state").and_then(|v| v.as_str());
+                    let unit_filter = params.get("unit").and_then(|v| v.as_str());
 
                     if pubkey.is_empty() {
                         rpc_error(EHASH_ERR_INVALID_PARAMS, "missing required param: pubkey")
@@ -696,20 +697,24 @@ async fn dispatch_rpc_request(
                         let filtered: Vec<serde_json::Value> = quotes
                             .into_iter()
                             .filter(|q| {
-                                match state_filter {
+                                let state_ok = match state_filter {
                                     Some(s) => q.status.to_string().eq_ignore_ascii_case(s),
                                     None => true,
-                                }
+                                };
+                                let unit_ok = match unit_filter {
+                                    Some(u) => crate::http::unit_filter_matches(u, &q.unit),
+                                    None => true,
+                                };
+                                state_ok && unit_ok
                             })
                             .map(|q| serde_json::json!({
                                 // `quote`/`unit`/`state` match the NUT-28 quote
                                 // shape wallets deserialize; `quote_id` and
                                 // `status` are kept for existing callers.
                                 "quote": q.quote_id,
-                                "unit": "ehash",
+                                "unit": q.unit,
                                 "state": q.status.to_string(),
                                 "expiry": q.expires_at,
-                                "keyset_id": q.keyset_id,
                                 "quote_id": q.quote_id,
                                 "pubkey": q.pubkey_hex,
                                 "amount": q.amount,
@@ -912,17 +917,6 @@ async fn dispatch_rpc_request(
                         Ok(req_str) => {
                             match cdk_common::nuts::MintRequest::<cdk::mint::QuoteId>::try_from(req_str) {
                                 Ok(req) => {
-                                    let output_ids: Vec<String> =
-                                        req.outputs.iter().map(|o| o.keyset_id.to_string()).collect();
-                                    if let Err(detail) = crate::http::quote_binding::check_quote_binding(
-                                        mint,
-                                        std::slice::from_ref(&req.quote),
-                                        &output_ids,
-                                    )
-                                    .await
-                                    {
-                                        return rpc_error(crate::http::quote_binding::KEYSET_NOT_BOUND_CODE, detail);
-                                    }
                                     match mint.process_mint_request(cdk::mint::MintInput::Single(req)).await {
                                         Ok(resp) => match serde_json::to_value(resp) {
                                             Ok(v) => serde_json::json!({"result": v}),
@@ -1008,26 +1002,13 @@ async fn dispatch_rpc_request(
             match &handler.cdk_mint {
                 Some(mint) => {
                     match serde_json::from_value::<cdk_common::BatchMintRequest<cdk::mint::QuoteId>>(params) {
-                        Ok(req) => {
-                            let output_ids: Vec<String> =
-                                req.outputs.iter().map(|o| o.keyset_id.to_string()).collect();
-                            if let Err(detail) = crate::http::quote_binding::check_quote_binding(
-                                mint,
-                                &req.quotes,
-                                &output_ids,
-                            )
-                            .await
-                            {
-                                return rpc_error(crate::http::quote_binding::KEYSET_NOT_BOUND_CODE, detail);
-                            }
-                            match mint.process_mint_request(cdk::mint::MintInput::Batch(req)).await {
-                                Ok(resp) => match serde_json::to_value(resp) {
-                                    Ok(v) => serde_json::json!({"result": v}),
-                                    Err(e) => rpc_error(EHASH_ERR_SERIALIZATION, format!("serialization error: {e}")),
-                                },
-                                Err(err) => cdk_error(err),
-                            }
-                        }
+                        Ok(req) => match mint.process_mint_request(cdk::mint::MintInput::Batch(req)).await {
+                            Ok(resp) => match serde_json::to_value(resp) {
+                                Ok(v) => serde_json::json!({"result": v}),
+                                Err(e) => rpc_error(EHASH_ERR_SERIALIZATION, format!("serialization error: {e}")),
+                            },
+                            Err(err) => cdk_error(err),
+                        },
                         Err(err) => rpc_error(EHASH_ERR_INVALID_PARAMS, format!("invalid params: {err}")),
                     }
                 }

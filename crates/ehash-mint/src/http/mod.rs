@@ -11,7 +11,6 @@ mod ldk_management;
 pub mod lnurl;
 mod lnurl_management;
 mod nut28;
-pub mod quote_binding;
 mod tranche_config;
 
 use crate::config::MintConfig;
@@ -45,6 +44,7 @@ pub use nut28::{
     PostMintQuotesByPubkeyRequest, PostMintQuotesByPubkeyResponse, INVALID_SIGNATURE_ERROR_CODE,
 };
 pub use tranche_config::{TrancheConfigResponse, TrancheEntry};
+pub(crate) use nut28::unit_filter_matches;
 
 /// HTTP server for the Cashu mint API.
 pub struct HttpServer {
@@ -236,12 +236,7 @@ impl HttpServer {
         if let Some(state) = self.boltz_state {
             app = app.merge(boltz::boltz_routes(state));
         }
-        // Reject ehash mints whose outputs are not on the quote's bound keyset.
         let app = app
-            .layer(axum::middleware::from_fn_with_state(
-                Arc::clone(&self.mint),
-                quote_binding::guard,
-            ))
             .layer(TraceLayer::new_for_http())
             .layer(CompressionLayer::new());
 

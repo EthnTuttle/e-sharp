@@ -93,11 +93,6 @@ pub struct MintQuoteResponse {
     /// Unit of the quote
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
-
-    /// Keyset the quote must be minted on. Outputs on any other keyset are
-    /// rejected by `POST /v1/mint/ehash`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub keyset_id: Option<String>,
 }
 
 /// Error response for NUT-28 endpoint.
@@ -125,10 +120,22 @@ impl From<&QuoteRecord> for MintQuoteResponse {
             state: state.to_string(),
             expiry: record.expires_at,
             amount: Some(record.amount),
-            unit: Some("ehash".to_string()),
-            keyset_id: record.keyset_id.clone(),
+            unit: Some(record.unit.clone()),
         }
     }
+}
+
+/// Whether a quote in `quote_unit` passes the request's unit filter.
+///
+/// The filter names one unit exactly (`ehash-t3`). The family name `ehash`,
+/// which clients sent before per-tranche units existed, matches every ehash
+/// unit (the legacy unit and all tranche units).
+pub(crate) fn unit_filter_matches(filter: &str, quote_unit: &str) -> bool {
+    let filter = filter.to_ascii_lowercase();
+    filter == quote_unit
+        || (filter == "ehash"
+            && crate::mint::cdk_mint::is_ehash_unit(&cdk::nuts::CurrencyUnit::custom(quote_unit))
+                .is_some())
 }
 
 /// POST /v1/mint/quote/ehash/pubkey - Query quotes by public key
@@ -245,9 +252,9 @@ pub async fn post_mint_quotes_by_pubkey(
     let filtered_quotes: Vec<MintQuoteResponse> = quotes
         .iter()
         .filter(|q| {
-            // Filter by unit if specified (always "ehash" for our quotes)
+            // Filter by unit if specified
             if let Some(ref unit) = request.unit {
-                if unit != "ehash" {
+                if !unit_filter_matches(unit, &q.unit) {
                     return false;
                 }
             }
@@ -565,8 +572,8 @@ mod tests {
             status: QuoteStatus::Paid,
             share_hash_hex: "ab".repeat(32),
             block_found: false,
-            tranche_index: 0,
-            keyset_id: Some("00abcdef01234567".to_string()),
+            tranche_index: 2,
+            unit: "ehash-t2".to_string(),
         };
 
         let response = MintQuoteResponse::from(&record);
@@ -577,10 +584,9 @@ mod tests {
         assert_eq!(response.state, "PAID");
         assert_eq!(response.expiry, 1700086400);
         assert_eq!(response.amount, Some(1000));
-        assert_eq!(response.unit, Some("ehash".to_string()));
-        assert_eq!(response.keyset_id.as_deref(), Some("00abcdef01234567"));
+        assert_eq!(response.unit, Some("ehash-t2".to_string()));
         let json = serde_json::to_value(&response).unwrap();
-        assert_eq!(json["keyset_id"], "00abcdef01234567");
+        assert!(json.get("keyset_id").is_none());
     }
 
     #[test]
@@ -595,7 +601,7 @@ mod tests {
             share_hash_hex: "ab".repeat(32),
             block_found: true,
             tranche_index: 0,
-            keyset_id: None,
+            unit: "ehash-t0".to_string(),
         };
 
         let response = MintQuoteResponse::from(&record);

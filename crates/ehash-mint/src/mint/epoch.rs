@@ -8,19 +8,18 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 /// Batches above-floor shares per-miner into time-bounded epochs.
-/// Drains every epoch_duration into a single quote per miner and bound keyset.
+/// Drains every epoch_duration into a single quote per miner and tranche.
 ///
-/// Buffers are keyed by `(miner, keyset)`: every share's issuance is credited
-/// to one keyset when it arrives, and the resulting tokens must be signed on
-/// exactly that keyset, so a quote never mixes shares credited to different
-/// keysets (different tranches, or either side of a rotation).
+/// Buffers are keyed by `(miner, tranche)`: each tranche is its own currency
+/// unit (`ehash-t{i}`) and a quote has exactly one unit, so a quote never
+/// mixes shares from different tranches.
 pub struct ShareEpochAccumulator {
     buffers: HashMap<BufferKey, EpochBuffer>,
     epoch_duration: Duration,
 }
 
-/// `(miner pubkey hex, bound keyset id)`.
-type BufferKey = (String, Option<String>);
+/// `(miner pubkey hex, tranche index)`.
+type BufferKey = (String, usize);
 
 struct EpochBuffer {
     entries: Vec<EpochEntry>,
@@ -36,12 +35,9 @@ pub struct EpochEntry {
     pub share_hash_hex: String,
     pub block_found: bool,
     pub tranche_index: usize,
-    /// Keyset this share's issuance was credited to, if lifecycle tracking is
-    /// wired up. The quote's tokens may only be signed on this keyset.
-    pub keyset_id: Option<String>,
 }
 
-/// Result of draining an epoch buffer for one miner and bound keyset.
+/// Result of draining an epoch buffer for one miner and tranche.
 pub struct EpochFlush {
     pub pubkey_hex: String,
     pub pubkey: Vec<u8>,
@@ -50,8 +46,9 @@ pub struct EpochFlush {
     pub block_found: bool,
     /// Per-tranche amount breakdown for keyset lifecycle tracking.
     pub tranche_amounts: Vec<(usize, u64)>,
-    /// Keyset every share in this flush was credited to (see [`EpochEntry`]).
-    pub keyset_id: Option<String>,
+    /// Tranche every share in this flush landed in; the quote's unit is
+    /// `ehash-t{tranche_index}`.
+    pub tranche_index: usize,
 }
 
 impl ShareEpochAccumulator {
@@ -63,7 +60,7 @@ impl ShareEpochAccumulator {
     }
 
     pub fn push(&mut self, pubkey_hex: String, pubkey: Vec<u8>, entry: EpochEntry) {
-        let key = (pubkey_hex, entry.keyset_id.clone());
+        let key = (pubkey_hex, entry.tranche_index);
         let buffer = self.buffers.entry(key).or_insert_with(|| EpochBuffer {
             entries: Vec::new(),
             epoch_start: Instant::now(),
@@ -96,7 +93,7 @@ impl ShareEpochAccumulator {
     }
 
     /// Force-flush every buffer of a specific miner (used on block_found for
-    /// immediate commit). Yields one flush per keyset the miner was credited on.
+    /// immediate commit). Yields one flush per tranche the miner has shares in.
     pub fn flush_miner(&mut self, pubkey_hex: &str) -> Vec<EpochFlush> {
         let keys: Vec<BufferKey> = self
             .buffers
@@ -112,7 +109,7 @@ impl ShareEpochAccumulator {
             .collect()
     }
 
-    fn make_flush((pubkey_hex, keyset_id): BufferKey, buffer: EpochBuffer) -> EpochFlush {
+    fn make_flush((pubkey_hex, tranche_index): BufferKey, buffer: EpochBuffer) -> EpochFlush {
         let mut tranche_map: HashMap<usize, u64> = HashMap::new();
         let mut share_hashes = Vec::with_capacity(buffer.entries.len());
         for entry in &buffer.entries {
@@ -126,7 +123,7 @@ impl ShareEpochAccumulator {
             share_hashes,
             block_found: buffer.block_found,
             tranche_amounts: tranche_map.into_iter().collect(),
-            keyset_id,
+            tranche_index,
         }
     }
 
@@ -255,7 +252,6 @@ mod tests {
                     share_hash_hex: format!("hash_{}", i),
                     block_found: false,
                     tranche_index: 0,
-                    keyset_id: None,
                 },
             );
         }
@@ -286,7 +282,6 @@ mod tests {
                 share_hash_hex: "hash_1".to_string(),
                 block_found: false,
                 tranche_index: 0,
-                keyset_id: None,
             },
         );
         acc.push(
@@ -297,45 +292,44 @@ mod tests {
                 share_hash_hex: "hash_2".to_string(),
                 block_found: true,
                 tranche_index: 1,
-                keyset_id: None,
             },
         );
 
-        // Force flush for block_found
+        // Force flush for block_found: one flush per tranche (unit)
         let mut flushes = acc.flush_miner("miner_a");
-        assert_eq!(flushes.len(), 1);
-        let flush = flushes.pop().unwrap();
-        assert_eq!(flush.total_amount, 50100);
-        assert!(flush.block_found);
-        assert_eq!(flush.share_hashes.len(), 2);
-        assert_eq!(flush.tranche_amounts.len(), 2);
+        flushes.sort_by_key(|f| f.tranche_index);
+        assert_eq!(flushes.len(), 2);
+        assert_eq!(flushes[0].total_amount, 100);
+        assert!(!flushes[0].block_found);
+        assert_eq!(flushes[1].total_amount, 50000);
+        assert!(flushes[1].block_found);
+        assert_eq!(flushes[1].tranche_amounts, vec![(1, 50000)]);
 
         // Buffer is empty now
         assert!(acc.flush_miner("miner_a").is_empty());
     }
 
     #[test]
-    fn test_epoch_flushes_split_by_bound_keyset() {
+    fn test_epoch_flushes_split_by_tranche() {
         let mut acc = ShareEpochAccumulator::new(Duration::from_secs(30));
-        let entry = |amount, hash: &str, tranche_index, keyset: &str| EpochEntry {
+        let entry = |amount, hash: &str, tranche_index| EpochEntry {
             amount,
             share_hash_hex: hash.to_string(),
             block_found: false,
             tranche_index,
-            keyset_id: Some(keyset.to_string()),
         };
-        acc.push("miner_a".into(), vec![0x02; 33], entry(3, "h1", 0, "ks_t0"));
-        acc.push("miner_a".into(), vec![0x02; 33], entry(5, "h2", 4, "ks_t4"));
-        acc.push("miner_a".into(), vec![0x02; 33], entry(7, "h3", 0, "ks_t0"));
-        acc.push("miner_b".into(), vec![0x03; 33], entry(1, "h4", 0, "ks_t0"));
+        acc.push("miner_a".into(), vec![0x02; 33], entry(3, "h1", 0));
+        acc.push("miner_a".into(), vec![0x02; 33], entry(5, "h2", 4));
+        acc.push("miner_a".into(), vec![0x02; 33], entry(7, "h3", 0));
+        acc.push("miner_b".into(), vec![0x03; 33], entry(1, "h4", 0));
 
         let mut flushes = acc.flush_miner("miner_a");
-        flushes.sort_by(|a, b| a.keyset_id.cmp(&b.keyset_id));
-        assert_eq!(flushes.len(), 2, "one quote per bound keyset");
-        assert_eq!(flushes[0].keyset_id.as_deref(), Some("ks_t0"));
+        flushes.sort_by_key(|f| f.tranche_index);
+        assert_eq!(flushes.len(), 2, "one quote per tranche unit");
+        assert_eq!(flushes[0].tranche_index, 0);
         assert_eq!(flushes[0].total_amount, 10);
         assert_eq!(flushes[0].tranche_amounts, vec![(0, 10)]);
-        assert_eq!(flushes[1].keyset_id.as_deref(), Some("ks_t4"));
+        assert_eq!(flushes[1].tranche_index, 4);
         assert_eq!(flushes[1].total_amount, 5);
         assert_eq!(acc.buffer_count(), 1, "miner_b is untouched");
     }
@@ -352,7 +346,6 @@ mod tests {
                 share_hash_hex: "a1".to_string(),
                 block_found: false,
                 tranche_index: 0,
-                keyset_id: None,
             },
         );
         acc.push(
@@ -363,7 +356,6 @@ mod tests {
                 share_hash_hex: "b1".to_string(),
                 block_found: false,
                 tranche_index: 0,
-                keyset_id: None,
             },
         );
 

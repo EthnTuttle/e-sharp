@@ -5,7 +5,6 @@
 
 use crate::config::{MintConfig, TrancheConfig};
 use crate::error::{Error, Result};
-use crate::keyset::KeysetLifecycleManager;
 use crate::mint::amount::calculate_ehash_amount;
 use crate::mint::cdk_mint::EhashCdkMint;
 use crate::mint::epoch::{EpochEntry, ShareEpochAccumulator, SubFloorAccumulator};
@@ -63,9 +62,8 @@ pub struct QuoteRecord {
     pub block_found: bool,
     /// Which difficulty tranche this share was issued into
     pub tranche_index: usize,
-    /// Keyset the quote's issuance was credited to. Its tokens may only be
-    /// minted on this keyset. `None` for quotes created before binding existed.
-    pub keyset_id: Option<String>,
+    /// Currency unit of the quote (`ehash-t{tranche_index}`, or legacy `ehash`)
+    pub unit: String,
 }
 
 impl QuoteRecord {
@@ -101,7 +99,6 @@ impl QuoteRecord {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
 
-        let keyset_id = bound_keyset_id(quote);
         let tranche_index = quote
             .extra_json
             .as_ref()
@@ -120,19 +117,9 @@ impl QuoteRecord {
             share_hash_hex,
             block_found,
             tranche_index,
-            keyset_id,
+            unit: quote.unit.to_string(),
         }
     }
-}
-
-/// The keyset a quote's issuance was credited to, from its `extra_json`.
-pub fn bound_keyset_id(quote: &MintQuote) -> Option<String> {
-    quote
-        .extra_json
-        .as_ref()
-        .and_then(|v| v.get("keyset_id"))
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
 }
 
 /// Result of share processing — whether it was queued or accumulated.
@@ -171,8 +158,6 @@ pub struct QuoteManager {
     subfloor_accumulator: Arc<RwLock<SubFloorAccumulator>>,
     /// Epoch duration for dedup TTL calculation
     epoch_duration_secs: u64,
-    /// Lifecycle manager that issuance is credited to (set after construction).
-    keyset_manager: RwLock<Option<Arc<KeysetLifecycleManager>>>,
 }
 
 impl QuoteManager {
@@ -209,36 +194,7 @@ impl QuoteManager {
                 iron_base_reward,
             ))),
             epoch_duration_secs,
-            keyset_manager: RwLock::new(None),
         }
-    }
-
-    /// Set the lifecycle manager that share issuance is credited to.
-    ///
-    /// Once set, every accepted share is credited to its tranche's Active
-    /// keyset as it arrives, and its quote is bound to that keyset.
-    pub async fn set_keyset_manager(&self, manager: Arc<KeysetLifecycleManager>) {
-        *self.keyset_manager.write().await = Some(manager);
-    }
-
-    /// Credit `amount` to the tranche's Active keyset and return that keyset,
-    /// which the resulting quote is bound to. `None` without a lifecycle manager.
-    ///
-    /// Failing to credit fails the share: issuing tokens that no keyset's
-    /// issuance accounts for would let them claim sats backing other tokens.
-    async fn credit_issuance(&self, tranche_index: usize, amount: u64) -> Result<Option<String>> {
-        let Some(manager) = self.keyset_manager.read().await.clone() else {
-            return Ok(None);
-        };
-        let (keyset_id, _total) = manager
-            .record_issued_for_tranche(tranche_index, amount)
-            .await
-            .map_err(|e| {
-                Error::QuoteCreation(format!(
-                    "failed to credit {amount} ehash to tranche {tranche_index}: {e}"
-                ))
-            })?;
-        Ok(Some(keyset_id))
     }
 
     /// Set the CDK mint instance.
@@ -344,7 +300,6 @@ impl QuoteManager {
                 // ABOVE FLOOR: route to epoch accumulator for batch commit
                 let amount = issuance.amount;
                 let tranche_index = issuance.tranche_index;
-                let keyset_id = self.credit_issuance(tranche_index, amount).await?;
 
                 {
                     let mut epoch = self.epoch_accumulator.write().await;
@@ -356,7 +311,6 @@ impl QuoteManager {
                             share_hash_hex: share_hash_hex.clone(),
                             block_found: report.block_found,
                             tranche_index,
-                            keyset_id,
                         },
                     );
                 }
@@ -408,7 +362,6 @@ impl QuoteManager {
                 if let Some(flush) = flush {
                     // Threshold crossed — push synthesized Iron entry into epoch accumulator
                     let amount = flush.total_amount;
-                    let keyset_id = self.credit_issuance(0, amount).await?;
                     {
                         let mut epoch = self.epoch_accumulator.write().await;
                         epoch.push(
@@ -419,7 +372,6 @@ impl QuoteManager {
                                 share_hash_hex: flush.share_hashes.first().cloned().unwrap_or_default(),
                                 block_found: false,
                                 tranche_index: 0, // Iron
-                                keyset_id,
                             },
                         );
                     }
@@ -903,135 +855,5 @@ mod tests {
         // Epoch buffer should be empty (flushed immediately)
         let epoch = manager.epoch_accumulator.read().await;
         assert_eq!(epoch.buffer_count(), 0, "Buffer should be empty after block_found flush");
-    }
-
-    /// Every quote records the keyset its issuance was credited to, and that
-    /// keyset's tranche, on both the epoch-batch and the sub-floor paths.
-    #[tokio::test]
-    async fn test_quotes_bound_to_credited_keyset() {
-        use crate::keyset::{KeysetLifecycleConfig, KeysetStore, RotateCallback};
-        use crate::mint::cdk_mint::EhashCdkMint;
-        use std::sync::atomic::{AtomicU64, Ordering};
-
-        let config = test_config();
-        let dir = std::env::temp_dir().join(format!(
-            "ehash-mint-bind-test-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let cdk_mint = Arc::new(
-            EhashCdkMint::new(config.clone(), dir.join("test.db"), [7u8; 32])
-                .await
-                .unwrap(),
-        );
-
-        // Iron [1e-10, 1e-7) and Bronze [1e-7, 1e-4)
-        let tranches = vec![
-            TrancheConfig {
-                floor: 1e-10,
-                ceiling: 1e-7,
-                base_reward: 100,
-                weight: 1,
-            },
-            TrancheConfig {
-                floor: 1e-7,
-                ceiling: 1e-4,
-                base_reward: 50,
-                weight: 10,
-            },
-        ];
-        let keysets = Arc::new(KeysetLifecycleManager::new(
-            KeysetLifecycleConfig::default(),
-            Arc::new(KeysetStore::new_in_memory()),
-            tranches.clone(),
-        ));
-        let counter = Arc::new(AtomicU64::new(1));
-        let rotate_cb: RotateCallback = Box::new(move || {
-            let counter = Arc::clone(&counter);
-            Box::pin(async move { Ok(format!("ks_{}", counter.fetch_add(1, Ordering::SeqCst))) })
-        });
-        keysets.set_rotate_callback(rotate_cb).await;
-        keysets
-            .initialize_active_keysets("ks_0".to_string())
-            .await
-            .unwrap();
-        let iron_id = keysets
-            .store()
-            .get_active_for_tranche(0)
-            .await
-            .unwrap()
-            .keyset_id;
-        let bronze_id = keysets
-            .store()
-            .get_active_for_tranche(1)
-            .await
-            .unwrap()
-            .keyset_id;
-        assert_ne!(iron_id, bronze_id);
-
-        let manager = QuoteManager::with_epoch_config(config, tranches, 30, 3600);
-        manager.set_cdk_mint(cdk_mint).await;
-        manager.set_keyset_manager(Arc::clone(&keysets)).await;
-
-        // The generator point: a valid compressed pubkey.
-        let pubkey =
-            hex::decode("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")
-                .unwrap();
-
-        // Sub-floor shares cross the Iron floor and synthesize an Iron entry.
-        let mut iron_amount = 0;
-        for i in 1..=4u8 {
-            let report = ShareReportData {
-                pubkey: pubkey.clone(),
-                share_hash: vec![i; 32],
-                difficulty_ratio: 3e-11,
-                block_found: false,
-            };
-            if let ShareAccepted::AccumulatedAndFlushed { amount } =
-                manager.process_share(&report).await.unwrap()
-            {
-                iron_amount = amount;
-            }
-        }
-        assert!(iron_amount > 0, "sub-floor shares should have flushed");
-
-        // A block-found Bronze share flushes both of the miner's buffers.
-        let report = ShareReportData {
-            pubkey: pubkey.clone(),
-            share_hash: vec![0xbb; 32],
-            difficulty_ratio: 5e-5,
-            block_found: true,
-        };
-        let bronze_amount = match manager.process_share(&report).await.unwrap() {
-            ShareAccepted::Queued {
-                amount,
-                tranche_index: 1,
-            } => amount,
-            other => panic!("expected a Bronze share, got {other:?}"),
-        };
-
-        let quotes = manager.get_quotes_for_pubkey(&hex::encode(&pubkey)).await;
-        assert_eq!(quotes.len(), 2, "one quote per bound keyset: {quotes:?}");
-        let iron = quotes.iter().find(|q| q.amount == iron_amount).unwrap();
-        assert_eq!(iron.keyset_id.as_deref(), Some(iron_id.as_str()));
-        assert_eq!(iron.tranche_index, 0);
-        let bronze = quotes.iter().find(|q| q.amount == bronze_amount).unwrap();
-        assert_eq!(bronze.keyset_id.as_deref(), Some(bronze_id.as_str()));
-        assert_eq!(bronze.tranche_index, 1);
-        assert!(bronze.block_found);
-
-        // Issuance was credited to exactly the keysets the quotes are bound to.
-        let issued = |id: String| {
-            let keysets = Arc::clone(&keysets);
-            async move { keysets.store().get(&id).await.unwrap().total_issued_ehash }
-        };
-        assert_eq!(issued(iron_id).await, iron_amount);
-        assert_eq!(issued(bronze_id).await, bronze_amount);
-
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

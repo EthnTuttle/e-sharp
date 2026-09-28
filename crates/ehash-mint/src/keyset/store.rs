@@ -93,24 +93,6 @@ impl KeysetStore {
         }
     }
 
-    /// Ids of every keyset whose tokens CDK must still sign: all but Expired.
-    ///
-    /// A quote is bound to the keyset its issuance was credited to, and it may
-    /// be minted after that keyset has left Active, so Calculating, Orphaned
-    /// and Melting keysets have to stay active in CDK.
-    pub async fn get_signable_ids(&self) -> Result<Vec<String>, StoreError> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn
-            .prepare("SELECT keyset_id FROM ehash_keysets WHERE state != 'expired' ORDER BY created_at")
-            .map_err(StoreError::from_db)?;
-        let ids = stmt
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(StoreError::from_db)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(StoreError::from_db)?;
-        Ok(ids)
-    }
-
     /// Get all active keysets (one per tranche in multi-tranche mode).
     pub async fn get_all_active(&self) -> Vec<KeysetLifecycle> {
         self.get_by_state_str(Some("active")).unwrap_or_else(|e| {
@@ -1946,37 +1928,6 @@ mod tests {
         let loaded = store.get(&id).await.unwrap();
         assert_eq!(loaded.total_issued_ehash, 1500);
         assert_eq!(loaded.state.name(), "calculating");
-    }
-
-    #[tokio::test]
-    async fn test_signable_ids_exclude_only_expired() {
-        let store = in_memory_store();
-        store
-            .upsert(KeysetLifecycle::new_active("active".to_string(), 0))
-            .await
-            .unwrap();
-        let mut calculating = KeysetLifecycle::new_active("calculating".to_string(), 1);
-        calculating
-            .transition_to_calculating_block([0x01; 32], [0x02; 32], 10)
-            .unwrap();
-        store.upsert(calculating).await.unwrap();
-        let mut melting = KeysetLifecycle::new_active("melting".to_string(), 2);
-        melting.record_issued(1000);
-        melting
-            .transition_to_calculating_block([0x03; 32], [0x04; 32], 11)
-            .unwrap();
-        melting
-            .transition_to_melting(1.0, 1000, 1000, 10, vec![], 11)
-            .unwrap();
-        store.upsert(melting.clone()).await.unwrap();
-        let mut expired = melting;
-        expired.keyset_id = "expired".to_string();
-        expired.transition_to_expired().unwrap();
-        store.upsert(expired).await.unwrap();
-
-        let mut ids = store.get_signable_ids().await.unwrap();
-        ids.sort();
-        assert_eq!(ids, vec!["active", "calculating", "melting"]);
     }
 
     #[tokio::test]
