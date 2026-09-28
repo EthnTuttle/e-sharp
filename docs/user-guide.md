@@ -1,4 +1,4 @@
-> Last updated: 2026-06-23 | ehash v0.1.x
+> Last updated: 2026-09-28 | ehash v0.1.x
 
 # ehash User Guide
 
@@ -197,7 +197,7 @@ List your pending quotes at the configured mint. Requires your wallet (for NUT-2
 ```bash
 ehash quotes list                    # all quotes
 ehash quotes list --state paid       # only redeemable quotes
-ehash quotes list --unit ehash       # filter by unit
+ehash quotes list --unit ehash-t0    # filter by unit (ehash = all tranches)
 ehash quotes list --mint https://other-mint.com  # override mint URL
 ```
 
@@ -221,11 +221,19 @@ ehash mint --mint https://other.com  # override mint URL
 
 ### `ehash balance`
 
-Show your current token balance (stored locally in your wallet).
+Show your current token balance (stored locally in your wallet), per mint, per
+unit and per keyset.
 
 ```bash
 ehash balance
 ```
+
+Each tranche is its own unit (`ehash-t0` for Iron, `ehash-t1` for Bronze, and so
+on), so your balance is listed per unit. Amounts in different units are not
+interchangeable: they redeem at different ratios. The "splittable" part of a
+unit's balance is on that unit's active keyset. The rest (on a keyset that is
+Calculating or Melting, or in the legacy `ehash` unit) can be melted or sent
+exact only.
 
 ### `ehash melt list`
 
@@ -261,13 +269,20 @@ Create a transferable token string.
 ```bash
 ehash send 1000                      # send 1000 ehash
 ehash send 1000 --memo "thanks"      # include a memo
+ehash send 1000 --unit t2            # send Silver (ehash-t2) tokens
 ```
 
-Outputs a `cashuB...` token string you can give to anyone.
+Outputs a `cashuB...` token string you can give to anyone. A token carries a
+single unit; `--unit` is required when your wallet holds more than one.
+
+**Non-active proofs send exact only.** The mint only swaps (splits) proofs on a
+unit's active keyset. Once a payout rotates your keyset, its proofs can still be
+sent, but only as they are: the amount must be an exact combination of those
+proofs, with no change. Melting them is usually the better option.
 
 ### `ehash receive`
 
-Receive tokens from a Cashu token string (performs a swap at the mint to prevent double-spend).
+Receive tokens from a Cashu token string. Proofs on their unit's active keyset are swapped at the mint to prevent double-spend. Proofs on any other keyset cannot be swapped and are stored as received, so the sender could still spend them first; melt them promptly.
 
 ```bash
 ehash receive cashuBthequoted...token...string
@@ -369,7 +384,7 @@ Understanding how shares become sats:
 4. **Keyset rotates** — A payout event occurs:
    - **Solo mode:** Your pool finds a block (wait 100 confirmations for maturity)
    - **Pool mode:** An inbound Lightning payment exceeds the threshold
-   - Active keysets transition to MELTING. New keysets become active for future shares.
+   - The active keyset of every tranche transitions to MELTING. Each tranche gets a new active keyset for future shares.
 
 5. **Melt tokens** — During the melting window (~2 weeks), burn your tokens by providing a Lightning invoice. The mint pays the invoice and records the redemption atomically.
 
@@ -420,18 +435,22 @@ This creates a natural scarcity gradient. Iron tokens are common and fast-moving
 - **S21 miner**: You produce Bronze/Silver tokens. Fewer per day, but each worth more at melt time.
 - **Farm operator**: You produce Gold/Firstfruit tokens. Scarce but high-value. Each token represents significant proven work.
 
-Your tranche is determined by your hardware's hashrate — you can't choose it. A Bitaxe always produces Iron tokens; an S21 always produces Bronze tokens. This is by design.
+Your tranche is determined by each share's difficulty — you can't choose it. Most of a Bitaxe's shares are Iron and most of an S21's are Bronze, but a lucky high-difficulty share is paid in the tranche it lands in (luck passthrough).
 
 ### Redemption math (simplified)
 
-When a keyset enters MELTING, the sat pool is divided among tranches by weight:
+A payout brings one sat pool (less the mint fee). It is divided among the
+rotating keysets and any bucketed ones by weight times outstanding tokens:
 
 ```
-Your payout = (your_tokens * your_tranche_ratio)
-
-Where ratio = (weight * total_tranche_tokens) / weighted_sum_all_tranches
-              * available_sats / total_tranche_tokens
+keyset_slice = pool * weight * keyset_tokens / sum(weight_j * tokens_j)
+your_payout  = your_tokens * keyset_slice / keyset_tokens
 ```
+
+`tokens` counts what was actually minted and not yet melted on each keyset, so
+quotes nobody mints do not dilute anyone. Every token of a tranche earns the
+same rate at a given payout, and a tranche with 10x the weight earns 10x the
+sats per token.
 
 In practice: check your expected payout with `ehash melt preview <amount>` or the melt preview endpoint.
 

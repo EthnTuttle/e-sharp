@@ -56,6 +56,43 @@ ehash is a system for issuing ecash tokens (Cashu) for mining shares using Strat
 - Keyset lifecycle uses coinbase rewards
 - Automatic fallback/reconnect when Pool availability changes
 
+## Tranche Units
+
+Each difficulty tranche is its own Cashu unit, `ehash-t{i}`, with exactly one
+active keyset. A share is quoted in the unit of the tranche its difficulty ratio
+lands in, and CDK signs a quote's outputs only on the active keyset of the
+quote's unit, so tranches stay separate from issuance to melt.
+
+```
+ShareReport --> tranche lookup --> PAID quote (unit ehash-t{i})
+                                        |
+                              mint on active keyset of ehash-t{i}
+                                        |
+   payout event --> rotate the cohort (every unit) under rotation_lock
+                --> read signed supply S_k of cohort + bucket from CDK
+                --> slice_k = pool * w_i * S_k / sum(w_j * S_j) --> Melting
+```
+
+- **Payout basis**: signed supply (CDK issued minus redeemed), read under
+  `rotation_lock`, not share-time credit. One pool per payout, split disjointly
+  (C2); rounding remainders carry over in `ehash_payout_carryover`.
+- **Swap guard**: `/v1/swap` (HTTP) and the iroh `swap` RPC refuse inputs that
+  are not on their unit's lifecycle-Active keyset (`12002`). Proofs on other
+  keysets are melted or sent exact. Inputs on Expired keysets are refused on
+  every proof-verification path.
+- **Melt**: a melt quote's unit must equal its keyset's unit; each keyset melts
+  against its own slice.
+- **Legacy `ehash` unit**: at the first start of a tranche-unit mint, Active
+  legacy keysets move to Calculating (`UnitMigration`) and into their tranche's
+  bucket, then the unit is tombstoned onto an expired keyset. Startup order is
+  migrate, reconcile units, tombstone, and it fails closed.
+- **Wallets**: balances are per unit (and per keyset state); a token carries a
+  single unit.
+
+See [token-economics](../crates/ehash-spec/docs/token-economics.md) and
+[keyset-lifecycle](../crates/ehash-spec/docs/keyset-lifecycle.md), and the
+design in [design/tranche-units-2026-09.md](design/tranche-units-2026-09.md).
+
 ## Workspace Crates
 
 | Crate | Description |

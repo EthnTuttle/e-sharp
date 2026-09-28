@@ -85,3 +85,43 @@ The `stratum-apps` crate depends on `stratum-core = "0.4.0"` from crates.io, whi
 - `forks/stratum/sv2/channels-sv2/src/server/jobs/extended.rs` — `from_pool_job`
 - `forks/sv2-apps/miner-apps/jd-client/src/lib/channel_manager/upstream_message_handler.rs` — allocator fix + job/prevhash forwarding
 - `forks/sv2-apps/miner-apps/jd-client/src/lib/channel_manager/downstream_message_handler.rs` — initial job registration on channel open
+
+## Tranche units: open issues
+
+**Status**: Open (see [design/tranche-units-2026-09.md](design/tranche-units-2026-09.md))  
+**Severity**: Low to Medium  
+**Impact**: Edge cases of the per-tranche units (`ehash-t{i}`); no over-issuance
+
+### Non-active proofs send exact only
+
+The mint swaps only proofs on their unit's active keyset (error `12002`,
+"keyset inactive: melt or send exact"). Proofs on a Calculating or Melting
+keyset, and legacy `ehash` proofs, can be melted or sent in exact
+denominations with no change. A receiver stores such proofs unswapped, so the
+sender can still spend them until the receiver melts them. NUT-07 only catches
+a double spend that already happened, and mobile does not run that check.
+
+### Legacy quotes unminted at the upgrade are not paid
+
+The legacy `ehash` unit is tombstoned at the first start of a tranche-unit mint,
+so a legacy quote that was still PAID but unminted can no longer be minted.
+Payouts are sized by signed supply, so its share credit is not paid.
+
+### Signatures in flight during an LN payout
+
+For an LN payout the mint reads the cohort's signed supply just before it
+rotates. A mint signature landing on the old keyset in that window is not in
+the payout basis. This cannot over-issue, but the last melters of that cohort
+can be refused once its slice is spent.
+
+### Melt settings report one unit
+
+The melt processor's `get_settings` still reports a single `ehash` key. The
+per-unit NUT-05 methods in `/v1/info` are correct.
+
+### Wallet gaps
+
+- The mint's iroh `create_melt_quote` is a stub, so forge and mobile melts over
+  iroh fail (this predates tranche units).
+- The Android UI still shows one card per keyset and does not use the per-unit
+  balances yet.

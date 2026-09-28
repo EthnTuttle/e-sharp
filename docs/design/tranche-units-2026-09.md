@@ -1,9 +1,10 @@
 # Unit-per-tranche (2026-09)
 
-Status: Stage A (mint core, store, APIs, swap guard) and Stage B
-(ehash-cli, ehash-forge) implemented on branch `rebase/forks-2026-09`.
-Stages C-D are open. See the "Stage A/B implementation notes" at the
-end for where the code departs from this text.
+Status: Stages A (mint core, store, APIs, swap guard), B (ehash-cli,
+ehash-forge), C (mobile, hashboard) and D (spec docs, e2e tests)
+implemented on branch `rebase/forks-2026-09`. See the "Stage A-D
+implementation notes" at the end for where the code departs from this
+text.
 
 ## Decision
 
@@ -95,7 +96,8 @@ They stay redeemable until they drain.
 4. Legacy proofs are melt-only, with exact amounts and no change, until
    their keyset reaches Expired.
 5. The fork patch `activate_keyset` (forks/cdk 0f438ee9) is no longer
-   called. It is dropped at the next fork rebase, not now.
+   called. It is dropped at the next fork rebase, not now, and it is no
+   longer an upstreaming candidate.
 
 ## Mint changes (summary; per-file detail in Stage A)
 
@@ -323,7 +325,8 @@ Open issues:
 - The melt processor's `get_settings` still reports a single `ehash`
   key.
 - `e2e_multi_keyset_activation` assumes N active keysets in one unit and
-  is expected to fail (not run here) until it is rewritten in Stage D.
+  is expected to fail (not run here) until it is rewritten in Stage D
+  (done, see the Stage D notes).
 
 ## Stage B implementation notes
 
@@ -428,3 +431,48 @@ Open issues:
   Stage B notes).
 - The Android UI still shows one card per keyset (`tranches`). It does
   not use `TokenBalance.units` or `get_local_unit_balances` yet.
+
+## Stage D implementation notes
+
+Docs: ehash-spec `token-economics.md` and `keyset-lifecycle.md` are
+rewritten around the units, and `http-api.md`, `configuration.md`,
+`cli.md`, `melt-flow.md`, `overview.md` and `sv2-protocol.md` are
+updated to match. The project docs (glossary, architecture, user guide,
+known issues) cover tranche units, per-unit balances and exact-only
+sends of non-active proofs.
+
+Tests:
+
+- `tests/common/mod.rs` is an in-process mint harness. It runs the
+  daemon's startup sequence (migrate, reconcile units, tombstone) with
+  a Lightning backend that pays every invoice. It needs no mining
+  stack, so `e2e_swap_guard` and `e2e_legacy_unit_drain` run in the
+  quick suite and are not `#[ignore]`.
+- `e2e_swap_guard`: a Melting keyset's proofs get 12002 on swap. They
+  go out as an exact send, the receiver stores them unswapped and melts
+  them, and a swap on the new Active keyset still works.
+- `e2e_legacy_unit_drain`: a pre-migration store with minted and
+  unminted legacy credit. The row is migrated to Calculating
+  (`UnitMigration`) and bucketed, and the unit is tombstoned. Legacy
+  mint and swap are refused. The next LN payout pays the legacy keyset
+  from its signed supply only, the melt works in `ehash` and is refused
+  in `ehash-t1`, and a restart repeats neither step.
+- `integration_mint_api` checks `/v1/tranches` (unit per index) and the
+  per-unit nut04/nut05 methods in `/v1/info` (nut05 also lists
+  `ehash`).
+- The dev-stack e2e tests now find keysets per unit
+  (`helpers::tranche_units`, `wait_for_keyset_state(.., unit)`) and check
+  payouts against signed supply (`helpers::payout_basis`).
+  `e2e_multi_keyset_activation` is rewritten to check one Active keyset
+  per unit and cohort rotation.
+
+Deviations: none from the design. The swap guard and legacy drain
+tests use the in-process harness rather than the dev stack, since
+neither needs mining.
+
+Open issues:
+
+- The dev-stack e2e tests (`#[ignore]`, need bitcoind, JDC and the
+  translator) are built but were not run in this stage.
+- The Stage A-C open issues remain (LN pre-read window, unpaid legacy
+  quotes unminted at migration, melt `get_settings`, iroh melt stub).
