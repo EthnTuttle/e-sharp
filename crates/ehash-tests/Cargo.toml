@@ -42,6 +42,11 @@ iroh-transport = ["dep:ehash-mint"]
 
 [dev-dependencies]
 test-log = { version = "0.2", features = ["trace"] }
+# In-process mint harness (tests/common)
+async-trait = { workspace = true }
+cashu = { workspace = true }
+cdk-common = { workspace = true }
+futures = { workspace = true }
 
 [[test]]
 name = "e2e_quote_flow"

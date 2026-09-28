@@ -3578,13 +3578,17 @@ name = "ehash-tests"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "bitcoin",
+ "cashu",
+ "cdk-common",
  "ehash-cli",
  "ehash-core",
  "ehash-dev",
  "ehash-iroh",
  "ehash-mint",
  "ehash-mobile-core",
+ "futures",
  "hex",
  "portalloc",
  "reqwest 0.11.27",
