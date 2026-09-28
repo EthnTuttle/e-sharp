@@ -145,16 +145,59 @@ impl EhashGui {
 
                 ui.add_space(8.0);
 
+                // Per-unit breakdown: one Cashu unit per tranche
+                if !ws.tranches.is_empty() {
+                    ui.strong("Tranches");
+                    ui.add_space(4.0);
+                    egui::Grid::new("wallet_tranche_grid")
+                        .striped(true)
+                        .num_columns(6)
+                        .spacing([16.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new("Tier").strong().small());
+                            ui.label(egui::RichText::new("Unit").strong().small());
+                            ui.label(egui::RichText::new("Balance").strong().small());
+                            ui.label(egui::RichText::new("Active").strong().small())
+                                .on_hover_text(
+                                    "On the unit's active keyset; other proofs send exact only",
+                                );
+                            ui.label(egui::RichText::new("State").strong().small());
+                            ui.label(egui::RichText::new("Est. sats").strong().small());
+                            ui.end_row();
+
+                            for t in &ws.tranches {
+                                ui.label(&t.tier_label);
+                                ui.label(egui::RichText::new(&t.unit).monospace());
+                                ui.label(egui::RichText::new(format!("{}", t.total)).monospace());
+                                ui.label(egui::RichText::new(format!("{}", t.active)).monospace());
+                                let (state_label, state_color) = lifecycle_label(&t.state());
+                                ui.colored_label(state_color, state_label);
+                                if t.melting > 0 {
+                                    ui.label(
+                                        egui::RichText::new(format!("{}", t.estimated_sats))
+                                            .monospace(),
+                                    );
+                                } else {
+                                    ui.label(egui::RichText::new("-").weak());
+                                }
+                                ui.end_row();
+                            }
+                        });
+
+                    ui.add_space(8.0);
+                }
+
                 // Per-keyset breakdown
                 if !ws.keysets.is_empty() {
                     ui.strong("Keysets");
                     ui.add_space(4.0);
                     egui::Grid::new("wallet_keyset_grid")
                         .striped(true)
-                        .num_columns(4)
+                        .num_columns(5)
                         .spacing([16.0, 4.0])
                         .show(ui, |ui| {
                             ui.label(egui::RichText::new("Keyset ID").strong().small());
+                            ui.label(egui::RichText::new("Unit").strong().small());
                             ui.label(egui::RichText::new("Balance").strong().small());
                             ui.label(egui::RichText::new("State").strong().small());
                             ui.label(egui::RichText::new("Tranche").strong().small());
@@ -170,24 +213,13 @@ impl EhashGui {
                                 ui.label(egui::RichText::new(&short_id).monospace())
                                     .on_hover_text(&ks.keyset_id);
 
+                                ui.label(egui::RichText::new(&ks.unit).monospace());
+
                                 ui.label(
                                     egui::RichText::new(format!("{}", ks.balance)).monospace(),
                                 );
 
-                                let (state_label, state_color) = match &ks.state {
-                                    KeysetLifecycle::Active => {
-                                        ("Active", egui::Color32::from_rgb(80, 200, 120))
-                                    }
-                                    KeysetLifecycle::Calculating => {
-                                        ("Calculating", egui::Color32::from_rgb(255, 200, 50))
-                                    }
-                                    KeysetLifecycle::Melting => {
-                                        ("Melting", egui::Color32::from_rgb(100, 180, 255))
-                                    }
-                                    KeysetLifecycle::Expired => {
-                                        ("Expired", egui::Color32::from_rgb(158, 158, 158))
-                                    }
-                                };
+                                let (state_label, state_color) = lifecycle_label(&ks.state);
                                 ui.colored_label(state_color, state_label);
 
                                 ui.label(format!("#{}", ks.tranche_index));
@@ -304,5 +336,15 @@ impl EhashGui {
                     ui.colored_label(color, status);
                 }
             });
+    }
+}
+
+/// Label and color for a keyset lifecycle state.
+fn lifecycle_label(state: &KeysetLifecycle) -> (&'static str, egui::Color32) {
+    match state {
+        KeysetLifecycle::Active => ("Active", egui::Color32::from_rgb(80, 200, 120)),
+        KeysetLifecycle::Calculating => ("Calculating", egui::Color32::from_rgb(255, 200, 50)),
+        KeysetLifecycle::Melting => ("Melting", egui::Color32::from_rgb(100, 180, 255)),
+        KeysetLifecycle::Expired => ("Expired", egui::Color32::from_rgb(158, 158, 158)),
     }
 }

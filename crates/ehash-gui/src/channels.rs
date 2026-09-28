@@ -308,6 +308,8 @@ pub enum LdkActionResult {
 pub struct WalletState {
     pub total_balance: u64,
     pub keysets: Vec<KeysetBalance>,
+    /// `keysets` summed per currency unit (one per tranche, plus legacy).
+    pub tranches: Vec<crate::wallet::tranche::TrancheBalance>,
     pub pending_melt: Option<PendingMelt>,
     pub tranche_config: Option<TrancheConfig>,
     pub node_info: Option<NodeInfo>,
@@ -371,9 +373,14 @@ pub struct TrancheDisplay {
 #[derive(Debug, Clone)]
 pub struct KeysetBalance {
     pub keyset_id: String,
+    /// Currency unit (`ehash-t{i}`, legacy `ehash`, or `unknown` when the
+    /// mint could not be asked).
+    pub unit: String,
     pub balance: u64,
     pub state: KeysetLifecycle,
     pub tranche_index: usize,
+    /// Sats per ehash, for Melting keysets.
+    pub ehash_to_sat_ratio: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -13,6 +13,7 @@ use crate::supervisor::endpoints::Endpoints;
 
 use ehash_cli::melt::{calculate_meltable_balance, KeysetLifecycleInfo, TrancheConfigResponse};
 use ehash_cli::mint::token_store_path;
+use ehash_cli::units::{ehash_unit_kind, KeysetDirectory, UNKNOWN_UNIT};
 use ehash_cli::wallet::wallet_path;
 use ehash_cli::{select_proofs_for_amount, stored_proof_to_melt, MintClient, TokenStore};
 
@@ -22,6 +23,7 @@ use crate::channels::{
     PaymentsState, PaymentsSummary, PeerInfo, PendingMelt, TrancheConfig, TrancheDisplay,
     WalletState,
 };
+use crate::wallet::tranche::tranche_balances;
 
 /// Commands sent from the UI to the wallet background task.
 #[derive(Debug, Clone)]
@@ -314,9 +316,11 @@ async fn refresh_wallet_state(
 
     let Some(client) = client else {
         // Mint endpoint unavailable: local balances only.
+        let keysets = build_keyset_balances_local(&token_store);
         return WalletState {
             total_balance,
-            keysets: build_keyset_balances_local(&token_store),
+            tranches: tranche_balances(&keysets, None),
+            keysets,
             pending_melt: None,
             tranche_config: None,
             node_info: None,
@@ -324,9 +328,16 @@ async fn refresh_wallet_state(
         };
     };
 
-    // Try to get keyset lifecycle info from the mint
+    // Try to get keyset lifecycle info from the mint. The keyset list
+    // supplies the unit of local proofs whose keyset has no lifecycle row.
     let keysets = match client.get_keysets_lifecycle().await {
-        Ok(lifecycle_infos) => build_keyset_balances(&token_store, &lifecycle_infos),
+        Ok(lifecycle_infos) => {
+            let directory = KeysetDirectory::fetch(client.client(), client.base_url())
+                .await
+                .map_err(|e| debug!("Could not fetch keysets: {:#}", e))
+                .ok();
+            build_keyset_balances(&token_store, &lifecycle_infos, directory.as_ref())
+        }
         Err(e) => {
             debug!("Could not reach mint for keyset lifecycle: {}", e);
             build_keyset_balances_local(&token_store)
@@ -347,6 +358,7 @@ async fn refresh_wallet_state(
 
     WalletState {
         total_balance,
+        tranches: tranche_balances(&keysets, tranche_config.as_ref()),
         keysets,
         pending_melt: None,
         tranche_config,
@@ -550,9 +562,14 @@ async fn fetch_ldk_info(web_port: u16) -> (bool, Option<String>, Vec<ChannelInfo
 }
 
 /// Build keyset balances by combining local token store with mint lifecycle data.
+///
+/// Each row carries its keyset's unit: from the lifecycle row, or for
+/// keysets without one from the mint's keyset list (`unknown` if neither
+/// lists it).
 fn build_keyset_balances(
     token_store: &TokenStore,
     lifecycle_infos: &[KeysetLifecycleInfo],
+    directory: Option<&KeysetDirectory>,
 ) -> Vec<KeysetBalance> {
     let mut balances = Vec::new();
 
@@ -569,9 +586,11 @@ fn build_keyset_balances(
         if balance > 0 || state == KeysetLifecycle::Melting {
             balances.push(KeysetBalance {
                 keyset_id: info.keyset_id.clone(),
+                unit: info.unit.to_ascii_lowercase(),
                 balance,
                 state,
                 tranche_index: info.tranche_index,
+                ehash_to_sat_ratio: info.melt_info.as_ref().map(|m| m.ehash_to_sat_ratio),
             });
         }
     }
@@ -588,18 +607,28 @@ fn build_keyset_balances(
         }
     }
     for (keyset_id, balance) in extra_keysets {
+        let unit = directory
+            .and_then(|d| d.unit_of(&keyset_id))
+            .unwrap_or(UNKNOWN_UNIT)
+            .to_string();
         balances.push(KeysetBalance {
+            tranche_index: ehash_cli::units::tranche_index_of(&unit).unwrap_or(0),
             keyset_id,
+            unit,
             balance,
             state: KeysetLifecycle::Active,
-            tranche_index: 0,
+            ehash_to_sat_ratio: None,
         });
     }
 
+    balances.sort_by(|a, b| {
+        (a.tranche_index, &a.unit, &a.keyset_id).cmp(&(b.tranche_index, &b.unit, &b.keyset_id))
+    });
     balances
 }
 
 /// Build keyset balances from local token store only (when mint is unreachable).
+/// The store keeps no units, so every row is `unknown`.
 fn build_keyset_balances_local(token_store: &TokenStore) -> Vec<KeysetBalance> {
     let mut map = std::collections::HashMap::<String, u64>::new();
     for proof in &token_store.proofs {
@@ -609,11 +638,66 @@ fn build_keyset_balances_local(token_store: &TokenStore) -> Vec<KeysetBalance> {
     map.into_iter()
         .map(|(keyset_id, balance)| KeysetBalance {
             keyset_id,
+            unit: UNKNOWN_UNIT.to_string(),
             balance,
             state: KeysetLifecycle::Active,
             tranche_index: 0,
+            ehash_to_sat_ratio: None,
         })
         .collect()
+}
+
+/// Checks that `keyset_id` can be melted and returns its unit: the mint
+/// has a Melting lifecycle row for it in an ehash unit, and its keyset
+/// list agrees on the unit (the quote must be in the keyset's unit).
+fn melt_unit(
+    keyset_id: &str,
+    lifecycle_infos: &[KeysetLifecycleInfo],
+    directory: &KeysetDirectory,
+) -> Result<String, String> {
+    let info = lifecycle_infos
+        .iter()
+        .find(|i| i.keyset_id == keyset_id)
+        .ok_or_else(|| format!("Mint has no lifecycle record for keyset {}", keyset_id))?;
+    if !info.state.eq_ignore_ascii_case("melting") {
+        return Err(format!(
+            "Keyset {} is {}, only Melting keysets can be melted",
+            keyset_id, info.state
+        ));
+    }
+    let unit = info.unit.to_ascii_lowercase();
+    if ehash_unit_kind(&unit).is_none() {
+        return Err(format!(
+            "Keyset {} is not in an ehash unit ({})",
+            keyset_id, unit
+        ));
+    }
+    match directory.unit_of(keyset_id) {
+        Some(listed) if listed == unit => Ok(unit),
+        Some(listed) => Err(format!(
+            "Mint lists keyset {} as {} but its lifecycle says {}",
+            keyset_id, listed, unit
+        )),
+        None => Err(format!("Mint does not list keyset {}", keyset_id)),
+    }
+}
+
+/// Selects proofs of `keyset_id` summing to exactly `amount`. There is no
+/// change on melt, so an overpaying selection would burn the overage.
+fn select_exact_for_melt(
+    token_store: &TokenStore,
+    keyset_id: &str,
+    amount: u64,
+) -> Result<Vec<usize>, String> {
+    match select_proofs_for_amount(token_store, keyset_id, amount) {
+        Ok((indices, 0)) => Ok(indices),
+        Ok((_, overage)) => Err(format!(
+            "Cannot select exactly {} ehash; the smallest selection overpays by {} ehash \
+             and melt returns no change",
+            amount, overage
+        )),
+        Err(e) => Err(format!("Insufficient balance: {}", e)),
+    }
 }
 
 /// Handle a melt command: create quote, select proofs, execute melt.
@@ -636,6 +720,7 @@ async fn handle_melt(
     let _ = event_tx.send(Event::WalletUpdate(WalletState {
         total_balance: 0,
         keysets: Vec::new(),
+        tranches: Vec::new(),
         pending_melt: Some(pending),
         tranche_config: None,
         node_info: None,
@@ -643,23 +728,49 @@ async fn handle_melt(
     }));
     ctx.request_repaint();
 
-    // Step 1: Create a melt quote
-    let quote = match client.create_melt_quote(&keyset_id, amount, &invoice).await {
+    // Step 1: Check the keyset is Melting and find its unit
+    let fail = |msg: String| async move {
+        error!("{}", msg);
+        melt_failed(
+            client,
+            ldk_web_port,
+            mint_http_display,
+            token_path,
+            event_tx,
+            ctx,
+            &msg,
+        )
+        .await;
+    };
+    let lifecycle_infos = match client.get_keysets_lifecycle().await {
+        Ok(infos) => infos,
+        Err(e) => return fail(format!("Failed to get keyset lifecycle: {:#}", e)).await,
+    };
+    let directory = match KeysetDirectory::fetch(client.client(), client.base_url()).await {
+        Ok(d) => d,
+        Err(e) => return fail(format!("Failed to get keysets: {:#}", e)).await,
+    };
+    let unit = match melt_unit(&keyset_id, &lifecycle_infos, &directory) {
+        Ok(u) => u,
+        Err(e) => return fail(e).await,
+    };
+
+    // Step 2: Load the token store and check an exact selection exists
+    let token_store = match TokenStore::load(token_path) {
+        Ok(ts) => ts,
+        Err(e) => return fail(format!("Token store error: {:#}", e)).await,
+    };
+    if let Err(e) = select_exact_for_melt(&token_store, &keyset_id, amount) {
+        return fail(e).await;
+    }
+
+    // Step 3: Create a melt quote in the keyset's unit
+    let quote = match client
+        .create_melt_quote_in_unit(&keyset_id, &unit, amount, &invoice)
+        .await
+    {
         Ok(q) => q,
-        Err(e) => {
-            error!("Failed to create melt quote: {}", e);
-            melt_failed(
-                client,
-                ldk_web_port,
-                mint_http_display,
-                token_path,
-                event_tx,
-                ctx,
-                &format!("Melt quote failed: {}", e),
-            )
-            .await;
-            return;
-        }
+        Err(e) => return fail(format!("Melt quote failed: {}", e)).await,
     };
 
     info!(
@@ -669,44 +780,12 @@ async fn handle_melt(
         "Melt quote created"
     );
 
-    // Step 2: Load token store and select proofs
-    let token_store = match TokenStore::load(token_path) {
-        Ok(ts) => ts,
-        Err(e) => {
-            error!("Failed to load token store for melt: {:#}", e);
-            melt_failed(
-                client,
-                ldk_web_port,
-                mint_http_display,
-                token_path,
-                event_tx,
-                ctx,
-                &format!("Token store error: {:#}", e),
-            )
-            .await;
-            return;
-        }
-    };
-
+    // Step 4: Select proofs for exactly what the quote asks
     let total_needed = quote.amount + quote.fee_reserve;
-    let (proof_indices, _overage) =
-        match select_proofs_for_amount(&token_store, &keyset_id, total_needed) {
-            Ok(result) => result,
-            Err(e) => {
-                error!("Insufficient proofs for melt: {}", e);
-                melt_failed(
-                    client,
-                    ldk_web_port,
-                    mint_http_display,
-                    token_path,
-                    event_tx,
-                    ctx,
-                    &format!("Insufficient balance: {}", e),
-                )
-                .await;
-                return;
-            }
-        };
+    let proof_indices = match select_exact_for_melt(&token_store, &keyset_id, total_needed) {
+        Ok(indices) => indices,
+        Err(e) => return fail(e).await,
+    };
 
     // Convert selected proofs to melt format
     let proofs_for_melt: Vec<_> = proof_indices
@@ -714,7 +793,7 @@ async fn handle_melt(
         .map(|&idx| stored_proof_to_melt(&token_store.proofs[idx]))
         .collect();
 
-    // Step 3: Execute the melt
+    // Step 5: Execute the melt
     match client.execute_melt(&quote.quote, proofs_for_melt).await {
         Ok(result) => {
             info!(
@@ -752,19 +831,7 @@ async fn handle_melt(
             let _ = event_tx.send(Event::WalletUpdate(state));
             ctx.request_repaint();
         }
-        Err(e) => {
-            error!("Melt execution failed: {}", e);
-            melt_failed(
-                client,
-                ldk_web_port,
-                mint_http_display,
-                token_path,
-                event_tx,
-                ctx,
-                &format!("Melt failed: {}", e),
-            )
-            .await;
-        }
+        Err(e) => fail(format!("Melt failed: {}", e)).await,
     }
 }
 
@@ -1313,5 +1380,125 @@ async fn handle_boltz_create_submarine(
             let _ = event_tx.send(Event::BoltzError(format!("Network error: {e}")));
             ctx.request_repaint();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ehash_cli::melt::MeltInfo;
+    use ehash_cli::mint::{KeysetInfo, KeysetsResponse};
+    use ehash_cli::StoredProof;
+
+    fn lifecycle(id: &str, unit: &str, state: &str, tranche_index: usize) -> KeysetLifecycleInfo {
+        KeysetLifecycleInfo {
+            keyset_id: id.to_string(),
+            unit: unit.to_string(),
+            state: state.to_string(),
+            tranche_index,
+            total_issued_ehash: 0,
+            outstanding_ehash: None,
+            redeemed_ehash: 0,
+            melt_info: (state == "Melting").then(|| MeltInfo {
+                ehash_to_sat_ratio: 0.5,
+                available_sats: 0,
+                remaining_sats: 0,
+                min_melt_sats: 0,
+                entered_at_height: 0,
+                expires_at_height: 0,
+                bucketed_keysets: Vec::new(),
+            }),
+            block_hash: None,
+        }
+    }
+
+    // Valid v1 keyset IDs, so the directory parses them.
+    const KS_T0_OLD: &str = "0001000000000001";
+    const KS_T0: &str = "0002000000000002";
+    const KS_T1: &str = "0003000000000003";
+    const KS_EXTRA: &str = "0004000000000004";
+
+    fn directory(entries: &[(&str, &str, bool)]) -> KeysetDirectory {
+        KeysetDirectory::from_response(&KeysetsResponse {
+            keysets: entries
+                .iter()
+                .map(|(id, unit, active)| KeysetInfo {
+                    id: id.to_string(),
+                    unit: unit.to_string(),
+                    active: *active,
+                    final_expiry: None,
+                })
+                .collect(),
+        })
+        .unwrap()
+    }
+
+    fn store(proofs: &[(&str, u64)]) -> TokenStore {
+        let mut ts = TokenStore::default();
+        for (i, (id, amount)) in proofs.iter().enumerate() {
+            ts.proofs.push(StoredProof {
+                amount: *amount,
+                keyset_id: id.to_string(),
+                secret: format!("s{i}"),
+                c: "c".into(),
+                mint_url: "m".into(),
+            });
+        }
+        ts
+    }
+
+    #[test]
+    fn keyset_balances_carry_units() {
+        let ts = store(&[(KS_T0_OLD, 4), (KS_T0, 8), (KS_T1, 1), (KS_EXTRA, 2)]);
+        let infos = [
+            lifecycle(KS_T0_OLD, "ehash-t0", "Melting", 0),
+            lifecycle(KS_T0, "ehash-t0", "Active", 0),
+            lifecycle(KS_T1, "ehash-t1", "Active", 1),
+        ];
+        let dir = directory(&[(KS_EXTRA, "ehash-t1", false)]);
+        let got = build_keyset_balances(&ts, &infos, Some(&dir));
+        let old = got.iter().find(|k| k.keyset_id == KS_T0_OLD).unwrap();
+        assert_eq!(old.unit, "ehash-t0");
+        assert_eq!(old.ehash_to_sat_ratio, Some(0.5));
+        let extra = got.iter().find(|k| k.keyset_id == KS_EXTRA).unwrap();
+        assert_eq!((extra.unit.as_str(), extra.tranche_index), ("ehash-t1", 1));
+
+        let tranches = tranche_balances(&got, None);
+        assert_eq!(tranches.len(), 2);
+        assert_eq!((tranches[0].total, tranches[0].melting), (12, 4));
+        assert_eq!(tranches[0].estimated_sats, 2);
+        assert_eq!(tranches[1].total, 3);
+    }
+
+    #[test]
+    fn melt_needs_a_melting_keyset_in_its_listed_unit() {
+        let infos = [
+            lifecycle(KS_T0_OLD, "ehash-t0", "Melting", 0),
+            lifecycle(KS_T0, "ehash-t0", "Active", 0),
+            lifecycle(KS_T1, "ehash-t1", "Melting", 1),
+        ];
+        let dir = directory(&[
+            (KS_T0_OLD, "ehash-t0", false),
+            (KS_T0, "ehash-t0", true),
+            (KS_T1, "ehash-t2", false),
+        ]);
+        assert_eq!(melt_unit(KS_T0_OLD, &infos, &dir).unwrap(), "ehash-t0");
+        assert!(melt_unit(KS_T0, &infos, &dir)
+            .unwrap_err()
+            .contains("Melting"));
+        assert!(melt_unit(KS_T1, &infos, &dir)
+            .unwrap_err()
+            .contains("lists"));
+        assert!(melt_unit(KS_EXTRA, &infos, &dir).is_err());
+    }
+
+    #[test]
+    fn melt_selection_refuses_overage() {
+        let ts = store(&[(KS_T0_OLD, 4), (KS_T0_OLD, 8)]);
+        assert_eq!(select_exact_for_melt(&ts, KS_T0_OLD, 12).unwrap().len(), 2);
+        assert!(select_exact_for_melt(&ts, KS_T0_OLD, 5)
+            .unwrap_err()
+            .contains("overpays"));
+        assert!(select_exact_for_melt(&ts, KS_T0_OLD, 13).is_err());
     }
 }
