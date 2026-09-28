@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use eframe::egui;
@@ -22,7 +23,7 @@ use cashu::nuts::nut02::Id as KeysetId;
 use cashu::nuts::nut03::SwapRequest;
 use cashu::nuts::nut04::MintRequest;
 use cashu::nuts::nut09::RestoreResponse;
-use cashu::nuts::CurrencyUnit;
+use cashu::nuts::{CheckStateRequest, CheckStateResponse, CurrencyUnit, State};
 use cashu::{Amount, PublicKey};
 
 use ehash_cli::journal::{
@@ -30,6 +31,10 @@ use ehash_cli::journal::{
 };
 use ehash_cli::melt::{calculate_meltable_balance, KeysetLifecycleInfo, TrancheConfigResponse};
 use ehash_cli::mint::{token_store_path, KeysResponse, KeysetsResponse, StoredProof};
+use ehash_cli::units::{
+    ehash_unit_kind, plan_send, resolve_send_unit, tranche_index_of, KeysetDirectory, SendPlan,
+    UNKNOWN_UNIT,
+};
 use ehash_cli::wallet::{self, wallet_path, Wallet, WalletLoadError};
 use ehash_cli::{select_proofs_for_amount, stored_proof_to_melt, QuoteState, TokenStore};
 
@@ -55,8 +60,13 @@ pub enum WalletCommand {
     MintAllQuotes,
     /// Mint a single quote by ID.
     MintQuote { quote_id: String },
-    /// Send tokens (export as cashuB string).
-    SendTokens { amount: u64, memo: Option<String> },
+    /// Send tokens (export as cashuB string) in one unit (`None`: the only
+    /// funded unit).
+    SendTokens {
+        amount: u64,
+        memo: Option<String>,
+        unit: Option<String>,
+    },
     /// Receive tokens (import from cashuB string).
     ReceiveToken { token_str: String },
     /// Preview a melt operation (get sat conversion rate).
@@ -111,6 +121,9 @@ pub enum KeysetLifecycle {
 #[derive(Debug, Clone)]
 pub struct KeysetBalance {
     pub keyset_id: String,
+    /// Currency unit of the keyset (`ehash-t{i}`, legacy `ehash`, or
+    /// `unknown` when the mint has not listed it yet).
+    pub unit: String,
     pub balance: u64,
     pub lifecycle: KeysetLifecycle,
     pub tranche_index: usize,
@@ -120,10 +133,27 @@ pub struct KeysetBalance {
     pub entered_at_height: Option<u64>,
 }
 
+/// Balance of one currency unit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnitBalanceRow {
+    pub unit: String,
+    /// Tranche of the unit (`None` for legacy `ehash`).
+    pub tranche_index: Option<usize>,
+    pub total: u64,
+    /// Proofs on the unit's active keyset (these can be split on send).
+    pub active: u64,
+}
+
+/// Keyset ID -> unit, learned from the mint's `/v1/keysets` by the wallet
+/// task and read by the pair service, which works from the local store.
+pub type KeysetUnits = Arc<RwLock<HashMap<String, String>>>;
+
 /// Tranche display info.
 #[derive(Debug, Clone)]
 pub struct TrancheDisplay {
     pub index: usize,
+    /// Currency unit of the tranche (`ehash-t{index}`).
+    pub unit: String,
     pub tier_label: String,
     pub difficulty_min: u64,
     pub difficulty_max: u64,
@@ -172,6 +202,8 @@ impl Default for ConnectionStatus {
 pub struct WalletState {
     pub total_balance: u64,
     pub keysets: Vec<KeysetBalance>,
+    /// Balance per unit (empty until the mint's keysets are known).
+    pub unit_balances: Vec<UnitBalanceRow>,
     pub tranche_config: Option<TrancheConfig>,
     pub pending_quotes: Vec<PendingQuote>,
     pub loading: bool,
@@ -187,6 +219,7 @@ impl Default for WalletState {
         Self {
             total_balance: 0,
             keysets: Vec::new(),
+            unit_balances: Vec::new(),
             tranche_config: None,
             pending_quotes: Vec::new(),
             loading: true,
@@ -207,6 +240,7 @@ pub async fn wallet_task(
     event_tx: Sender<WalletEvent>,
     mut cmd_rx: tokio_mpsc::UnboundedReceiver<WalletCommand>,
     ctx: egui::Context,
+    keyset_units: KeysetUnits,
 ) {
     // Determine wallet and token store paths
     let wallet_file_path = match wallet_path() {
@@ -257,7 +291,7 @@ pub async fn wallet_task(
     loop {
         tokio::select! {
             _ = poll_interval.tick() => {
-                let state = refresh_wallet_state(transport.as_ref(), &token_path, wallet.as_ref()).await;
+                let state = refresh_wallet_state(transport.as_ref(), &token_path, wallet.as_ref(), Some(&keyset_units)).await;
                 let _ = event_tx.send(WalletEvent::StateUpdate(state));
                 ctx.request_repaint();
             }
@@ -270,7 +304,7 @@ pub async fn wallet_task(
                 match cmd {
                     Some(WalletCommand::RefreshBalance) => {
                         debug!("Manual wallet refresh requested");
-                        let state = refresh_wallet_state(transport.as_ref(), &token_path, wallet.as_ref()).await;
+                        let state = refresh_wallet_state(transport.as_ref(), &token_path, wallet.as_ref(), Some(&keyset_units)).await;
                         let _ = event_tx.send(WalletEvent::StateUpdate(state));
                         ctx.request_repaint();
                     }
@@ -329,8 +363,8 @@ pub async fn wallet_task(
                             ctx.request_repaint();
                         }
                     }
-                    Some(WalletCommand::SendTokens { amount, memo }) => {
-                        handle_send(transport.as_ref(), &token_path, amount, memo, &event_tx, &ctx).await;
+                    Some(WalletCommand::SendTokens { amount, memo, unit }) => {
+                        handle_send(transport.as_ref(), &token_path, amount, memo, unit, &event_tx, &ctx).await;
                     }
                     Some(WalletCommand::ReceiveToken { token_str }) => {
                         handle_receive(transport.as_ref(), &token_path, &token_str, &event_tx, &ctx).await;
@@ -367,47 +401,40 @@ pub async fn wallet_task(
 // Transport-based minting helpers (replaces MintRedeemer)
 // ---------------------------------------------------------------------------
 
-/// Get active ehash keyset ID from the mint via transport.
-async fn transport_get_ehash_keyset_id(
+/// The mint's keyset directory (keyset -> unit, active) via transport.
+async fn transport_keyset_directory(
     transport: &dyn MintTransportClient,
-) -> Result<KeysetId, String> {
+) -> Result<KeysetDirectory, String> {
     let keysets_json = transport.get_keysets().await?;
     let resp: KeysetsResponse = serde_json::from_value(keysets_json)
         .map_err(|e| format!("Failed to parse keysets response: {}", e))?;
-
-    let keyset = resp
-        .keysets
-        .iter()
-        .find(|k| k.unit == "ehash" && k.active)
-        .ok_or_else(|| "No active ehash keyset found".to_string())?;
-
-    keyset
-        .id
-        .parse()
-        .map_err(|e| format!("Invalid keyset ID: {}", e))
+    KeysetDirectory::from_response(&resp).map_err(|e| format!("{:#}", e))
 }
 
-/// Keyset a quote must be minted on, with its keys.
-///
-/// This is the quote's bound keyset (the one credited with its issuance; the
-/// mint rejects outputs on any other), falling back to the first active ehash
-/// keyset for quotes from mints that predate binding. Keys are cached per keyset.
-async fn transport_quote_keys(
+/// The active keyset of `unit` from the mint via transport.
+async fn transport_get_ehash_keyset_id(
     transport: &dyn MintTransportClient,
-    quote: &ehash_cli::client::Quote,
-    cache: &mut HashMap<KeysetId, Keys>,
+    unit: &str,
+) -> Result<KeysetId, String> {
+    transport_keyset_directory(transport)
+        .await?
+        .active_keyset(unit)
+        .ok_or_else(|| format!("No active keyset for unit {}", unit))
+}
+
+/// Keyset a quote is minted on, with its keys: the active keyset of the
+/// quote's unit (CDK refuses outputs in any other unit). Cached per unit.
+async fn transport_unit_keys(
+    transport: &dyn MintTransportClient,
+    unit: &str,
+    cache: &mut HashMap<String, (KeysetId, Keys)>,
 ) -> Result<(KeysetId, Keys), String> {
-    let keyset_id = match &quote.keyset_id {
-        Some(id) => id
-            .parse()
-            .map_err(|e| format!("Invalid keyset ID {} on quote: {}", id, e))?,
-        None => transport_get_ehash_keyset_id(transport).await?,
-    };
-    if let Some(keys) = cache.get(&keyset_id) {
-        return Ok((keyset_id, keys.clone()));
+    if let Some(hit) = cache.get(unit) {
+        return Ok(hit.clone());
     }
+    let keyset_id = transport_get_ehash_keyset_id(transport, unit).await?;
     let keys = transport_get_keyset_keys(transport, &keyset_id).await?;
-    cache.insert(keyset_id, keys.clone());
+    cache.insert(unit.to_string(), (keyset_id, keys.clone()));
     Ok((keyset_id, keys))
 }
 
@@ -633,11 +660,13 @@ fn iroh_mint_url(transport: &dyn MintTransportClient) -> String {
 // Wallet state refresh
 // ---------------------------------------------------------------------------
 
-/// Fetch current wallet state from the mint and local token store.
+/// Fetch current wallet state from the mint and local token store, and
+/// publish the mint's keyset units to `keyset_units`.
 async fn refresh_wallet_state(
     transport: &dyn MintTransportClient,
     token_path: &PathBuf,
     wallet: Option<&Wallet>,
+    keyset_units: Option<&KeysetUnits>,
 ) -> WalletState {
     // Load local token store. An unreadable store is reported rather than
     // shown as an empty wallet.
@@ -651,6 +680,26 @@ async fn refresh_wallet_state(
 
     let total_balance = token_store.balance();
 
+    // Keyset -> unit map: balances are per unit
+    let directory = match transport_keyset_directory(transport).await {
+        Ok(d) => Some(d),
+        Err(e) => {
+            debug!("Could not fetch keysets: {}", e);
+            None
+        }
+    };
+    if let (Some(dir), Some(shared)) = (&directory, keyset_units) {
+        if let Ok(mut map) = shared.write() {
+            for k in dir.ehash_keysets() {
+                map.insert(k.id.to_string(), k.unit.clone());
+            }
+        }
+    }
+    let unit_balances = directory
+        .as_ref()
+        .map(|d| build_unit_balances(&token_store, d))
+        .unwrap_or_default();
+
     // Get keyset lifecycle info from the mint — also serves as connectivity check
     let (keysets, mint_reachable, current_height) = match transport.get_keysets_lifecycle().await {
         Ok(lifecycle_infos) => {
@@ -662,14 +711,18 @@ async fn refresh_wallet_state(
                 .map(|m| m.entered_at_height)
                 .max();
             (
-                build_keyset_balances(&token_store, &lifecycle_infos),
+                build_keyset_balances(&token_store, &lifecycle_infos, directory.as_ref()),
                 true,
                 estimated_height,
             )
         }
         Err(e) => {
             debug!("Could not reach mint for keyset lifecycle: {}", e);
-            (build_keyset_balances_local(&token_store), false, None)
+            (
+                build_keyset_balances_local(&token_store, directory.as_ref()),
+                false,
+                None,
+            )
         }
     };
 
@@ -685,7 +738,7 @@ async fn refresh_wallet_state(
     // Query all quotes (requires wallet for NUT-28 auth)
     let pending_quotes = if let Some(w) = wallet {
         match transport
-            .query_quotes_by_pubkey(w, Some("ehash"), QuoteState::All)
+            .query_quotes_by_pubkey(w, None, QuoteState::All)
             .await
         {
             Ok(quotes) => quotes
@@ -715,6 +768,7 @@ async fn refresh_wallet_state(
     WalletState {
         total_balance,
         keysets,
+        unit_balances,
         tranche_config,
         pending_quotes,
         loading: false,
@@ -731,6 +785,11 @@ fn convert_tranche_config(resp: &TrancheConfigResponse) -> TrancheConfig {
         .iter()
         .map(|t| TrancheDisplay {
             index: t.index,
+            unit: if t.unit.is_empty() {
+                ehash_cli::units::tranche_unit(t.index)
+            } else {
+                t.unit.clone()
+            },
             tier_label: t.display.tier_label.clone(),
             difficulty_min: t.display.difficulty_min,
             difficulty_max: t.display.difficulty_max,
@@ -750,10 +809,39 @@ fn convert_tranche_config(resp: &TrancheConfigResponse) -> TrancheConfig {
     }
 }
 
+/// Balance per unit, ordered legacy first then by tranche.
+fn build_unit_balances(
+    token_store: &TokenStore,
+    directory: &KeysetDirectory,
+) -> Vec<UnitBalanceRow> {
+    directory
+        .unit_balances(&token_store.proofs)
+        .into_iter()
+        .map(|(unit, b)| UnitBalanceRow {
+            tranche_index: tranche_index_of(&unit),
+            unit,
+            total: b.total,
+            active: b.active,
+        })
+        .collect()
+}
+
+/// Unit of `keyset_id` from the mint's keyset list, or `unknown`.
+fn keyset_unit(directory: Option<&KeysetDirectory>, keyset_id: &str) -> String {
+    directory
+        .and_then(|d| d.unit_of(keyset_id))
+        .unwrap_or(UNKNOWN_UNIT)
+        .to_string()
+}
+
 /// Build keyset balances by combining local token store with mint lifecycle data.
+///
+/// Each tranche unit has its own active keyset, so every balance, Active
+/// included, is the local proofs on that keyset.
 fn build_keyset_balances(
     token_store: &TokenStore,
     lifecycle_infos: &[KeysetLifecycleInfo],
+    directory: Option<&KeysetDirectory>,
 ) -> Vec<KeysetBalance> {
     let mut balances = Vec::new();
 
@@ -766,14 +854,7 @@ fn build_keyset_balances(
             _ => KeysetLifecycle::Active,
         };
 
-        // For active keysets, show total_issued_ehash (the lifecycle accounting)
-        // rather than token keyset_id matching, since all tokens share one CDK keyset.
-        // For melting keysets, use the token balance for that specific keyset_id.
-        let balance = if lifecycle == KeysetLifecycle::Active {
-            info.total_issued_ehash
-        } else {
-            calculate_meltable_balance(token_store, &info.keyset_id)
-        };
+        let balance = calculate_meltable_balance(token_store, &info.keyset_id);
 
         if balance > 0
             || lifecycle == KeysetLifecycle::Active
@@ -781,6 +862,7 @@ fn build_keyset_balances(
         {
             balances.push(KeysetBalance {
                 keyset_id: info.keyset_id.clone(),
+                unit: info.unit.clone(),
                 balance,
                 lifecycle,
                 tranche_index: info.tranche_index,
@@ -803,11 +885,13 @@ fn build_keyset_balances(
     }
     for (keyset_id, balance) in extra_keysets {
         if balance > 0 {
+            let unit = keyset_unit(directory, &keyset_id);
             balances.push(KeysetBalance {
+                tranche_index: tranche_index_of(&unit).unwrap_or(0),
+                unit,
                 keyset_id,
                 balance,
                 lifecycle: KeysetLifecycle::Active,
-                tranche_index: 0,
                 expires_at_height: None,
                 entered_at_height: None,
             });
@@ -818,20 +902,27 @@ fn build_keyset_balances(
 }
 
 /// Build keyset balances from local token store only (when mint is unreachable).
-fn build_keyset_balances_local(token_store: &TokenStore) -> Vec<KeysetBalance> {
+fn build_keyset_balances_local(
+    token_store: &TokenStore,
+    directory: Option<&KeysetDirectory>,
+) -> Vec<KeysetBalance> {
     let mut map = std::collections::HashMap::<String, u64>::new();
     for proof in &token_store.proofs {
         *map.entry(proof.keyset_id.clone()).or_insert(0) += proof.amount;
     }
 
     map.into_iter()
-        .map(|(keyset_id, balance)| KeysetBalance {
-            keyset_id,
-            balance,
-            lifecycle: KeysetLifecycle::Active,
-            tranche_index: 0,
-            expires_at_height: None,
-            entered_at_height: None,
+        .map(|(keyset_id, balance)| {
+            let unit = keyset_unit(directory, &keyset_id);
+            KeysetBalance {
+                tranche_index: tranche_index_of(&unit).unwrap_or(0),
+                unit,
+                keyset_id,
+                balance,
+                lifecycle: KeysetLifecycle::Active,
+                expires_at_height: None,
+                entered_at_height: None,
+            }
         })
         .collect()
 }
@@ -849,7 +940,7 @@ async fn handle_auto_mint(
     ctx: &egui::Context,
 ) {
     let quotes = match transport
-        .query_quotes_by_pubkey(wallet, Some("ehash"), QuoteState::Paid)
+        .query_quotes_by_pubkey(wallet, None, QuoteState::Paid)
         .await
     {
         Ok(q) => q,
@@ -873,7 +964,8 @@ async fn handle_auto_mint(
     let mut total_count = 0usize;
 
     for quote in &quotes {
-        let (keyset_id, keys) = match transport_quote_keys(transport, quote, &mut keys_cache).await
+        let (keyset_id, keys) = match transport_unit_keys(transport, &quote.unit, &mut keys_cache)
+            .await
         {
             Ok(k) => k,
             Err(e) => {
@@ -919,7 +1011,7 @@ async fn handle_auto_mint(
             amount: total_amount,
             count: total_count,
         });
-        let state = refresh_wallet_state(transport, token_path, Some(wallet)).await;
+        let state = refresh_wallet_state(transport, token_path, Some(wallet), None).await;
         let _ = event_tx.send(WalletEvent::StateUpdate(state));
         ctx.request_repaint();
     }
@@ -934,7 +1026,7 @@ async fn handle_mint_all(
     ctx: &egui::Context,
 ) {
     let quotes = match transport
-        .query_quotes_by_pubkey(wallet, Some("ehash"), QuoteState::Paid)
+        .query_quotes_by_pubkey(wallet, None, QuoteState::Paid)
         .await
     {
         Ok(q) => q,
@@ -960,15 +1052,15 @@ async fn handle_mint_all(
     let mut last_error = None;
 
     for quote in &quotes {
-        let (keyset_id, keys) = match transport_quote_keys(transport, quote, &mut keys_cache).await
-        {
-            Ok(k) => k,
-            Err(e) => {
-                warn!(quote_id = %quote.quote, error = %e, "Failed to get quote keyset");
-                last_error = Some(e);
-                continue;
-            }
-        };
+        let (keyset_id, keys) =
+            match transport_unit_keys(transport, &quote.unit, &mut keys_cache).await {
+                Ok(k) => k,
+                Err(e) => {
+                    warn!(quote_id = %quote.quote, error = %e, "Failed to get quote keyset");
+                    last_error = Some(e);
+                    continue;
+                }
+            };
         match mint_quote_journaled(
             transport,
             token_path,
@@ -1009,7 +1101,7 @@ async fn handle_mint_all(
     }
 
     // Refresh state
-    let state = refresh_wallet_state(transport, token_path, Some(wallet)).await;
+    let state = refresh_wallet_state(transport, token_path, Some(wallet), None).await;
     let _ = event_tx.send(WalletEvent::StateUpdate(state));
     ctx.request_repaint();
 }
@@ -1024,7 +1116,7 @@ async fn handle_mint_quote(
     ctx: &egui::Context,
 ) {
     let quotes = match transport
-        .query_quotes_by_pubkey(wallet, Some("ehash"), QuoteState::Paid)
+        .query_quotes_by_pubkey(wallet, None, QuoteState::Paid)
         .await
     {
         Ok(q) => q,
@@ -1047,18 +1139,18 @@ async fn handle_mint_quote(
         }
     };
 
-    let (keyset_id, keys) = match transport_quote_keys(transport, quote, &mut HashMap::new()).await
-    {
-        Ok(k) => k,
-        Err(e) => {
-            let _ = event_tx.send(WalletEvent::Error(format!(
-                "Failed to get quote keyset: {}",
-                e
-            )));
-            ctx.request_repaint();
-            return;
-        }
-    };
+    let (keyset_id, keys) =
+        match transport_unit_keys(transport, &quote.unit, &mut HashMap::new()).await {
+            Ok(k) => k,
+            Err(e) => {
+                let _ = event_tx.send(WalletEvent::Error(format!(
+                    "Failed to get quote keyset: {}",
+                    e
+                )));
+                ctx.request_repaint();
+                return;
+            }
+        };
 
     let mint_url = iroh_mint_url(transport);
 
@@ -1085,7 +1177,7 @@ async fn handle_mint_quote(
         }
     }
 
-    let state = refresh_wallet_state(transport, token_path, Some(wallet)).await;
+    let state = refresh_wallet_state(transport, token_path, Some(wallet), None).await;
     let _ = event_tx.send(WalletEvent::StateUpdate(state));
     ctx.request_repaint();
 }
@@ -1096,13 +1188,16 @@ async fn handle_mint_quote(
 
 /// Handle sending tokens (export as cashuB string).
 ///
-/// Selects proofs for the given amount, swaps at the mint if needed to get
-/// exact denominations, then encodes as a Cashu Token string.
+/// A send is in one unit. An exact combination of the unit's proofs goes
+/// out as is; otherwise proofs on the unit's active keyset are split by a
+/// swap (the mint refuses to swap any other keyset). The result is encoded
+/// as a Cashu Token string in that unit.
 async fn handle_send(
     transport: &dyn MintTransportClient,
     token_path: &PathBuf,
     amount: u64,
     memo: Option<String>,
+    unit: Option<String>,
     event_tx: &Sender<WalletEvent>,
     ctx: &egui::Context,
 ) {
@@ -1128,46 +1223,34 @@ async fn handle_send(
         return;
     }
 
-    // Get keyset info
-    let keyset_id = match transport_get_ehash_keyset_id(transport).await {
-        Ok(id) => id,
+    let mint_url_str = iroh_mint_url(transport);
+    let directory = match transport_keyset_directory(transport).await {
+        Ok(d) => d,
         Err(e) => {
-            let _ = event_tx.send(WalletEvent::Error(format!("Failed to get keyset: {}", e)));
+            let _ = event_tx.send(WalletEvent::Error(format!("Failed to get keysets: {}", e)));
             ctx.request_repaint();
             return;
         }
     };
-
-    let keys = match transport_get_keyset_keys(transport, &keyset_id).await {
-        Ok(k) => k,
+    let mint_proofs: Vec<&StoredProof> = store.proofs.iter().collect();
+    let plan = resolve_send_unit(unit.as_deref(), &directory.unit_balances(&store.proofs))
+        .and_then(|unit| Ok((plan_send(&mint_proofs, &directory, &unit, amount)?, unit)));
+    let (plan, unit) = match plan {
+        Ok(p) => p,
         Err(e) => {
-            let _ = event_tx.send(WalletEvent::Error(format!("Failed to get keys: {}", e)));
+            let _ = event_tx.send(WalletEvent::Error(format!("{:#}", e)));
             ctx.request_repaint();
             return;
         }
     };
-
-    // Select proofs (greedy, largest first)
-    let mut sorted_proofs: Vec<(usize, &StoredProof)> = store.proofs.iter().enumerate().collect();
-    sorted_proofs.sort_by(|a, b| b.1.amount.cmp(&a.1.amount));
-
-    let mut selected_indices = Vec::new();
-    let mut selected_total = 0u64;
-    for (idx, proof) in &sorted_proofs {
-        if selected_total >= amount {
-            break;
-        }
-        selected_indices.push(*idx);
-        selected_total += proof.amount;
-    }
-
-    if selected_total < amount {
-        let _ = event_tx.send(WalletEvent::Error(
-            "Insufficient balance for send".to_string(),
-        ));
-        ctx.request_repaint();
-        return;
-    }
+    let (selected_indices, swap) = match plan {
+        SendPlan::Exact(idx) => (idx, None),
+        SendPlan::Swap {
+            inputs,
+            total,
+            keyset_id,
+        } => (inputs, Some((total, keyset_id))),
+    };
 
     // Convert selected stored proofs to Cashu proofs
     let selected_cashu_proofs: Result<Vec<Proof>, String> = selected_indices
@@ -1187,33 +1270,41 @@ async fn handle_send(
         .iter()
         .map(|&idx| store.proofs[idx].secret.clone())
         .collect();
-    let mint_url_str = iroh_mint_url(transport);
 
     // Determine if swap is needed
-    let (send_proofs, change_proofs, pending_id) = if selected_total == amount {
+    let (send_proofs, change_proofs, pending_id) = match swap {
         // Exact match — no swap needed
-        (selected_cashu_proofs, vec![], String::new())
-    } else {
-        // Need to swap to split into send + change
-        let change_amount = selected_total - amount;
-        match transport_swap_for_send(
-            transport,
-            token_path,
-            &mint_url_str,
-            selected_cashu_proofs,
-            secrets_to_remove.clone(),
-            amount,
-            change_amount,
-            &keyset_id,
-            &keys,
-        )
-        .await
-        {
-            Ok(result) => result,
-            Err(e) => {
-                let _ = event_tx.send(WalletEvent::Error(format!("Swap failed: {}", e)));
-                ctx.request_repaint();
-                return;
+        None => (selected_cashu_proofs, vec![], String::new()),
+        Some((selected_total, keyset_id)) => {
+            let keys = match transport_get_keyset_keys(transport, &keyset_id).await {
+                Ok(k) => k,
+                Err(e) => {
+                    let _ = event_tx.send(WalletEvent::Error(format!("Failed to get keys: {}", e)));
+                    ctx.request_repaint();
+                    return;
+                }
+            };
+            // Need to swap to split into send + change
+            let change_amount = selected_total - amount;
+            match transport_swap_for_send(
+                transport,
+                token_path,
+                &mint_url_str,
+                selected_cashu_proofs,
+                secrets_to_remove.clone(),
+                amount,
+                change_amount,
+                &keyset_id,
+                &keys,
+            )
+            .await
+            {
+                Ok(result) => result,
+                Err(e) => {
+                    let _ = event_tx.send(WalletEvent::Error(format!("Swap failed: {}", e)));
+                    ctx.request_repaint();
+                    return;
+                }
             }
         }
     };
@@ -1233,7 +1324,7 @@ async fn handle_send(
         mint_url,
         send_proofs.clone(),
         memo,
-        CurrencyUnit::Custom("ehash".into()),
+        CurrencyUnit::custom(unit.clone()),
     );
 
     // Spend the inputs, keep the change and record the token in one atomic
@@ -1253,7 +1344,7 @@ async fn handle_send(
 
     // The token is always shown: after a swap the inputs are spent and the
     // token is the only way to the funds.
-    info!(amount, "Send tokens created");
+    info!(amount, unit = %unit, "Send tokens created");
     let _ = event_tx.send(WalletEvent::SendSuccess { token: token_str });
     if let Err(e) = saved {
         error!("Send: failed to save token store: {:#}", e);
@@ -1425,120 +1516,146 @@ async fn handle_receive(
 
     info!("Receiving token: {} ehash", amount);
 
-    // Get keyset info from our mint (we always swap to our own mint's keyset)
-    let keyset_id = match transport_get_ehash_keyset_id(transport).await {
-        Ok(id) => id,
-        Err(e) => {
-            let _ = event_tx.send(WalletEvent::Error(format!("Failed to get keyset: {}", e)));
-            ctx.request_repaint();
-            return;
+    match receive_proofs(transport, token_path, &token).await {
+        Ok((received, unswapped)) => {
+            if unswapped > 0 {
+                let _ = event_tx.send(WalletEvent::Error(format!(
+                    "{} ehash was on inactive keysets and could not be swapped. It is unspent \
+                     now, but the sender can still spend it; melt it soon.",
+                    unswapped
+                )));
+            }
+            info!(received, unswapped, "Received ehash");
+            let _ = event_tx.send(WalletEvent::ReceiveSuccess { amount: received });
         }
-    };
-
-    let keys = match transport_get_keyset_keys(transport, &keyset_id).await {
-        Ok(k) => k,
         Err(e) => {
-            let _ = event_tx.send(WalletEvent::Error(format!("Failed to get keys: {}", e)));
-            ctx.request_repaint();
-            return;
+            let _ = event_tx.send(WalletEvent::Error(e));
         }
-    };
+    }
+    ctx.request_repaint();
+}
 
-    // Get keysets info for proof extraction
-    let keysets_json = match transport.get_keysets().await {
-        Ok(j) => j,
-        Err(e) => {
-            let _ = event_tx.send(WalletEvent::Error(format!("Failed to get keysets: {}", e)));
-            ctx.request_repaint();
-            return;
-        }
-    };
-
-    let keysets_resp: KeysetsResponse = match serde_json::from_value(keysets_json) {
-        Ok(r) => r,
-        Err(e) => {
-            let _ = event_tx.send(WalletEvent::Error(format!(
-                "Failed to parse keysets: {}",
-                e
-            )));
-            ctx.request_repaint();
-            return;
-        }
-    };
-
-    let keysets_info: Result<Vec<cashu::KeySetInfo>, String> = keysets_resp
-        .keysets
-        .iter()
-        .map(|k| {
-            let id: KeysetId =
-                k.id.parse()
-                    .map_err(|e| format!("Invalid keyset ID: {}", e))?;
-            Ok(cashu::KeySetInfo {
-                id,
-                unit: CurrencyUnit::Custom("ehash".into()),
-                active: k.active,
-                input_fee_ppk: 0,
-                final_expiry: None,
-            })
-        })
-        .collect();
-
-    let keysets_info = match keysets_info {
-        Ok(ki) => ki,
-        Err(e) => {
-            let _ = event_tx.send(WalletEvent::Error(format!("Keyset info error: {}", e)));
-            ctx.request_repaint();
-            return;
-        }
-    };
-
-    // Extract proofs from token
-    let proofs = match token.proofs(&keysets_info) {
-        Ok(p) => p,
-        Err(e) => {
-            let _ = event_tx.send(WalletEvent::Error(format!(
-                "Failed to extract proofs from token: {}",
-                e
-            )));
-            ctx.request_repaint();
-            return;
-        }
-    };
-
+/// Stores the proofs of `token`. Proofs on their unit's active keyset are
+/// swapped for fresh ones (journaled); the rest cannot be swapped, so they
+/// are checked unspent (NUT-07) and stored as received.
+///
+/// Returns the amount received and the part of it stored unswapped.
+async fn receive_proofs(
+    transport: &dyn MintTransportClient,
+    token_path: &Path,
+    token: &Token,
+) -> Result<(u64, u64), String> {
+    let directory = transport_keyset_directory(transport).await?;
+    let proofs = token
+        .proofs(&directory.keyset_infos())
+        .map_err(|e| format!("Failed to extract proofs from token: {}", e))?;
     debug!("Token contains {} proofs", proofs.len());
 
-    // Always swap to prevent double-spend
-    let mint_url = iroh_mint_url(transport);
-    let (fresh_proofs, pending_id) = match transport_swap_proofs(
-        transport, token_path, &mint_url, proofs, amount, &keyset_id, &keys,
-    )
-    .await
-    {
-        Ok(p) => p,
-        Err(e) => {
-            let _ = event_tx.send(WalletEvent::Error(format!("Swap failed: {}", e)));
-            ctx.request_repaint();
-            return;
+    // Every proof must be on a keyset of an ehash unit this mint lists.
+    for p in &proofs {
+        let id = p.keyset_id.to_string();
+        match directory.unit_of(&id) {
+            Some(unit) if ehash_unit_kind(unit).is_some() => {}
+            Some(unit) => return Err(format!("Token proof on keyset {} is in unit {}", id, unit)),
+            None => {
+                return Err(format!(
+                    "Token proof on keyset {} the mint does not list",
+                    id
+                ))
+            }
         }
-    };
-
-    // Store the fresh proofs, clearing the swap's journal entry
-    let stored_proofs: Vec<StoredProof> = fresh_proofs
-        .iter()
-        .map(|p| StoredProof::from_proof(p, &mint_url))
-        .collect();
-    if let Err(e) = TokenStore::commit_pending(token_path, &pending_id, stored_proofs, &[], None) {
-        let _ = event_tx.send(WalletEvent::Error(format!(
-            "Received, but failed to save the proofs (they are recovered on the next mint): {:#}",
-            e
-        )));
-        ctx.request_repaint();
-        return;
     }
 
-    info!("Received {} ehash ({} proofs)", amount, fresh_proofs.len());
-    let _ = event_tx.send(WalletEvent::ReceiveSuccess { amount });
-    ctx.request_repaint();
+    let mut swap_groups: Vec<(KeysetId, Vec<Proof>)> = Vec::new();
+    let mut unswappable: Vec<Proof> = Vec::new();
+    for p in proofs {
+        if directory.is_swappable(&p.keyset_id.to_string()) {
+            match swap_groups.iter_mut().find(|(id, _)| *id == p.keyset_id) {
+                Some((_, group)) => group.push(p),
+                None => swap_groups.push((p.keyset_id, vec![p])),
+            }
+        } else {
+            unswappable.push(p);
+        }
+    }
+
+    // A spent token is refused before anything is swapped.
+    if !unswappable.is_empty() {
+        transport_check_unspent(transport, &unswappable).await?;
+    }
+
+    let mint_url = iroh_mint_url(transport);
+    let mut received = 0u64;
+    for (keyset_id, group) in swap_groups {
+        let group_amount: u64 = group.iter().map(|p| u64::from(p.amount)).sum();
+        let keys = transport_get_keyset_keys(transport, &keyset_id).await?;
+        let (fresh_proofs, pending_id) = transport_swap_proofs(
+            transport,
+            token_path,
+            &mint_url,
+            group,
+            group_amount,
+            &keyset_id,
+            &keys,
+        )
+        .await
+        .map_err(|e| format!("Swap failed: {}", e))?;
+
+        // Store the fresh proofs, clearing the swap's journal entry
+        let stored_proofs: Vec<StoredProof> = fresh_proofs
+            .iter()
+            .map(|p| StoredProof::from_proof(p, &mint_url))
+            .collect();
+        TokenStore::commit_pending(token_path, &pending_id, stored_proofs, &[], None).map_err(
+            |e| {
+                format!(
+                    "Received, but failed to save the proofs (they are recovered on the next mint): {:#}",
+                    e
+                )
+            },
+        )?;
+        received += group_amount;
+    }
+
+    let unswapped: u64 = unswappable.iter().map(|p| u64::from(p.amount)).sum();
+    if !unswappable.is_empty() {
+        let stored: Vec<StoredProof> = unswappable
+            .iter()
+            .map(|p| StoredProof::from_proof(p, &mint_url))
+            .collect();
+        TokenStore::with_locked(token_path, |s| {
+            s.add_proofs(stored);
+            Ok(())
+        })
+        .map_err(|e| format!("Failed to save the received proofs: {:#}", e))?;
+        warn!(unswapped, "Stored proofs on inactive keysets unswapped");
+        received += unswapped;
+    }
+
+    Ok((received, unswapped))
+}
+
+/// Fails unless every proof is unspent (NUT-07 check state).
+async fn transport_check_unspent(
+    transport: &dyn MintTransportClient,
+    proofs: &[Proof],
+) -> Result<(), String> {
+    let ys = proofs
+        .iter()
+        .map(|p| p.y().map_err(|e| format!("Invalid proof secret: {}", e)))
+        .collect::<Result<Vec<_>, String>>()?;
+    let request = serde_json::to_value(CheckStateRequest { ys: ys.clone() })
+        .map_err(|e| format!("Failed to serialize checkstate request: {}", e))?;
+    let resp: CheckStateResponse = serde_json::from_value(transport.check_state(request).await?)
+        .map_err(|e| format!("Failed to parse checkstate response: {}", e))?;
+    for y in &ys {
+        match resp.states.iter().find(|s| s.y == *y).map(|s| s.state) {
+            Some(State::Unspent) => {}
+            Some(state) => return Err(format!("Token already used: a proof is {}", state)),
+            None => return Err("Mint did not report the state of every proof".to_string()),
+        }
+    }
+    Ok(())
 }
 
 /// Swap proofs at the mint to get fresh signatures (anti-double-spend).
@@ -1628,7 +1745,26 @@ fn stored_proof_to_cashu(stored: &StoredProof) -> Result<Proof, String> {
 // Melt handlers (unchanged — already use transport directly)
 // ---------------------------------------------------------------------------
 
-/// Handle a melt command: create quote, select proofs, execute melt.
+/// Selects proofs on `keyset_id` adding up to exactly `amount`. Melts
+/// return no change, so an overpaying selection would burn the overage.
+fn select_exact_for_melt(
+    token_store: &TokenStore,
+    keyset_id: &str,
+    amount: u64,
+) -> Result<Vec<usize>, String> {
+    let (indices, overage) = select_proofs_for_amount(token_store, keyset_id, amount)
+        .map_err(|e| format!("Insufficient balance: {}", e))?;
+    if overage > 0 {
+        return Err(format!(
+            "Cannot melt exactly {} ehash from keyset {}: the closest combination of its \
+             proofs overpays by {} ehash, and melts return no change. Try another amount.",
+            amount, keyset_id, overage
+        ));
+    }
+    Ok(indices)
+}
+
+/// Handle a melt command: select exact proofs, create quote, execute melt.
 async fn handle_melt(
     transport: &dyn MintTransportClient,
     token_path: &PathBuf,
@@ -1638,18 +1774,35 @@ async fn handle_melt(
     amount: u64,
     invoice: String,
 ) {
-    // Step 1: Create a melt quote
+    let fail = |msg: String| {
+        error!("{}", msg);
+        let _ = event_tx.send(WalletEvent::Error(msg));
+        ctx.request_repaint();
+    };
+
+    // Step 1: Load token store and check an exact selection exists
+    let token_store = match TokenStore::load(token_path) {
+        Ok(ts) => ts,
+        Err(e) => return fail(format!("Token store error: {:#}", e)),
+    };
+    if let Err(e) = select_exact_for_melt(&token_store, &keyset_id, amount) {
+        return fail(e);
+    }
+
+    // Step 2: Create a melt quote in the keyset's unit
+    let unit = match transport_keyset_directory(transport).await {
+        Ok(d) => match d.unit_of(&keyset_id) {
+            Some(u) => u.to_string(),
+            None => return fail(format!("Mint does not list keyset {}", keyset_id)),
+        },
+        Err(e) => return fail(format!("Failed to get keysets: {}", e)),
+    };
     let quote = match transport
-        .create_melt_quote(&keyset_id, amount, &invoice)
+        .create_melt_quote(&keyset_id, &unit, amount, &invoice)
         .await
     {
         Ok(q) => q,
-        Err(e) => {
-            error!("Failed to create melt quote: {}", e);
-            let _ = event_tx.send(WalletEvent::Error(format!("Melt quote failed: {}", e)));
-            ctx.request_repaint();
-            return;
-        }
+        Err(e) => return fail(format!("Melt quote failed: {}", e)),
     };
 
     info!(
@@ -1659,28 +1812,12 @@ async fn handle_melt(
         "Melt quote created"
     );
 
-    // Step 2: Load token store and select proofs
-    let token_store = match TokenStore::load(token_path) {
-        Ok(ts) => ts,
-        Err(e) => {
-            error!("Failed to load token store for melt: {:#}", e);
-            let _ = event_tx.send(WalletEvent::Error(format!("Token store error: {:#}", e)));
-            ctx.request_repaint();
-            return;
-        }
-    };
-
+    // Step 3: Select proofs for exactly what the quote asks
     let total_needed = quote.amount + quote.fee_reserve;
-    let (proof_indices, _overage) =
-        match select_proofs_for_amount(&token_store, &keyset_id, total_needed) {
-            Ok(result) => result,
-            Err(e) => {
-                error!("Insufficient proofs for melt: {}", e);
-                let _ = event_tx.send(WalletEvent::Error(format!("Insufficient balance: {}", e)));
-                ctx.request_repaint();
-                return;
-            }
-        };
+    let proof_indices = match select_exact_for_melt(&token_store, &keyset_id, total_needed) {
+        Ok(indices) => indices,
+        Err(e) => return fail(e),
+    };
 
     // Convert selected proofs to melt format
     let proofs_for_melt: Vec<_> = proof_indices
@@ -1718,7 +1855,7 @@ async fn handle_melt(
                     e
                 )));
             }
-            let state = refresh_wallet_state(transport, token_path, None).await;
+            let state = refresh_wallet_state(transport, token_path, None, None).await;
             let _ = event_tx.send(WalletEvent::StateUpdate(state));
             ctx.request_repaint();
         }
@@ -1860,6 +1997,7 @@ mod tests {
         async fn create_melt_quote(
             &self,
             _keyset_id: &str,
+            _unit: &str,
             _amount: u64,
             _invoice: &str,
         ) -> Result<MeltQuoteResponse, String> {
@@ -1881,7 +2019,7 @@ mod tests {
         }
         async fn get_keysets(&self) -> Result<serde_json::Value, String> {
             Ok(serde_json::json!({ "keysets": [
-                { "id": self.keyset_id.to_string(), "unit": "ehash", "active": true }
+                { "id": self.keyset_id.to_string(), "unit": "ehash-t0", "active": true }
             ]}))
         }
         async fn get_keyset_keys(&self, keyset_id: &str) -> Result<serde_json::Value, String> {
@@ -1892,7 +2030,7 @@ mod tests {
                 .map(|(a, pk)| (a.to_string(), pk.to_hex()))
                 .collect();
             Ok(serde_json::json!({ "keysets": [
-                { "id": keyset_id, "unit": "ehash", "keys": keys }
+                { "id": keyset_id, "unit": "ehash-t0", "keys": keys }
             ]}))
         }
         async fn mint_tokens(
@@ -1911,6 +2049,9 @@ mod tests {
             resp
         }
         async fn get_mint_quote(&self, _quote_id: &str) -> Result<serde_json::Value, String> {
+            Err("unused".into())
+        }
+        async fn check_state(&self, _: serde_json::Value) -> Result<serde_json::Value, String> {
             Err("unused".into())
         }
         async fn restore(&self, request: serde_json::Value) -> Result<serde_json::Value, String> {
@@ -1997,6 +2138,7 @@ mod tests {
             async fn create_melt_quote(
                 &self,
                 _: &str,
+                _: &str,
                 _: u64,
                 _: &str,
             ) -> Result<MeltQuoteResponse, String> {
@@ -2025,6 +2167,9 @@ mod tests {
                 Err("Mint error (11001): Token already spent".into())
             }
             async fn get_mint_quote(&self, _: &str) -> Result<serde_json::Value, String> {
+                Err("unused".into())
+            }
+            async fn check_state(&self, _: serde_json::Value) -> Result<serde_json::Value, String> {
                 Err("unused".into())
             }
             async fn restore(&self, _: serde_json::Value) -> Result<serde_json::Value, String> {
@@ -2059,7 +2204,7 @@ mod tests {
 
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = egui::Context::default();
-        handle_send(&mint, &token_path, 30, None, &tx, &ctx).await;
+        handle_send(&mint, &token_path, 30, None, None, &tx, &ctx).await;
 
         let events: Vec<WalletEvent> = rx.try_iter().collect();
         let token = events
@@ -2089,7 +2234,16 @@ mod tests {
         store.save(&token_path).unwrap();
 
         let (tx, rx) = std::sync::mpsc::channel();
-        handle_send(&mint, &token_path, 30, None, &tx, &egui::Context::default()).await;
+        handle_send(
+            &mint,
+            &token_path,
+            30,
+            None,
+            None,
+            &tx,
+            &egui::Context::default(),
+        )
+        .await;
         assert!(rx
             .try_iter()
             .any(|e| matches!(e, WalletEvent::SendSuccess { .. })));
@@ -2099,5 +2253,26 @@ mod tests {
         assert!(store.pending.is_empty());
         assert_eq!(store.outgoing.len(), 1);
         assert_eq!(store.outgoing[0].amount, 30);
+    }
+
+    #[test]
+    fn melt_selection_refuses_overage() {
+        let ks = "00a1b2c3d4e5f601";
+        let mut store = TokenStore::default();
+        for (amount, secret) in [(8, "a"), (4, "b"), (1, "c")] {
+            store.proofs.push(StoredProof {
+                amount,
+                keyset_id: ks.into(),
+                secret: secret.into(),
+                c: "02".into(),
+                mint_url: "m".into(),
+            });
+        }
+        let mut exact = select_exact_for_melt(&store, ks, 9).unwrap();
+        exact.sort();
+        assert_eq!(exact, vec![0, 2]);
+        // No combination makes 10, and a melt returns no change.
+        let err = select_exact_for_melt(&store, ks, 10).unwrap_err();
+        assert!(err.contains("overpays"), "{err}");
     }
 }

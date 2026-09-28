@@ -175,13 +175,16 @@ impl ForgeApp {
             }
         };
 
-        // Spawn wallet background task
+        // Spawn wallet background task. It publishes the mint's keyset
+        // units, which the pair service needs to harvest one unit at a time.
+        let keyset_units = crate::wallet_task::KeysetUnits::default();
         let event_tx_clone = event_tx.clone();
         runtime.spawn(crate::wallet_task::wallet_task(
             transport,
             event_tx_clone,
             cmd_rx,
             ctx.clone(),
+            keyset_units.clone(),
         ));
 
         // Spawn translator monitor task
@@ -200,6 +203,7 @@ impl ForgeApp {
                 &config.mint_node_id,
                 &token_path,
                 config.harvest_reserve,
+                keyset_units,
             )) {
                 Ok(state) => {
                     tracing::info!(node_id = %state.node_id, "Pair service started");

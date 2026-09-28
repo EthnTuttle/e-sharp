@@ -5,7 +5,7 @@ use eframe::egui::{self, Color32};
 use refiner_fire::{tier_color, Tier};
 
 use crate::ui::theme;
-use crate::wallet_task::WalletState;
+use crate::wallet_task::{KeysetLifecycle, WalletState};
 
 /// Render the tranches configuration view.
 pub fn render(ui: &mut egui::Ui, wallet_state: &WalletState) {
@@ -54,7 +54,7 @@ pub fn render(ui: &mut egui::Ui, wallet_state: &WalletState) {
 
             // Tranche table
             egui::Grid::new("tranches_grid")
-                .num_columns(7)
+                .num_columns(10)
                 .spacing([12.0, 6.0])
                 .striped(true)
                 .show(ui, |ui| {
@@ -65,6 +65,9 @@ pub fn render(ui: &mut egui::Ui, wallet_state: &WalletState) {
                     ui.strong("Multiplier");
                     ui.strong("Base Reward");
                     ui.strong("Weight");
+                    ui.strong("Unit");
+                    ui.strong("Balance");
+                    ui.strong("Keysets");
                     ui.end_row();
 
                     for tranche in &config.tranches {
@@ -102,9 +105,35 @@ pub fn render(ui: &mut egui::Ui, wallet_state: &WalletState) {
                         // Weight
                         ui.label(format!("{}", tranche.weight));
 
+                        // Unit, the wallet's balance in it, and the
+                        // lifecycle state of the keysets holding it
+                        ui.monospace(&tranche.unit);
+                        let balance = wallet_state
+                            .unit_balances
+                            .iter()
+                            .find(|u| u.unit == tranche.unit)
+                            .map(|u| u.total)
+                            .unwrap_or(0);
+                        ui.label(format!("{}", balance));
+                        ui.label(keyset_states(wallet_state, &tranche.unit));
+
                         ui.end_row();
                     }
                 });
+
+            // Legacy (pre-tranche-unit) balance: melt-only
+            if let Some(legacy) = wallet_state
+                .unit_balances
+                .iter()
+                .find(|u| u.unit == ehash_cli::units::LEGACY_UNIT && u.total > 0)
+            {
+                ui.add_space(8.0);
+                ui.label(format!(
+                    "Legacy unit ehash: {} ({}); melt only",
+                    legacy.total,
+                    keyset_states(wallet_state, &legacy.unit)
+                ));
+            }
 
             // Visual difficulty distribution bar
             ui.add_space(16.0);
@@ -116,6 +145,34 @@ pub fn render(ui: &mut egui::Ui, wallet_state: &WalletState) {
             ui.colored_label(theme::WARNING, "Could not fetch tranche configuration from mint.");
             ui.label("Ensure the mint is reachable and try again.");
         }
+    }
+}
+
+/// Lifecycle states of the wallet's keysets in `unit`, with their balance,
+/// e.g. "Active 8, Melting 4".
+fn keyset_states(wallet_state: &WalletState, unit: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for (state, name) in [
+        (KeysetLifecycle::Active, "Active"),
+        (KeysetLifecycle::Calculating, "Calculating"),
+        (KeysetLifecycle::Melting, "Melting"),
+        (KeysetLifecycle::Expired, "Expired"),
+    ] {
+        let keysets: Vec<_> = wallet_state
+            .keysets
+            .iter()
+            .filter(|k| k.unit == unit && k.lifecycle == state)
+            .collect();
+        if keysets.is_empty() {
+            continue;
+        }
+        let balance: u64 = keysets.iter().map(|k| k.balance).sum();
+        parts.push(format!("{} {}", name, balance));
+    }
+    if parts.is_empty() {
+        "-".to_string()
+    } else {
+        parts.join(", ")
     }
 }
 

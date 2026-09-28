@@ -11,6 +11,8 @@ use crate::wallet_task::{WalletCommand, WalletState};
 pub struct SendForm {
     pub amount: String,
     pub memo: String,
+    /// Unit to send; empty picks the only funded unit.
+    pub unit: String,
     pub last_token: Option<String>,
 }
 
@@ -26,6 +28,36 @@ pub fn render(
     ui.add_space(8.0);
     ui.label(format!("Available balance: {} ehash", wallet_state.total_balance));
     ui.add_space(12.0);
+
+    // Unit selector: a token carries one unit
+    let funded: Vec<_> = wallet_state
+        .unit_balances
+        .iter()
+        .filter(|u| u.total > 0 && u.unit != ehash_cli::units::UNKNOWN_UNIT)
+        .collect();
+    if !funded.iter().any(|u| u.unit == form.unit) {
+        form.unit = funded.first().map(|u| u.unit.clone()).unwrap_or_default();
+    }
+    let unit_balance = funded
+        .iter()
+        .find(|u| u.unit == form.unit)
+        .map(|u| u.total)
+        .unwrap_or(wallet_state.total_balance);
+    if funded.len() > 1 {
+        ui.label("Unit:");
+        egui::ComboBox::from_id_salt("send_unit")
+            .selected_text(form.unit.clone())
+            .show_ui(ui, |ui| {
+                for u in &funded {
+                    ui.selectable_value(
+                        &mut form.unit,
+                        u.unit.clone(),
+                        format!("{} ({} ehash, {} splittable)", u.unit, u.total, u.active),
+                    );
+                }
+            });
+        ui.add_space(8.0);
+    }
 
     // Amount input
     ui.label("Amount (ehash):");
@@ -48,17 +80,17 @@ pub fn render(
     // Validation
     let parsed_amount: Option<u64> = form.amount.trim().parse().ok();
     let amount_valid = parsed_amount
-        .map(|a| a > 0 && a <= wallet_state.total_balance)
+        .map(|a| a > 0 && a <= unit_balance)
         .unwrap_or(false);
 
     if !form.amount.is_empty() && !amount_valid {
         if let Some(a) = parsed_amount {
             if a == 0 {
                 ui.colored_label(theme::ERROR_SOFT, "Amount must be > 0");
-            } else if a > wallet_state.total_balance {
+            } else if a > unit_balance {
                 ui.colored_label(
                     theme::ERROR_SOFT,
-                    format!("Exceeds balance ({})", wallet_state.total_balance),
+                    format!("Exceeds balance ({})", unit_balance),
                 );
             }
         } else {
@@ -79,7 +111,8 @@ pub fn render(
             } else {
                 Some(form.memo.trim().to_string())
             };
-            let _ = cmd_tx.send(WalletCommand::SendTokens { amount, memo });
+            let unit = (!form.unit.is_empty()).then(|| form.unit.clone());
+            let _ = cmd_tx.send(WalletCommand::SendTokens { amount, memo, unit });
             form.amount.clear();
             form.memo.clear();
             fired = true;

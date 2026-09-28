@@ -4,6 +4,7 @@
 //! the mobile companion app. Handles the `pair` RPC to validate tokens and
 //! add mobile devices to the allowlist, and the `harvest` RPC to pull tokens.
 
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -30,6 +31,7 @@ use ehash_iroh::endpoint::IrohEndpoint;
 use ehash_iroh::types::{PairAck, PairRequest, ServiceHealth};
 
 use crate::translator::TranslatorStatus;
+use crate::wallet_task::KeysetUnits;
 
 /// Shared state for the pair service, accessible from the UI thread.
 pub struct PairServiceState {
@@ -38,6 +40,9 @@ pub struct PairServiceState {
     pub mint_node_id: String,
     pub token_store_path: PathBuf,
     pub harvest_reserve: u64,
+    /// Keyset -> unit, published by the wallet task. A harvest token
+    /// carries one unit.
+    pub keyset_units: KeysetUnits,
     /// Translator status, updated by the translator monitor task.
     pub translator_status: Mutex<TranslatorStatus>,
     /// When the pair service was started (for uptime calculation).
@@ -56,6 +61,7 @@ pub async fn start_pair_service(
     mint_node_id: &str,
     token_store_path: &PathBuf,
     harvest_reserve: u64,
+    keyset_units: KeysetUnits,
 ) -> anyhow::Result<Arc<PairServiceState>> {
     let config_dir = forge_config_dir();
     let iroh_config = IrohConfig::default();
@@ -70,6 +76,7 @@ pub async fn start_pair_service(
         mint_node_id: mint_node_id.to_string(),
         token_store_path: token_store_path.clone(),
         harvest_reserve,
+        keyset_units,
         translator_status: Mutex::new(TranslatorStatus::default()),
         started_at: Instant::now(),
     });
@@ -230,9 +237,13 @@ async fn handle_harvest(state: &PairServiceState, peer_id: &str) -> serde_json::
     let path = state.token_store_path.clone();
     let reserve = state.harvest_reserve;
     let mint_node_id = state.mint_node_id.clone();
+    let keyset_units = match state.keyset_units.read() {
+        Ok(map) => map.clone(),
+        Err(_) => return json!({"error": "keyset units unavailable"}),
+    };
     let harvested = tokio::task::spawn_blocking(move || {
         TokenStore::with_locked(&path, |store| {
-            harvest_from_store(store, reserve, &mint_node_id)
+            harvest_from_store(store, reserve, &mint_node_id, &keyset_units)
         })
     })
     .await;
@@ -247,25 +258,43 @@ async fn handle_harvest(state: &PairServiceState, peer_id: &str) -> serde_json::
     json!({"result": {"token": token_str, "amount": selected_total}})
 }
 
-/// Takes everything above `reserve` out of `store` as a token (recorded in
-/// the outgoing log). Returns the token and its amount, or `None` if
-/// nothing is available.
+/// Takes what is above `reserve` out of `store` as a token (recorded in
+/// the outgoing log), in the unit with the largest balance: a token carries
+/// one unit. Proofs whose unit `keyset_units` does not know are left alone.
+/// Returns the token and its amount, or `None` if nothing is available.
 fn harvest_from_store(
     store: &mut TokenStore,
     reserve: u64,
     mint_node_id: &str,
+    keyset_units: &HashMap<String, String>,
 ) -> anyhow::Result<Option<(String, u64)>> {
-    // Calculate available (total - reserve)
-    let available = store.balance().saturating_sub(reserve);
+    // The unit with the largest balance
+    let mut by_unit: BTreeMap<&str, u64> = BTreeMap::new();
+    for p in &store.proofs {
+        if let Some(unit) = keyset_units.get(&p.keyset_id) {
+            *by_unit.entry(unit.as_str()).or_default() += p.amount;
+        }
+    }
+    let Some((unit, unit_balance)) = by_unit
+        .iter()
+        .max_by_key(|(_, b)| **b)
+        .map(|(u, b)| (u.to_string(), *b))
+    else {
+        return Ok(None);
+    };
+
+    // Calculate available (total - reserve), within that unit
+    let available = store.balance().saturating_sub(reserve).min(unit_balance);
     if available == 0 {
         return Ok(None);
     }
 
-    // Select proofs (greedy, largest first)
+    // Select proofs of the unit (greedy, largest first)
     let mut sorted: Vec<(usize, u64)> = store
         .proofs
         .iter()
         .enumerate()
+        .filter(|(_, p)| keyset_units.get(&p.keyset_id) == Some(&unit))
         .map(|(i, p)| (i, p.amount))
         .collect();
     sorted.sort_by(|a, b| b.1.cmp(&a.1));
@@ -301,12 +330,7 @@ fn harvest_from_store(
         MintUrl::from_str(&mint_url_str).map_err(|e| anyhow::anyhow!("Invalid mint URL: {}", e))?;
 
     // Build the cashu Token
-    let token = Token::new(
-        mint_url,
-        cashu_proofs,
-        None,
-        CurrencyUnit::Custom("ehash".into()),
-    );
+    let token = Token::new(mint_url, cashu_proofs, None, CurrencyUnit::custom(unit));
     let token_str = token.to_string();
 
     // Remove harvested proofs from store
@@ -399,4 +423,53 @@ fn forge_config_dir() -> std::path::PathBuf {
             std::path::PathBuf::from(home).join(".config")
         })
         .join("ehash-forge")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const T0: &str = "00a1b2c3d4e5f601";
+    const T1: &str = "00a1b2c3d4e5f602";
+
+    fn proof(keyset: &str, amount: u64) -> StoredProof {
+        StoredProof {
+            amount,
+            keyset_id: keyset.into(),
+            secret: cashu::secret::Secret::generate().to_string(),
+            c: cashu::SecretKey::generate().public_key().to_hex(),
+            mint_url: "iroh://mint".into(),
+        }
+    }
+
+    #[test]
+    fn harvest_takes_one_unit() {
+        let units: HashMap<String, String> = [
+            (T0.to_string(), "ehash-t0".to_string()),
+            (T1.to_string(), "ehash-t1".to_string()),
+        ]
+        .into();
+        let mut store = TokenStore::default();
+        store.proofs = vec![
+            proof(T0, 4),
+            proof(T1, 8),
+            proof(T1, 2),
+            proof("00ffffffffffffff", 64),
+        ];
+
+        let (token, amount) = harvest_from_store(&mut store, 0, "", &units)
+            .unwrap()
+            .unwrap();
+        assert_eq!(amount, 10);
+        let token = Token::from_str(&token).unwrap();
+        assert_eq!(token.unit(), Some(CurrencyUnit::custom("ehash-t1")));
+        // The other unit and the unknown keyset stay.
+        let left: Vec<u64> = store.proofs.iter().map(|p| p.amount).collect();
+        assert_eq!(left, vec![4, 64]);
+
+        // Nothing harvestable without known units.
+        assert!(harvest_from_store(&mut store, 0, "", &HashMap::new())
+            .unwrap()
+            .is_none());
+    }
 }

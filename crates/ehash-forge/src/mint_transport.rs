@@ -35,10 +35,12 @@ pub trait MintTransportClient: Send + Sync {
         state: QuoteState,
     ) -> Result<Vec<Quote>, String>;
 
-    /// Create a melt quote for converting ehash tokens to Lightning.
+    /// Create a melt quote for converting ehash tokens to Lightning. `unit`
+    /// is the keyset's unit (the mint refuses any other quote unit).
     async fn create_melt_quote(
         &self,
         keyset_id: &str,
+        unit: &str,
         amount: u64,
         invoice: &str,
     ) -> Result<MeltQuoteResponse, String>;
@@ -68,6 +70,9 @@ pub trait MintTransportClient: Send + Sync {
 
     /// Swap proofs at the mint (NUT-03 request/response as JSON).
     async fn swap(&self, request: serde_json::Value) -> Result<serde_json::Value, String>;
+
+    /// Check proof states (NUT-07 request/response as JSON).
+    async fn check_state(&self, request: serde_json::Value) -> Result<serde_json::Value, String>;
 
     /// Get a mint quote by ID.
     async fn get_mint_quote(&self, quote_id: &str) -> Result<serde_json::Value, String>;
@@ -248,11 +253,13 @@ impl MintTransportClient for IrohMintTransport {
     async fn create_melt_quote(
         &self,
         keyset_id: &str,
+        unit: &str,
         amount: u64,
         invoice: &str,
     ) -> Result<MeltQuoteResponse, String> {
         let params = serde_json::json!({
             "keyset_id": keyset_id,
+            "unit": unit,
             "amount": amount,
             "request": invoice,
         });
@@ -325,6 +332,14 @@ impl MintTransportClient for IrohMintTransport {
 
     async fn swap(&self, request: serde_json::Value) -> Result<serde_json::Value, String> {
         let resp = self.rpc_call("swap", request).await?;
+        let result = resp
+            .get("result")
+            .ok_or_else(|| "Missing 'result' in response".to_string())?;
+        Ok(result.clone())
+    }
+
+    async fn check_state(&self, request: serde_json::Value) -> Result<serde_json::Value, String> {
+        let resp = self.rpc_call("check_state", request).await?;
         let result = resp
             .get("result")
             .ok_or_else(|| "Missing 'result' in response".to_string())?;
@@ -497,6 +512,7 @@ impl MintTransportClient for HttpMintTransport {
     async fn create_melt_quote(
         &self,
         keyset_id: &str,
+        unit: &str,
         amount: u64,
         invoice: &str,
     ) -> Result<MeltQuoteResponse, String> {
@@ -510,7 +526,7 @@ impl MintTransportClient for HttpMintTransport {
         let body = serde_json::json!({
             "method": "ehash",
             "request": request_json,
-            "unit": "ehash",
+            "unit": unit,
         });
 
         let resp = self.post_json("/v1/melt/quote/ehash", &body).await?;
@@ -561,6 +577,10 @@ impl MintTransportClient for HttpMintTransport {
 
     async fn swap(&self, request: serde_json::Value) -> Result<serde_json::Value, String> {
         self.post_json("/v1/swap", &request).await
+    }
+
+    async fn check_state(&self, request: serde_json::Value) -> Result<serde_json::Value, String> {
+        self.post_json("/v1/checkstate", &request).await
     }
 
     async fn restore(&self, request: serde_json::Value) -> Result<serde_json::Value, String> {
