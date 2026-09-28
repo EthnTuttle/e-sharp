@@ -1,6 +1,9 @@
 # Unit-per-tranche (2026-09)
 
-Status: design, not implemented. Branch `rebase/forks-2026-09`.
+Status: Stage A implemented (mint core, store, APIs, swap guard) on
+branch `rebase/forks-2026-09`. Stages B-D are open. See "Stage A
+implementation notes" at the end for where the code departs from
+this text.
 
 ## Decision
 
@@ -269,3 +272,55 @@ per-unit views.
 Rewrite the "ehash as a Unit" and lifecycle docs. Update the e2e tests
 for real units, rewrite `e2e_multi_keyset_activation`, and add e2e tests
 for legacy drain and the swap guard.
+
+## Stage A implementation notes
+
+Where the code departs from the text above, and what is still open.
+
+Deviations:
+
+- Tombstone expiry. CDK's `is_expired` is strict (`final_expiry < now`),
+  so the tombstone rotates with `final_expiry = now - 1`, not `now`.
+  `tombstone_legacy_unit` is a no-op once the legacy active keyset is
+  expired, and that state persists across restarts.
+- `reconcile_units` crash repair. A stale Active row for a tranche (CDK
+  already rotated that unit) is retired to Calculating with
+  `PayoutTrigger::UnitMigration`, and it rides the orphan bucket into
+  the next payout like a migrated legacy row. It is not left "under its
+  existing transition", because a crash window has no transition to
+  finish. The CDK keyset is adopted when it has no row. If it already
+  has a row, the unit is rotated again.
+- Swap guard scope. The guard refuses any input keyset that has no
+  lifecycle row, or whose row is in the legacy unit, in addition to
+  non-Active rows. The guard is open when no keyset manager is attached
+  (tests and bare mints). The HTTP layer answers 413 above 64 KiB and
+  passes a body that does not parse as a swap request through to CDK.
+- The quote unit filter (NUT-28 `/v1/mint/quote/ehash/pubkey`, iroh
+  `query_quotes_by_pubkey`) treats `"ehash"` as the whole ehash family,
+  so existing clients and e2e tests that filter on `ehash` still see
+  tranche-unit quotes. Any other string matches exactly.
+- Startup is fail-closed. A shrunk tranche config, a failed legacy
+  migration, a failed `reconcile_units` or a failed tombstone aborts
+  startup.
+- `SupplySource` fallback. Without a source attached (unit tests only),
+  the payout basis falls back to the credited `total_issued_ehash`. In
+  the daemon the source is always the CDK mint, and a read error aborts
+  the payout (`ManagerError::SupplyReadFailed`).
+- iroh `get_balance` now reports Active, Calculating and Melting keysets
+  sized by outstanding supply, and `total_ehash` is their sum. Before,
+  it was the credited sum over Active and Melting keysets.
+- `initialize_active_keysets` stays in the manager for its tests only.
+  The daemon uses `reconcile_units`.
+
+Open issues:
+
+- The LN pre-read happens before rotation, so a signature in flight on
+  the old keyset at that moment is not in `S_k`. This cannot
+  over-issue, but the last melters of that cohort can be refused once
+  the slice is spent.
+- Legacy quotes that are unminted at migration become unmintable after
+  the tombstone. Under the supply basis their share credit is not paid.
+- The melt processor's `get_settings` still reports a single `ehash`
+  key.
+- `e2e_multi_keyset_activation` assumes N active keysets in one unit and
+  is expected to fail (not run here) until it is rewritten in Stage D.
