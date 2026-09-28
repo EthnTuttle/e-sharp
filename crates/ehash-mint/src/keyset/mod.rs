@@ -34,7 +34,7 @@ pub mod store;
 pub mod manager;
 
 pub use config::KeysetLifecycleConfig;
-pub use state::{KeysetState, KeysetLifecycle, PayoutTrigger};
+pub use state::{KeysetState, KeysetLifecycle, PayoutTrigger, LEGACY_UNIT};
 pub use store::{
     ExpireOutcome, KeysetStore, MeltRedemption, MeltRedemptionState, MeltReserveOutcome,
 };

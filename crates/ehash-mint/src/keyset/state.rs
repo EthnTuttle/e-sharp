@@ -156,6 +156,17 @@ pub enum PayoutTrigger {
         /// New network difficulty (for record-keeping)
         new_difficulty: f64,
     },
+
+    /// One-time migration of a legacy `ehash` keyset to per-tranche units.
+    ///
+    /// Active keysets in the single legacy unit are retired when the mint
+    /// switches to one unit per tranche. Like a retarget, there are no new
+    /// sats: the keyset is bucket-forwarded into the next payout, where it is
+    /// paid at its tranche weight.
+    UnitMigration {
+        /// Unix timestamp of the migration
+        migrated_at: u64,
+    },
 }
 
 impl PayoutTrigger {
@@ -174,15 +185,22 @@ impl PayoutTrigger {
         matches!(self, PayoutTrigger::DifficultyRetarget { .. })
     }
 
+    /// Check if this trigger is the legacy-unit migration.
+    pub fn is_unit_migration(&self) -> bool {
+        matches!(self, PayoutTrigger::UnitMigration { .. })
+    }
+
     /// Get the payout amount for this trigger (if known).
     /// For LN payments, this is the payment amount.
     /// For block found, this will be determined after querying the coinbase.
-    /// For difficulty retargets, there is no payout (bucket forward).
+    /// For difficulty retargets and unit migrations, there is no payout
+    /// (bucket forward).
     pub fn known_amount_sats(&self) -> Option<u64> {
         match self {
             PayoutTrigger::LnPayment { amount_sats, .. } => Some(*amount_sats),
             PayoutTrigger::BlockFound { .. } => None,
             PayoutTrigger::DifficultyRetarget { .. } => Some(0),
+            PayoutTrigger::UnitMigration { .. } => Some(0),
         }
     }
 }
@@ -196,7 +214,8 @@ pub struct KeysetLifecycle {
     /// Current state of the keyset
     pub state: KeysetState,
 
-    /// Total ehash tokens issued against this keyset
+    /// Total ehash credited to this keyset at share time. Informational: the
+    /// payout basis is the keyset's signed supply in CDK.
     pub total_issued_ehash: u64,
 
     /// Unix timestamp when this keyset was created
@@ -206,12 +225,25 @@ pub struct KeysetLifecycle {
     /// Indexes into the `Settings::tranches` config array.
     pub tranche_index: usize,
 
+    /// Currency unit of the keyset: `ehash-t{tranche_index}`, or the legacy
+    /// `ehash` for keysets created before per-tranche units.
+    #[serde(default = "legacy_unit_name")]
+    pub unit: String,
+
     /// Optional notes or metadata
     pub notes: Option<String>,
 }
 
+/// Name of the single currency unit used before per-tranche units.
+pub const LEGACY_UNIT: &str = "ehash";
+
+fn legacy_unit_name() -> String {
+    LEGACY_UNIT.to_string()
+}
+
 impl KeysetLifecycle {
-    /// Create a new active keyset lifecycle for a given tranche.
+    /// Create a new active keyset lifecycle for a given tranche, in the
+    /// tranche's unit (`ehash-t{tranche_index}`).
     pub fn new_active(keyset_id: KeysetId, tranche_index: usize) -> Self {
         Self {
             keyset_id,
@@ -219,8 +251,14 @@ impl KeysetLifecycle {
             total_issued_ehash: 0,
             created_at: current_timestamp(),
             tranche_index,
+            unit: crate::mint::cdk_mint::tranche_unit_name(tranche_index),
             notes: None,
         }
+    }
+
+    /// Whether this keyset is in the legacy `ehash` unit.
+    pub fn is_legacy_unit(&self) -> bool {
+        self.unit == LEGACY_UNIT
     }
 
     /// Record tokens issued against this keyset.
@@ -303,6 +341,28 @@ impl KeysetLifecycle {
             },
             started_at: current_timestamp(),
             started_at_height: retarget_height,
+        };
+
+        Ok(())
+    }
+
+    /// Transition to calculating state for the legacy-unit migration.
+    pub fn transition_to_calculating_unit_migration(
+        &mut self,
+    ) -> Result<(), StateTransitionError> {
+        if !self.state.is_active() {
+            return Err(StateTransitionError::InvalidTransition {
+                from: self.state.name().to_string(),
+                to: "calculating".to_string(),
+                reason: "Can only transition from Active to Calculating".to_string(),
+            });
+        }
+
+        let now = current_timestamp();
+        self.state = KeysetState::Calculating {
+            trigger: PayoutTrigger::UnitMigration { migrated_at: now },
+            started_at: now,
+            started_at_height: 0,
         };
 
         Ok(())

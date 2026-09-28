@@ -17,6 +17,7 @@
 //!   ehash_chain_tips           — block height → prev_hash for orphan detection
 //!   ehash_chain_epoch          — single row: last observed difficulty epoch (nBits)
 //!   ehash_payout_carryover     — single row: payout sats no claimant could take yet
+//!   ehash_meta                 — key/value metadata (one-shot migration flags)
 
 use super::state::{KeysetId, KeysetLifecycle, KeysetState, PayoutTrigger};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -734,6 +735,115 @@ impl KeysetStore {
         Ok(())
     }
 
+    /// Read a metadata value (`None` if the key was never set).
+    pub async fn get_meta(&self, key: &str) -> Result<Option<String>, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT value FROM ehash_meta WHERE key = ?1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(StoreError::from_db)
+    }
+
+    /// Set a metadata value.
+    pub async fn set_meta(&self, key: &str, value: &str) -> Result<(), StoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO ehash_meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )
+        .map_err(StoreError::from_db)?;
+        Ok(())
+    }
+
+    /// One-shot migration of the legacy `ehash` unit (see
+    /// [`PayoutTrigger::UnitMigration`]).
+    ///
+    /// In one transaction, unless `flag_key` is already set: every Active
+    /// keyset in the legacy unit moves to Calculating with a `UnitMigration`
+    /// trigger and joins the orphan bucket under its tranche, and `flag_key`
+    /// is set. Returns the migrated `(keyset_id, tranche_index)` pairs, or
+    /// `None` when the flag was already set.
+    pub async fn migrate_legacy_active(
+        &self,
+        flag_key: &str,
+    ) -> Result<Option<Vec<(KeysetId, usize)>>, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        let tx = conn.unchecked_transaction().map_err(StoreError::from_db)?;
+
+        let done = tx
+            .query_row(
+                "SELECT 1 FROM ehash_meta WHERE key = ?1",
+                params![flag_key],
+                |_| Ok(()),
+            )
+            .optional()
+            .map_err(StoreError::from_db)?
+            .is_some();
+        if done {
+            return Ok(None);
+        }
+
+        let rows: Vec<(KeysetId, u64)> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT keyset_id, tranche_index FROM ehash_keysets
+                     WHERE state = 'active' AND unit = ?1",
+                )
+                .map_err(StoreError::from_db)?;
+            let mapped = stmt
+                .query_map(params![super::state::LEGACY_UNIT], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .map_err(StoreError::from_db)?;
+            mapped
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(StoreError::from_db)?
+        };
+
+        let now = unix_now();
+        for (keyset_id, tranche_index) in &rows {
+            tx.execute(
+                "UPDATE ehash_keysets SET state = 'calculating' WHERE keyset_id = ?1",
+                params![keyset_id],
+            )
+            .map_err(StoreError::from_db)?;
+            tx.execute(
+                "INSERT INTO ehash_keyset_calculating
+                     (keyset_id, trigger_type, started_at, started_at_height)
+                 VALUES (?1, 'unit_migration', ?2, 0)
+                 ON CONFLICT(keyset_id) DO UPDATE SET
+                     trigger_type = excluded.trigger_type,
+                     started_at = excluded.started_at,
+                     started_at_height = excluded.started_at_height",
+                params![keyset_id, now],
+            )
+            .map_err(StoreError::from_db)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO ehash_orphan_bucket (keyset_id, tranche_index)
+                 VALUES (?1, ?2)",
+                params![keyset_id, tranche_index],
+            )
+            .map_err(StoreError::from_db)?;
+        }
+
+        tx.execute(
+            "INSERT INTO ehash_meta (key, value) VALUES (?1, ?2)",
+            params![flag_key, now.to_string()],
+        )
+        .map_err(StoreError::from_db)?;
+        tx.commit().map_err(StoreError::from_db)?;
+
+        Ok(Some(
+            rows.into_iter()
+                .map(|(id, tranche)| (id, tranche as usize))
+                .collect(),
+        ))
+    }
+
     pub async fn current_height(&self) -> u64 {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -882,8 +992,25 @@ fn configure(conn: &Connection) -> Result<(), StoreError> {
     .map_err(StoreError::from_db)
 }
 
+/// Columns of `ehash_keyset_calculating`. Shared by `create_tables` and the
+/// `migrate` rebuild that widens the `trigger_type` CHECK.
+const CALCULATING_COLUMNS: &str = "
+            keyset_id         TEXT    PRIMARY KEY
+                REFERENCES ehash_keysets(keyset_id) ON DELETE CASCADE,
+            trigger_type      TEXT    NOT NULL
+                CHECK(trigger_type IN ('block_found','ln_payment','difficulty_retarget',
+                                       'unit_migration')),
+            block_hash        BLOB,
+            prev_hash         BLOB,
+            found_at_height   INTEGER,
+            payment_hash      BLOB,
+            ln_amount_sats    INTEGER,
+            started_at        INTEGER NOT NULL,
+            started_at_height INTEGER NOT NULL
+        ";
+
 fn create_tables(conn: &Connection) -> Result<(), StoreError> {
-    conn.execute_batch(
+    conn.execute_batch(&format!(
         "
         CREATE TABLE IF NOT EXISTS ehash_keysets (
             keyset_id          TEXT    PRIMARY KEY,
@@ -892,21 +1019,16 @@ fn create_tables(conn: &Connection) -> Result<(), StoreError> {
             total_issued_ehash INTEGER NOT NULL DEFAULT 0,
             created_at         INTEGER NOT NULL,
             tranche_index      INTEGER NOT NULL DEFAULT 0,
-            notes              TEXT
+            notes              TEXT,
+            unit               TEXT    NOT NULL DEFAULT 'ehash'
         );
 
-        CREATE TABLE IF NOT EXISTS ehash_keyset_calculating (
-            keyset_id         TEXT    PRIMARY KEY
-                REFERENCES ehash_keysets(keyset_id) ON DELETE CASCADE,
-            trigger_type      TEXT    NOT NULL
-                CHECK(trigger_type IN ('block_found','ln_payment','difficulty_retarget')),
-            block_hash        BLOB,
-            prev_hash         BLOB,
-            found_at_height   INTEGER,
-            payment_hash      BLOB,
-            ln_amount_sats    INTEGER,
-            started_at        INTEGER NOT NULL,
-            started_at_height INTEGER NOT NULL
+        CREATE TABLE IF NOT EXISTS ehash_keyset_calculating ({CALCULATING_COLUMNS});
+
+        -- One-shot flags and other small key/value metadata.
+        CREATE TABLE IF NOT EXISTS ehash_meta (
+            key   TEXT PRIMARY KEY,
+            value TEXT
         );
 
         CREATE TABLE IF NOT EXISTS ehash_keyset_orphaned (
@@ -1000,8 +1122,8 @@ fn create_tables(conn: &Connection) -> Result<(), StoreError> {
 
         CREATE INDEX IF NOT EXISTS idx_melt_redemptions_keyset
             ON ehash_melt_redemptions(keyset_id, state);
-        ",
-    )
+        "
+    ))
     .map_err(StoreError::from_db)
 }
 
@@ -1044,6 +1166,49 @@ fn migrate(conn: &Connection) -> Result<(), StoreError> {
         info!("Migrating ehash_chain_tips: adding n_bits column");
         conn.execute_batch("ALTER TABLE ehash_chain_tips ADD COLUMN n_bits INTEGER;")
             .map_err(StoreError::from_db)?;
+    }
+
+    let has_unit: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('ehash_keysets') WHERE name = 'unit'")
+        .map_err(StoreError::from_db)?
+        .exists([])
+        .map_err(StoreError::from_db)?;
+
+    if !has_unit {
+        // Every keyset created before per-tranche units is in the legacy unit.
+        info!("Migrating ehash_keysets: adding unit column");
+        conn.execute_batch(
+            "ALTER TABLE ehash_keysets ADD COLUMN unit TEXT NOT NULL DEFAULT 'ehash';",
+        )
+        .map_err(StoreError::from_db)?;
+    }
+
+    // SQLite cannot alter a CHECK constraint, so widen the trigger_type CHECK
+    // for 'unit_migration' by rebuilding the table. Nothing references it.
+    let calculating_sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'ehash_keyset_calculating'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(StoreError::from_db)?;
+
+    if !calculating_sql.contains("unit_migration") {
+        info!("Migrating ehash_keyset_calculating: allowing the unit_migration trigger");
+        conn.execute_batch(&format!(
+            "BEGIN;
+             CREATE TABLE ehash_keyset_calculating_new ({CALCULATING_COLUMNS});
+             INSERT INTO ehash_keyset_calculating_new
+                 (keyset_id, trigger_type, block_hash, prev_hash, found_at_height,
+                  payment_hash, ln_amount_sats, started_at, started_at_height)
+             SELECT keyset_id, trigger_type, block_hash, prev_hash, found_at_height,
+                    payment_hash, ln_amount_sats, started_at, started_at_height
+             FROM ehash_keyset_calculating;
+             DROP TABLE ehash_keyset_calculating;
+             ALTER TABLE ehash_keyset_calculating_new RENAME TO ehash_keyset_calculating;
+             COMMIT;"
+        ))
+        .map_err(StoreError::from_db)?;
     }
 
     Ok(())
@@ -1103,17 +1268,17 @@ fn get_with_conn(
     conn: &Connection,
     keyset_id: &KeysetId,
 ) -> Result<Option<KeysetLifecycle>, StoreError> {
-    let row: Option<(String, u64, u64, u64, Option<String>)> = conn
+    let row: Option<(String, u64, u64, u64, Option<String>, String)> = conn
         .query_row(
-            "SELECT state, total_issued_ehash, created_at, tranche_index, notes
+            "SELECT state, total_issued_ehash, created_at, tranche_index, notes, unit
              FROM ehash_keysets WHERE keyset_id = ?1",
             params![keyset_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
         )
         .optional()
         .map_err(StoreError::from_db)?;
 
-    let Some((state_str, total_issued_ehash, created_at, tranche_index, notes)) = row else {
+    let Some((state_str, total_issued_ehash, created_at, tranche_index, notes, unit)) = row else {
         return Ok(None);
     };
 
@@ -1125,6 +1290,7 @@ fn get_with_conn(
         total_issued_ehash,
         created_at,
         tranche_index: tranche_index as usize,
+        unit,
         notes,
     }))
 }
@@ -1133,12 +1299,13 @@ fn fetch_by_state(
     conn: &Connection,
     state: Option<&str>,
 ) -> Result<Vec<KeysetLifecycle>, StoreError> {
-    type Row = (KeysetId, String, u64, u64, u64, Option<String>);
+    type Row = (KeysetId, String, u64, u64, u64, Option<String>, String);
 
     let sql_filtered =
-        "SELECT keyset_id, state, total_issued_ehash, created_at, tranche_index, notes
+        "SELECT keyset_id, state, total_issued_ehash, created_at, tranche_index, notes, unit
                         FROM ehash_keysets WHERE state = ?1";
-    let sql_all = "SELECT keyset_id, state, total_issued_ehash, created_at, tranche_index, notes
+    let sql_all =
+        "SELECT keyset_id, state, total_issued_ehash, created_at, tranche_index, notes, unit
                    FROM ehash_keysets";
 
     let rows: Vec<Row> = {
@@ -1159,6 +1326,7 @@ fn fetch_by_state(
                     r.get(3)?,
                     r.get(4)?,
                     r.get(5)?,
+                    r.get(6)?,
                 ))
             })
             .map_err(StoreError::from_db)?
@@ -1172,6 +1340,7 @@ fn fetch_by_state(
                     r.get(3)?,
                     r.get(4)?,
                     r.get(5)?,
+                    r.get(6)?,
                 ))
             })
             .map_err(StoreError::from_db)?
@@ -1181,7 +1350,7 @@ fn fetch_by_state(
     };
 
     let mut out = Vec::with_capacity(rows.len());
-    for (keyset_id, state_str, total_issued_ehash, created_at, tranche_index, notes) in rows {
+    for (keyset_id, state_str, total_issued_ehash, created_at, tranche_index, notes, unit) in rows {
         let state = fetch_state(conn, &keyset_id, &state_str)?;
         out.push(KeysetLifecycle {
             keyset_id,
@@ -1189,6 +1358,7 @@ fn fetch_by_state(
             total_issued_ehash,
             created_at,
             tranche_index: tranche_index as usize,
+            unit,
             notes,
         });
     }
@@ -1258,6 +1428,9 @@ fn fetch_state(
                 "difficulty_retarget" => PayoutTrigger::DifficultyRetarget {
                     retarget_height: found_at_height.unwrap_or(0),
                     new_difficulty: 0.0, // not stored in db, informational only
+                },
+                "unit_migration" => PayoutTrigger::UnitMigration {
+                    migrated_at: started_at,
                 },
                 other => {
                     return Err(StoreError::Serialization(format!(
@@ -1391,13 +1564,13 @@ fn write_lifecycle(
         .map_err(StoreError::from_db)?;
     } else {
         tx.execute(
-            "INSERT INTO ehash_keysets (keyset_id, state, total_issued_ehash, created_at, tranche_index, notes)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO ehash_keysets (keyset_id, state, total_issued_ehash, created_at, tranche_index, notes, unit)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(keyset_id) DO UPDATE SET
                  state              = excluded.state,
                  tranche_index      = excluded.tranche_index,
                  notes              = excluded.notes",
-            params![lc.keyset_id, state_str, lc.total_issued_ehash, lc.created_at, lc.tranche_index as u64, lc.notes],
+            params![lc.keyset_id, state_str, lc.total_issued_ehash, lc.created_at, lc.tranche_index as u64, lc.notes, lc.unit],
         )
         .map_err(StoreError::from_db)?;
     }
@@ -1489,6 +1662,10 @@ fn write_lifecycle(
                     None,
                     None,
                 ),
+                // migrated_at is the row's started_at
+                PayoutTrigger::UnitMigration { .. } => {
+                    ("unit_migration", None, None, None, None, None)
+                }
             };
             tx.execute(
                 "INSERT INTO ehash_keyset_calculating
@@ -2745,5 +2922,160 @@ mod tests {
         // Remaining should be 0
         let lc = store.get(&"ks_concurrent".to_string()).await.unwrap();
         assert_eq!(lc.remaining_sats(), Some(0));
+    }
+
+    fn temp_db_path(tag: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "ehash-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        (dir.join("store.db"), dir)
+    }
+
+    #[tokio::test]
+    async fn test_unit_and_unit_migration_trigger_round_trip() {
+        let store = in_memory_store();
+        let lc = KeysetLifecycle::new_active("ks_t3".to_string(), 3);
+        assert_eq!(lc.unit, "ehash-t3");
+        store.upsert(lc).await.unwrap();
+
+        let mut legacy = KeysetLifecycle::new_active("ks_legacy".to_string(), 2);
+        legacy.unit = super::super::LEGACY_UNIT.to_string();
+        legacy.transition_to_calculating_unit_migration().unwrap();
+        store.upsert(legacy.clone()).await.unwrap();
+
+        assert_eq!(store.get(&"ks_t3".to_string()).await.unwrap().unit, "ehash-t3");
+        let loaded = store.get(&"ks_legacy".to_string()).await.unwrap();
+        assert_eq!(loaded.unit, "ehash");
+        assert!(loaded.is_legacy_unit());
+        match loaded.state {
+            KeysetState::Calculating {
+                trigger: PayoutTrigger::UnitMigration { migrated_at },
+                started_at,
+                ..
+            } => assert_eq!(migrated_at, started_at),
+            other => panic!("expected UnitMigration trigger, got {other:?}"),
+        }
+        assert_eq!(store.get_all().await.len(), 2);
+    }
+
+    /// A database from before per-tranche units gains the `unit` column
+    /// (backfilled to the legacy unit) and accepts the `unit_migration` trigger.
+    #[tokio::test]
+    async fn test_migrate_adds_unit_and_widens_trigger_check() {
+        let (path, dir) = temp_db_path("unit-migrate");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE ehash_keysets (
+                    keyset_id TEXT PRIMARY KEY, state TEXT NOT NULL,
+                    total_issued_ehash INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL,
+                    tranche_index INTEGER NOT NULL DEFAULT 0, notes TEXT);
+                 CREATE TABLE ehash_keyset_calculating (
+                    keyset_id TEXT PRIMARY KEY
+                        REFERENCES ehash_keysets(keyset_id) ON DELETE CASCADE,
+                    trigger_type TEXT NOT NULL
+                        CHECK(trigger_type IN ('block_found','ln_payment','difficulty_retarget')),
+                    block_hash BLOB, prev_hash BLOB, found_at_height INTEGER,
+                    payment_hash BLOB, ln_amount_sats INTEGER,
+                    started_at INTEGER NOT NULL, started_at_height INTEGER NOT NULL);
+                 INSERT INTO ehash_keysets VALUES ('old_active', 'active', 500, 1, 1, NULL);
+                 INSERT INTO ehash_keysets VALUES ('old_calc', 'calculating', 700, 1, 0, NULL);
+                 INSERT INTO ehash_keyset_calculating
+                    VALUES ('old_calc', 'difficulty_retarget', NULL, NULL, 2016, NULL, NULL, 5, 2016);",
+            )
+            .unwrap();
+        }
+
+        let store = KeysetStore::new(path.clone()).unwrap();
+        let active = store.get(&"old_active".to_string()).await.unwrap();
+        assert_eq!(active.unit, "ehash");
+        assert_eq!(active.total_issued_ehash, 500);
+        let calc = store.get(&"old_calc".to_string()).await.unwrap();
+        assert!(matches!(
+            calc.state,
+            KeysetState::Calculating {
+                trigger: PayoutTrigger::DifficultyRetarget {
+                    retarget_height: 2016,
+                    ..
+                },
+                ..
+            }
+        ));
+
+        let migrated = store.migrate_legacy_active("legacy_units_migrated").await.unwrap();
+        assert_eq!(migrated, Some(vec![("old_active".to_string(), 1)]));
+        drop(store);
+
+        // Reopening is a no-op for the schema and keeps the migrated row.
+        let store = KeysetStore::new(path).unwrap();
+        let active = store.get(&"old_active".to_string()).await.unwrap();
+        assert!(matches!(
+            active.state,
+            KeysetState::Calculating {
+                trigger: PayoutTrigger::UnitMigration { .. },
+                ..
+            }
+        ));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The legacy migration moves only Active legacy-unit keysets, buckets
+    /// them per tranche, and runs exactly once.
+    #[tokio::test]
+    async fn test_migrate_legacy_active_runs_once() {
+        let store = in_memory_store();
+        let legacy = |id: &str, tranche| {
+            let mut lc = KeysetLifecycle::new_active(id.to_string(), tranche);
+            lc.unit = "ehash".to_string();
+            lc
+        };
+        store.upsert(legacy("legacy_t0", 0)).await.unwrap();
+        store.upsert(legacy("legacy_t4", 4)).await.unwrap();
+        let mut melting = legacy("legacy_melting", 1);
+        melting.record_issued(100);
+        melting
+            .transition_to_calculating_block([1; 32], [2; 32], 10)
+            .unwrap();
+        melting
+            .transition_to_melting(1.0, 100, 100, 1, vec![], 10)
+            .unwrap();
+        store.upsert(melting).await.unwrap();
+        store
+            .upsert(KeysetLifecycle::new_active("new_t0".to_string(), 0))
+            .await
+            .unwrap();
+
+        let mut migrated = store.migrate_legacy_active("flag").await.unwrap().unwrap();
+        migrated.sort();
+        assert_eq!(
+            migrated,
+            vec![("legacy_t0".to_string(), 0), ("legacy_t4".to_string(), 4)]
+        );
+        assert_eq!(store.get_orphan_bucket_for_tranche(4).await, vec!["legacy_t4"]);
+        assert_eq!(store.get_orphan_bucket_for_tranche(0).await, vec!["legacy_t0"]);
+        assert!(store.get(&"legacy_melting".to_string()).await.unwrap().state.is_melting());
+        assert!(store.get(&"new_t0".to_string()).await.unwrap().state.is_active());
+        assert!(store.get_meta("flag").await.unwrap().is_some());
+
+        // A legacy row that turns up Active later is not migrated again.
+        store.upsert(legacy("legacy_late", 2)).await.unwrap();
+        assert_eq!(store.migrate_legacy_active("flag").await.unwrap(), None);
+        assert!(store.get(&"legacy_late".to_string()).await.unwrap().state.is_active());
+    }
+
+    #[tokio::test]
+    async fn test_meta_round_trip() {
+        let store = in_memory_store();
+        assert_eq!(store.get_meta("k").await.unwrap(), None);
+        store.set_meta("k", "v1").await.unwrap();
+        store.set_meta("k", "v2").await.unwrap();
+        assert_eq!(store.get_meta("k").await.unwrap().as_deref(), Some("v2"));
     }
 }
