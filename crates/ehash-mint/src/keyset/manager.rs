@@ -6,6 +6,7 @@ use super::store::{ExpireOutcome, KeysetStore, MeltRedemption, MeltReserveOutcom
 use crate::bitcoin::{BitcoinRpcClient, BitcoinRpcError, ChainTipInfo};
 use crate::config::TrancheConfig;
 use ehash_sv2::HEIGHT_UNKNOWN;
+use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 use tracing::{debug, error, info, warn};
@@ -52,6 +53,9 @@ pub struct KeysetLifecycleManager {
     store: Arc<KeysetStore>,
     /// Callback to rotate CDK keyset (injected dependency)
     rotate_callback: Arc<RwLock<Option<RotateCallback>>>,
+    /// Signed supply per keyset, the payout basis (injected dependency).
+    /// Without one, payouts fall back to the share-time credit.
+    supply_source: RwLock<Option<Arc<dyn SupplySource>>>,
     /// Bitcoin RPC client for orphan detection and chain-tip polling (optional).
     ///
     /// `Arc` because `bitcoincore_rpc` is a *blocking* client: every call has to be
@@ -74,8 +78,29 @@ pub struct KeysetLifecycleManager {
 }
 
 /// Callback type for rotating CDK keysets.
-pub type RotateCallback =
-    Box<dyn Fn() -> futures::future::BoxFuture<'static, Result<KeysetId, String>> + Send + Sync>;
+///
+/// Takes the tranche index and rotates that tranche's unit
+/// (`ehash-t{index}`), returning the new keyset ID.
+pub type RotateCallback = Box<
+    dyn Fn(usize) -> futures::future::BoxFuture<'static, Result<KeysetId, String>> + Send + Sync,
+>;
+
+/// Outstanding signed supply per keyset: what CDK signed on it minus what
+/// was spent from it (`total_issued - total_redeemed`).
+///
+/// This is the payout basis. Share-time credit (`total_issued_ehash`) can
+/// differ from what was signed on a keyset: a quote credited in one cohort
+/// may be minted on the next keyset of the same unit. Paying on signed
+/// supply means every token in circulation is backed by its own keyset's
+/// slice, and quotes that were never minted do not dilute a cohort.
+#[async_trait::async_trait]
+pub trait SupplySource: Send + Sync {
+    /// Outstanding supply of each of `keyset_ids`. Unknown keysets map to 0.
+    async fn outstanding(&self, keyset_ids: &[KeysetId]) -> Result<HashMap<KeysetId, u64>, String>;
+}
+
+/// Meta key recording that the one-shot legacy unit migration has run.
+pub const LEGACY_MIGRATION_FLAG: &str = "legacy_units_migrated";
 
 impl KeysetLifecycleManager {
     /// Create a new lifecycle manager.
@@ -89,6 +114,7 @@ impl KeysetLifecycleManager {
             tranches,
             store,
             rotate_callback: Arc::new(RwLock::new(None)),
+            supply_source: RwLock::new(None),
             bitcoin_rpc: None,
             rotation_lock: Mutex::new(()),
         }
@@ -106,6 +132,7 @@ impl KeysetLifecycleManager {
             tranches,
             store,
             rotate_callback: Arc::new(RwLock::new(None)),
+            supply_source: RwLock::new(None),
             bitcoin_rpc: Some(Arc::new(bitcoin_rpc)),
             rotation_lock: Mutex::new(()),
         }
@@ -126,6 +153,11 @@ impl KeysetLifecycleManager {
     pub async fn set_rotate_callback(&self, callback: RotateCallback) {
         let mut cb = self.rotate_callback.write().await;
         *cb = Some(callback);
+    }
+
+    /// Set the source of signed supply used as the payout basis.
+    pub async fn set_supply_source(&self, source: Arc<dyn SupplySource>) {
+        *self.supply_source.write().await = Some(source);
     }
 
     /// Get the config.
@@ -163,7 +195,7 @@ impl KeysetLifecycleManager {
             let keyset_id = if tranche_idx == 0 {
                 first_keyset_id.clone()
             } else {
-                self.rotate_cdk_keyset().await?
+                self.rotate_cdk_keyset(tranche_idx).await?
             };
 
             let lifecycle = KeysetLifecycle::new_active(keyset_id.clone(), tranche_idx);
@@ -245,7 +277,7 @@ impl KeysetLifecycleManager {
         // Held for the whole rotation, so the snapshot below is current and no
         // share is credited to a keyset between its snapshot and its transition.
         let _guard = self.rotation_lock.lock().await;
-        let actives = self.store.get_all_active().await;
+        let actives = self.cohort().await;
         if actives.is_empty() {
             return Err(ManagerError::NoActiveKeyset);
         }
@@ -265,7 +297,7 @@ impl KeysetLifecycleManager {
                 "Transitioned keyset to Calculating (block found)"
             );
 
-            let new_keyset_id = self.rotate_cdk_keyset().await?;
+            let new_keyset_id = self.rotate_cdk_keyset(tranche_idx).await?;
 
             // Guard: if CDK returns the same keyset ID, skip to preserve Calculating state.
             if new_keyset_id == old_keyset_id {
@@ -327,10 +359,18 @@ impl KeysetLifecycleManager {
         );
 
         let _guard = self.rotation_lock.lock().await;
-        let actives = self.store.get_all_active().await;
+        let actives = self.cohort().await;
         if actives.is_empty() {
             return Err(ManagerError::NoActiveKeyset);
         }
+
+        // The pool is paid out right after the rotation, so read the supply
+        // of every claimant first: a failed read then aborts before any state
+        // has moved. CDK stops signing on a keyset once it rotates, so the
+        // cohort's supply cannot grow after this point.
+        let mut claimant_ids: Vec<KeysetId> = actives.iter().map(|lc| lc.keyset_id.clone()).collect();
+        claimant_ids.extend(self.store.get_orphan_bucket().await);
+        let supplies = self.read_supplies(&claimant_ids).await?;
 
         let mut first_new_id = None;
         let mut rotated_ids = Vec::with_capacity(actives.len());
@@ -349,7 +389,7 @@ impl KeysetLifecycleManager {
                 "Transitioned keyset to Calculating (LN payment)"
             );
 
-            let new_keyset_id = self.rotate_cdk_keyset().await?;
+            let new_keyset_id = self.rotate_cdk_keyset(tranche_idx).await?;
             let new_lifecycle = KeysetLifecycle::new_active(new_keyset_id.clone(), tranche_idx);
             self.store.upsert(new_lifecycle).await?;
 
@@ -367,7 +407,7 @@ impl KeysetLifecycleManager {
 
         // The LN amount is known up front, so the cohort melts immediately —
         // one pool, split across the whole cohort plus any bucketed keysets.
-        self.distribute_payout_locked(&rotated_ids, amount_sats)
+        self.distribute_payout_locked(&rotated_ids, amount_sats, Some(supplies))
             .await?;
 
         info!("LN payment rotation complete");
@@ -408,23 +448,27 @@ impl KeysetLifecycleManager {
         );
 
         let _guard = self.rotation_lock.lock().await;
-        let actives = self.store.get_all_active().await;
+        let actives = self.cohort().await;
         if actives.is_empty() {
             return Err(ManagerError::NoActiveKeyset);
         }
+        let ids: Vec<KeysetId> = actives.iter().map(|lc| lc.keyset_id.clone()).collect();
+        let supplies = self.read_supplies(&ids).await?;
 
         for mut active in actives {
             let old_id = active.keyset_id.clone();
             let tranche_idx = active.tranche_index;
 
-            // A keyset that never issued anything has no shares to protect from
-            // commingling. Rotating it would strand an empty keyset in the bucket
-            // and burn a CDK rotation, so leave it Active across the boundary.
-            if active.total_issued_ehash == 0 {
+            // A keyset with nothing credited and nothing signed has no shares to
+            // protect from commingling. Rotating it would strand an empty keyset
+            // in the bucket and burn a CDK rotation, so leave it Active across
+            // the boundary.
+            let outstanding = supplies.get(&old_id).copied().unwrap_or(0);
+            if active.total_issued_ehash == 0 && outstanding == 0 {
                 debug!(
                     keyset_id = %old_id,
                     tranche_index = tranche_idx,
-                    "Keyset issued no ehash this epoch — leaving Active across retarget"
+                    "Keyset credited and signed nothing this epoch — leaving Active across retarget"
                 );
                 continue;
             }
@@ -439,7 +483,7 @@ impl KeysetLifecycleManager {
                 .await?;
 
             // Create new active keyset for this tranche
-            let new_keyset_id = self.rotate_cdk_keyset().await?;
+            let new_keyset_id = self.rotate_cdk_keyset(tranche_idx).await?;
             let new_lifecycle = KeysetLifecycle::new_active(new_keyset_id.clone(), tranche_idx);
             self.store.upsert(new_lifecycle).await?;
 
@@ -891,18 +935,21 @@ impl KeysetLifecycleManager {
         payout_sats: u64,
     ) -> Result<(), ManagerError> {
         let _guard = self.rotation_lock.lock().await;
-        self.distribute_payout_locked(trigger_keyset_ids, payout_sats)
+        self.distribute_payout_locked(trigger_keyset_ids, payout_sats, None)
             .await
     }
 
     /// [`Self::distribute_payout`] for callers already holding `rotation_lock`.
     ///
-    /// Claimants are read under the lock, so each slice is sized by the
-    /// keyset's issuance as committed — no share can be credited in between.
+    /// Claimants are read under the lock. Each slice is sized by the
+    /// keyset's outstanding signed supply `S_k` (see [`SupplySource`]), read
+    /// here unless the caller already read it (`supplies`, covering every
+    /// claimant) before moving any state.
     async fn distribute_payout_locked(
         &self,
         trigger_keyset_ids: &[KeysetId],
         payout_sats: u64,
+        supplies: Option<HashMap<KeysetId, u64>>,
     ) -> Result<(), ManagerError> {
         // A payout is paid once. Callers read the cohort outside the lock (the
         // chain-tip event, the node poll and maintenance all run
@@ -963,10 +1010,18 @@ impl KeysetLifecycleManager {
             return Ok(());
         }
 
-        // Weighted split of the single pool.
+        // Weighted split of the single pool, on each claimant's signed supply.
+        let supplies = match supplies {
+            Some(supplies) => supplies,
+            None => {
+                let ids: Vec<KeysetId> = claimants.iter().map(|lc| lc.keyset_id.clone()).collect();
+                self.read_supplies(&ids).await?
+            }
+        };
+        let supply_of = |lc: &KeysetLifecycle| supplies.get(&lc.keyset_id).copied().unwrap_or(0);
         let issuances: Vec<(usize, u64)> = claimants
             .iter()
-            .map(|lc| (lc.tranche_index, lc.total_issued_ehash))
+            .map(|lc| (lc.tranche_index, supply_of(lc)))
             .collect();
         let weights: Vec<u64> = self.tranches.iter().map(|t| t.weight).collect();
         let allocations =
@@ -975,7 +1030,7 @@ impl KeysetLifecycleManager {
         // Current chain tip height anchors block-based expiry.
         let current_height = self.latest_chain_tip().await.map(|(h, _)| h).unwrap_or(0);
 
-        let pool_ehash: u64 = claimants.iter().map(|lc| lc.total_issued_ehash).sum();
+        let pool_ehash: u64 = issuances.iter().map(|(_, supply)| *supply).sum();
         let allocated_sats: u64 = allocations.iter().map(|(_, sats)| *sats).sum();
 
         // Disjoint slices must never back more than the pool. Checked before any
@@ -1022,19 +1077,20 @@ impl KeysetLifecycleManager {
                 .cloned()
                 .collect();
 
+            // `total_ehash` is this keyset's own supply, matching its own slice —
+            // so `available_sats / total_ehash` equals the stored ratio and expiry
+            // reports the right unredeemed figures.
+            let total_ehash = supply_of(&lifecycle);
+
             debug!(
                 keyset_id = %lifecycle.keyset_id,
                 tranche_index = lifecycle.tranche_index,
-                issued_ehash = lifecycle.total_issued_ehash,
+                credited_ehash = lifecycle.total_issued_ehash,
+                outstanding_ehash = total_ehash,
                 available_sats,
                 ratio,
                 "Keyset slice of payout"
             );
-
-            // `total_ehash` is this keyset's own issuance, matching its own slice —
-            // so `available_sats / total_ehash` equals the stored ratio and expiry
-            // reports the right unredeemed figures.
-            let total_ehash = lifecycle.total_issued_ehash;
 
             if let Err(e) = lifecycle.transition_to_melting(
                 ratio,
@@ -1351,14 +1407,179 @@ impl KeysetLifecycleManager {
         }
     }
 
-    /// Rotate the CDK keyset using the injected callback.
-    async fn rotate_cdk_keyset(&self) -> Result<KeysetId, ManagerError> {
+    /// Rotate tranche `tranche_index`'s CDK keyset using the injected callback.
+    async fn rotate_cdk_keyset(&self, tranche_index: usize) -> Result<KeysetId, ManagerError> {
         let callback = self.rotate_callback.read().await;
         let callback = callback
             .as_ref()
             .ok_or(ManagerError::RotateCallbackNotSet)?;
 
-        callback().await.map_err(|e| ManagerError::RotateFailed(e))
+        callback(tranche_index).await.map_err(ManagerError::RotateFailed)
+    }
+
+    /// The current cohort: the Active keyset of every tranche unit, in
+    /// tranche index order. Legacy-unit rows never rotate (the legacy
+    /// migration retires them at startup).
+    async fn cohort(&self) -> Vec<KeysetLifecycle> {
+        let mut actives: Vec<KeysetLifecycle> = self
+            .store
+            .get_all_active()
+            .await
+            .into_iter()
+            .filter(|lc| !lc.is_legacy_unit())
+            .collect();
+        actives.sort_by_key(|lc| lc.tranche_index);
+        actives
+    }
+
+    /// Outstanding signed supply of `keyset_ids`, the payout basis.
+    ///
+    /// Without a [`SupplySource`] (tests, or a mint wired without CDK) the
+    /// share-time credit stands in for it.
+    async fn read_supplies(
+        &self,
+        keyset_ids: &[KeysetId],
+    ) -> Result<HashMap<KeysetId, u64>, ManagerError> {
+        let source = self.supply_source.read().await.clone();
+        match source {
+            Some(source) => source
+                .outstanding(keyset_ids)
+                .await
+                .map_err(ManagerError::SupplyReadFailed),
+            None => {
+                let mut out = HashMap::with_capacity(keyset_ids.len());
+                for id in keyset_ids {
+                    let credited = self.store.get(id).await.map(|lc| lc.total_issued_ehash);
+                    out.insert(id.clone(), credited.unwrap_or(0));
+                }
+                Ok(out)
+            }
+        }
+    }
+
+    /// Outstanding signed supply of each keyset, for display. `None` when
+    /// no [`SupplySource`] is set or the read failed.
+    pub async fn outstanding_supplies(
+        &self,
+        keyset_ids: &[KeysetId],
+    ) -> Option<HashMap<KeysetId, u64>> {
+        let source = self.supply_source.read().await.clone()?;
+        match source.outstanding(keyset_ids).await {
+            Ok(map) => Some(map),
+            Err(e) => {
+                warn!(error = %e, "Could not read outstanding supply");
+                None
+            }
+        }
+    }
+
+    /// Refuse a tranche config that drops a tranche still in use.
+    ///
+    /// Every non-Expired lifecycle row is weighted by its tranche at payout,
+    /// and every tranche unit is registered from the config, so the config
+    /// needs at least `1 + max(tranche_index)` tranches. Adding tranches at
+    /// the top is fine.
+    pub async fn validate_tranche_config(&self) -> Result<(), ManagerError> {
+        let needed = self
+            .store
+            .get_all()
+            .await
+            .iter()
+            .filter(|lc| !lc.state.is_expired())
+            .map(|lc| lc.tranche_index + 1)
+            .max()
+            .unwrap_or(0);
+        if self.tranches.len() < needed {
+            return Err(ManagerError::TrancheConfigShrunk {
+                configured: self.tranches.len(),
+                needed,
+            });
+        }
+        Ok(())
+    }
+
+    /// One-shot legacy unit migration.
+    ///
+    /// Every Active row in the legacy `ehash` unit moves to Calculating with a
+    /// `UnitMigration` trigger and is bucket-forwarded in its tranche, so the
+    /// next payout pays it at its tranche weight. Rows in other states keep
+    /// their state and ratio. Keyed on the [`LEGACY_MIGRATION_FLAG`] meta row:
+    /// returns `None` if it already ran, else the migrated `(keyset, tranche)`.
+    pub async fn migrate_legacy_units(
+        &self,
+    ) -> Result<Option<Vec<(KeysetId, usize)>>, ManagerError> {
+        let _guard = self.rotation_lock.lock().await;
+        let migrated = self.store.migrate_legacy_active(LEGACY_MIGRATION_FLAG).await?;
+        if let Some(rows) = &migrated {
+            info!(count = rows.len(), "Migrated legacy ehash keysets to the next payout");
+        }
+        Ok(migrated)
+    }
+
+    /// Startup check that every tranche has exactly one Active lifecycle row,
+    /// equal to CDK's active keyset of its unit.
+    ///
+    /// `cdk_active` maps tranche index to CDK's active keyset of
+    /// `ehash-t{index}`. For each tranche:
+    /// - row and CDK agree: nothing to do;
+    /// - an Active row CDK no longer signs on is retired like a legacy row
+    ///   (Calculating with `UnitMigration`, bucket-forwarded in its tranche);
+    /// - CDK's keyset has no row yet (a crash between the CDK rotation and
+    ///   the lifecycle write): it is adopted;
+    /// - CDK's keyset already has a non-Active row (a crash between the
+    ///   lifecycle transition and the CDK rotation), or CDK has none: the
+    ///   unit is rotated and the new keyset adopted.
+    ///
+    /// Returns the keysets that became Active.
+    pub async fn reconcile_units(
+        &self,
+        cdk_active: &HashMap<usize, KeysetId>,
+    ) -> Result<Vec<KeysetId>, ManagerError> {
+        let _guard = self.rotation_lock.lock().await;
+        let mut adopted = Vec::new();
+        for tranche_idx in 0..self.tranches.len().max(1) {
+            let row = self
+                .store
+                .get_active_for_tranche(tranche_idx)
+                .await
+                .filter(|lc| !lc.is_legacy_unit());
+            let cdk_id = cdk_active.get(&tranche_idx);
+            if let (Some(row), Some(cdk_id)) = (&row, cdk_id) {
+                if &row.keyset_id == cdk_id {
+                    continue;
+                }
+            }
+
+            if let Some(mut stale) = row {
+                let stale_id = stale.keyset_id.clone();
+                warn!(
+                    keyset_id = %stale_id,
+                    tranche_index = tranche_idx,
+                    cdk_active = ?cdk_id,
+                    "Active lifecycle row is not CDK's active keyset — bucket-forwarding it"
+                );
+                stale.transition_to_calculating_unit_migration()?;
+                self.store.update(stale).await?;
+                self.store
+                    .add_to_orphan_bucket_for_tranche(stale_id, tranche_idx)
+                    .await?;
+            }
+
+            let adoptable = match cdk_id {
+                Some(id) if self.store.get(id).await.is_none() => Some(id.clone()),
+                _ => None,
+            };
+            let new_id = match adoptable {
+                Some(id) => id,
+                None => self.rotate_cdk_keyset(tranche_idx).await?,
+            };
+            self.store
+                .upsert(KeysetLifecycle::new_active(new_id.clone(), tranche_idx))
+                .await?;
+            info!(keyset_id = %new_id, tranche_index = tranche_idx, "Adopted active keyset for tranche unit");
+            adopted.push(new_id);
+        }
+        Ok(adopted)
     }
 
     /// Returns the most recently recorded chain tip as (height, prev_hash).
@@ -1466,6 +1687,15 @@ pub enum ManagerError {
 
     #[error("Payout slices ({allocated_sats} sats) exceed the pool ({pool_sats} sats)")]
     PayoutExceedsPool { allocated_sats: u64, pool_sats: u64 },
+
+    #[error("Could not read outstanding supply: {0}")]
+    SupplyReadFailed(String),
+
+    #[error(
+        "Tranche config has {configured} tranches but live keysets need at least {needed}; \
+         tranches can be added at the top but not removed"
+    )]
+    TrancheConfigShrunk { configured: usize, needed: usize },
 }
 
 #[cfg(test)]
@@ -1507,7 +1737,7 @@ mod tests {
         let manager =
             KeysetLifecycleManager::new(test_config(), store, crate::config::default_tranches());
         let counter = Arc::new(AtomicU64::new(100));
-        let rotate_cb: RotateCallback = Box::new(move || {
+        let rotate_cb: RotateCallback = Box::new(move |_tranche| {
             let counter = Arc::clone(&counter);
             Box::pin(async move {
                 let n = counter.fetch_add(1, Ordering::SeqCst);
@@ -1980,7 +2210,7 @@ mod tests {
         let store = Arc::new(KeysetStore::new_in_memory());
         let manager = KeysetLifecycleManager::new(config, store, single_tranche());
         let counter = Arc::new(AtomicU64::new(2));
-        let rotate_cb: RotateCallback = Box::new(move || {
+        let rotate_cb: RotateCallback = Box::new(move |_tranche| {
             let counter = Arc::clone(&counter);
             Box::pin(async move {
                 let n = counter.fetch_add(1, Ordering::SeqCst);
@@ -2393,7 +2623,7 @@ mod tests {
         };
         let manager = KeysetLifecycleManager::new(config, store, crate::config::default_tranches());
         let counter = Arc::new(std::sync::atomic::AtomicU64::new(100));
-        let rotate_cb: RotateCallback = Box::new(move || {
+        let rotate_cb: RotateCallback = Box::new(move |_tranche| {
             let n = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Box::pin(async move { Ok(format!("keyset_rotated_{n}")) })
         });
@@ -2540,7 +2770,7 @@ mod tests {
         // A rotation that yields widens the window between a keyset leaving
         // Active and its replacement appearing.
         let counter = Arc::new(AtomicU64::new(100));
-        let rotate_cb: RotateCallback = Box::new(move || {
+        let rotate_cb: RotateCallback = Box::new(move |_tranche| {
             let counter = Arc::clone(&counter);
             Box::pin(async move {
                 tokio::task::yield_now().await;
@@ -2719,5 +2949,349 @@ mod tests {
             manager.found_block_position(&found).await,
             Some((101, [0xaa; 32]))
         );
+    }
+
+    // ---- Tranche units: per-unit rotation, supply basis, reconciliation ----
+
+    /// [`SupplySource`] stub: fixed supplies, or a read failure.
+    #[derive(Default)]
+    struct StubSupply {
+        supplies: std::sync::Mutex<HashMap<KeysetId, u64>>,
+        fail: std::sync::atomic::AtomicBool,
+    }
+
+    impl StubSupply {
+        fn set(&self, id: &str, supply: u64) {
+            self.supplies.lock().unwrap().insert(id.to_string(), supply);
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl SupplySource for StubSupply {
+        async fn outstanding(&self, ids: &[KeysetId]) -> Result<HashMap<KeysetId, u64>, String> {
+            if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("supply unavailable".to_string());
+            }
+            let supplies = self.supplies.lock().unwrap();
+            Ok(ids
+                .iter()
+                .map(|id| (id.clone(), supplies.get(id).copied().unwrap_or(0)))
+                .collect())
+        }
+    }
+
+    fn tranches_with_weights(weights: &[u64]) -> Vec<TrancheConfig> {
+        let mut floor = 1e-10;
+        weights
+            .iter()
+            .enumerate()
+            .map(|(i, weight)| {
+                let ceiling = if i + 1 == weights.len() { 1.0 } else { floor * 10.0 };
+                let t = TrancheConfig { floor, ceiling, base_reward: 10, weight: *weight };
+                floor = ceiling;
+                t
+            })
+            .collect()
+    }
+
+    /// A manager whose rotate callback records the tranche it was asked to
+    /// rotate and returns `t{tranche}_{n}`.
+    async fn unit_manager(
+        tranches: Vec<TrancheConfig>,
+    ) -> (KeysetLifecycleManager, Arc<std::sync::Mutex<Vec<usize>>>, Arc<StubSupply>) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let store = Arc::new(KeysetStore::new_in_memory());
+        let manager = KeysetLifecycleManager::new(test_config(), store, tranches);
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let counter = Arc::new(AtomicU64::new(0));
+        let calls_cb = Arc::clone(&calls);
+        let rotate_cb: RotateCallback = Box::new(move |tranche| {
+            calls_cb.lock().unwrap().push(tranche);
+            let n = counter.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { Ok(format!("t{tranche}_{n}")) })
+        });
+        manager.set_rotate_callback(rotate_cb).await;
+        let supply = Arc::new(StubSupply::default());
+        manager
+            .set_supply_source(Arc::clone(&supply) as Arc<dyn SupplySource>)
+            .await;
+        (manager, calls, supply)
+    }
+
+    /// Adopt `t{i}_init` as the Active keyset of every tranche.
+    async fn adopt_initial(manager: &KeysetLifecycleManager) -> Vec<KeysetId> {
+        let cdk: HashMap<usize, KeysetId> = (0..manager.tranches().len())
+            .map(|i| (i, format!("t{i}_init")))
+            .collect();
+        manager.reconcile_units(&cdk).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_block_found_rotates_every_tranche_unit_in_order() {
+        let (manager, calls, _) = unit_manager(crate::config::default_tranches()).await;
+        adopt_initial(&manager).await;
+        assert!(calls.lock().unwrap().is_empty(), "adoption must not rotate");
+
+        manager.handle_block_found([1; 32], [0; 32], 10).await.unwrap();
+
+        assert_eq!(*calls.lock().unwrap(), vec![0, 1, 2, 3, 4]);
+        for i in 0..5 {
+            let active = manager.store.get_active_for_tranche(i).await.unwrap();
+            assert!(active.keyset_id.starts_with(&format!("t{i}_")), "tranche {i} got {}", active.keyset_id);
+            assert_eq!(active.unit, format!("ehash-t{i}"));
+            let old = manager.store.get(&format!("t{i}_init")).await.unwrap();
+            assert!(old.state.is_calculating());
+        }
+    }
+
+    /// The payout basis is the signed supply, not the share-time credit: a
+    /// keyset credited but never minted on gets nothing, and the ratio row
+    /// records the supply.
+    #[tokio::test]
+    async fn test_payout_is_sized_by_signed_supply() {
+        let (manager, _, supply) = unit_manager(tranches_with_weights(&[1, 10])).await;
+        adopt_initial(&manager).await;
+        manager.record_issued_for_tranche(0, 1_000).await.unwrap();
+        supply.set("t0_init", 0);
+        supply.set("t1_init", 500);
+
+        manager.handle_ln_payment([2; 32], 10_000).await.unwrap();
+
+        let pool = manager.config.calculate_available_sats(10_000);
+        let t0 = manager.store.get(&"t0_init".to_string()).await.unwrap();
+        let t1 = manager.store.get(&"t1_init".to_string()).await.unwrap();
+        assert_eq!(melting_sats(&t0), 0, "credited but unsigned supply is not paid");
+        assert_eq!(melting_sats(&t1), pool);
+        match t1.state {
+            KeysetState::Melting { total_ehash, ehash_to_sat_ratio, .. } => {
+                assert_eq!(total_ehash, 500);
+                assert!((ehash_to_sat_ratio - pool as f64 / 500.0).abs() < 1e-9);
+            }
+            other => panic!("expected Melting, got {}", other.name()),
+        }
+        assert_eq!(t0.total_issued_ehash, 1_000, "the credit is kept for display");
+    }
+
+    /// LN supplies are read before anything moves: a failed read leaves the
+    /// cohort Active and rotates nothing.
+    #[tokio::test]
+    async fn test_ln_payment_supply_failure_moves_nothing() {
+        let (manager, calls, supply) = unit_manager(tranches_with_weights(&[1, 10])).await;
+        adopt_initial(&manager).await;
+        supply.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+
+        let result = manager.handle_ln_payment([3; 32], 10_000).await;
+
+        assert!(matches!(result, Err(ManagerError::SupplyReadFailed(_))), "{result:?}");
+        assert!(calls.lock().unwrap().is_empty());
+        for i in 0..2 {
+            let lc = manager.store.get(&format!("t{i}_init")).await.unwrap();
+            assert!(lc.state.is_active(), "tranche {i} moved on a failed read");
+        }
+        assert_eq!(manager.store.get_payout_carryover().await.unwrap(), 0);
+    }
+
+    /// Retarget rotates a tranche that has signed supply even with no credit
+    /// (a quote credited last epoch, minted this one), and leaves an empty
+    /// tranche Active.
+    #[tokio::test]
+    async fn test_retarget_rotates_tranche_with_outstanding_supply() {
+        let (manager, calls, supply) = unit_manager(tranches_with_weights(&[1, 10, 100])).await;
+        adopt_initial(&manager).await;
+        supply.set("t1_init", 9);
+        manager.record_issued_for_tranche(2, 4).await.unwrap();
+
+        manager.handle_difficulty_retarget(2016, 1.0).await.unwrap();
+
+        assert_eq!(*calls.lock().unwrap(), vec![1, 2]);
+        assert!(manager.store.get(&"t0_init".to_string()).await.unwrap().state.is_active());
+        let bucket = manager.store.get_orphan_bucket().await;
+        assert!(bucket.contains(&"t1_init".to_string()));
+        assert!(bucket.contains(&"t2_init".to_string()));
+    }
+
+    /// Minimal xorshift, so the property test needs no extra dependency.
+    struct XorShift(u64);
+
+    impl XorShift {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    /// C2 and no over-issuance, across randomized cohorts: weights, supplies,
+    /// orphan buckets (including a bucketed keyset also named in the
+    /// trigger), and carry-over. Every claimant gets exactly one slice, the
+    /// slices sum to at most the pool, and per unit `sum(ratio * S) <= pool`.
+    #[tokio::test]
+    async fn test_payout_split_property_c2_and_no_over_issuance() {
+        let mut rng = XorShift(0x9e37_79b9_7f4a_7c15);
+        for round in 0..200 {
+            let n = 1 + rng.below(6) as usize;
+            let weights: Vec<u64> = (0..n).map(|_| 1 + rng.below(10_000)).collect();
+            let (manager, _, supply) = unit_manager(tranches_with_weights(&weights)).await;
+
+            // The cohort: one Calculating keyset per tranche.
+            let mut trigger = Vec::new();
+            for i in 0..n {
+                let id = format!("c{round}_{i}");
+                let mut lc = KeysetLifecycle::new_active(id.clone(), i);
+                lc.transition_to_calculating_block([7; 32], [0; 32], 10).unwrap();
+                manager.store.upsert(lc).await.unwrap();
+                supply.set(&id, rng.below(3) * rng.below(1_000_000));
+                trigger.push(id);
+            }
+            // Bucketed keysets from earlier rounds, in random tranches.
+            for j in 0..rng.below(4) {
+                let tranche = rng.below(n as u64) as usize;
+                let id = format!("b{round}_{j}");
+                let mut lc = KeysetLifecycle::new_active(id.clone(), tranche);
+                lc.transition_to_calculating_difficulty_retarget(2016, 1.0).unwrap();
+                manager.store.upsert(lc).await.unwrap();
+                manager.store.add_to_orphan_bucket_for_tranche(id.clone(), tranche).await.unwrap();
+                supply.set(&id, rng.below(1_000_000));
+            }
+            // A bucketed keyset also named in the trigger must not be paid twice.
+            let bucket = manager.store.get_orphan_bucket().await;
+            if let Some(dup) = bucket.first() {
+                trigger.push(dup.clone());
+            }
+            let carry_in = rng.below(50_000);
+            manager.store.set_payout_carryover(carry_in).await.unwrap();
+            let payout = rng.below(10_000_000);
+            let pool = manager.config.calculate_available_sats(payout) + carry_in;
+
+            manager.distribute_payout(&trigger, payout).await.unwrap();
+
+            let mut claimants: Vec<KeysetId> = trigger.clone();
+            claimants.extend(bucket.iter().cloned());
+            claimants.sort();
+            claimants.dedup();
+            let melting = manager.store.get_melting().await;
+            let mut melting_ids: Vec<KeysetId> = melting.iter().map(|lc| lc.keyset_id.clone()).collect();
+            melting_ids.sort();
+            assert_eq!(melting_ids, claimants, "round {round}: each claimant melts exactly once");
+
+            let paid: u64 = melting.iter().map(melting_sats).sum();
+            let carry_out = manager.store.get_payout_carryover().await.unwrap();
+            assert!(paid <= pool, "round {round}: slices {paid} exceed pool {pool}");
+            assert_eq!(paid + carry_out, pool, "round {round}: every sat is paid or carried");
+
+            let mut per_unit: HashMap<usize, f64> = HashMap::new();
+            for lc in &melting {
+                if let KeysetState::Melting { ehash_to_sat_ratio, total_ehash, available_sats, .. } = lc.state {
+                    let backed = ehash_to_sat_ratio * total_ehash as f64;
+                    assert!(backed <= available_sats as f64 + 1e-6, "round {round}: {} over-backed", lc.keyset_id);
+                    *per_unit.entry(lc.tranche_index).or_default() += backed;
+                }
+            }
+            let issued: f64 = per_unit.values().sum();
+            assert!(issued <= pool as f64 + 1e-6, "round {round}: sum(ratio*S) {issued} > pool {pool}");
+            assert!(manager.store.get_orphan_bucket().await.is_empty());
+        }
+    }
+
+    /// Reconciliation after the crash windows of a rotation, and a no-op on
+    /// a consistent restart.
+    #[tokio::test]
+    async fn test_reconcile_units_repairs_crash_windows() {
+        let (manager, calls, _) = unit_manager(tranches_with_weights(&[1, 10, 100, 1000])).await;
+        adopt_initial(&manager).await;
+
+        // Tranche 0: CDK rotated, lifecycle write lost -> adopt CDK's keyset.
+        let mut lc = manager.store.get(&"t0_init".to_string()).await.unwrap();
+        lc.transition_to_calculating_block([1; 32], [0; 32], 5).unwrap();
+        manager.store.update(lc).await.unwrap();
+        // Tranche 1: transitioned, CDK never rotated -> rotate.
+        let mut lc = manager.store.get(&"t1_init".to_string()).await.unwrap();
+        lc.transition_to_calculating_block([1; 32], [0; 32], 5).unwrap();
+        manager.store.update(lc).await.unwrap();
+        // Tranche 2: Active row CDK no longer signs on -> retire and adopt.
+        // Tranche 3: consistent.
+        let cdk: HashMap<usize, KeysetId> = [
+            (0, "t0_cdk".to_string()),
+            (1, "t1_init".to_string()),
+            (2, "t2_cdk".to_string()),
+            (3, "t3_init".to_string()),
+        ]
+        .into();
+
+        let adopted = manager.reconcile_units(&cdk).await.unwrap();
+
+        assert_eq!(*calls.lock().unwrap(), vec![1], "only tranche 1 rotates");
+        assert_eq!(adopted.len(), 3);
+        assert_eq!(manager.store.get_active_for_tranche(0).await.unwrap().keyset_id, "t0_cdk");
+        assert!(manager.store.get_active_for_tranche(1).await.unwrap().keyset_id.starts_with("t1_"));
+        assert_eq!(manager.store.get_active_for_tranche(2).await.unwrap().keyset_id, "t2_cdk");
+        assert_eq!(manager.store.get_active_for_tranche(3).await.unwrap().keyset_id, "t3_init");
+        let retired = manager.store.get(&"t2_init".to_string()).await.unwrap();
+        assert!(matches!(
+            retired.state,
+            KeysetState::Calculating { trigger: PayoutTrigger::UnitMigration { .. }, .. }
+        ));
+        assert_eq!(manager.store.get_orphan_bucket_for_tranche(2).await, vec!["t2_init".to_string()]);
+        assert_eq!(manager.store.get_all_active().await.len(), 4, "one Active row per tranche");
+
+        // A consistent restart changes nothing.
+        let mut cdk = HashMap::new();
+        for i in 0..4 {
+            cdk.insert(i, manager.store.get_active_for_tranche(i).await.unwrap().keyset_id);
+        }
+        assert!(manager.reconcile_units(&cdk).await.unwrap().is_empty());
+        assert_eq!(calls.lock().unwrap().len(), 1);
+    }
+
+    /// The legacy migration runs once, bucket-forwards Active legacy rows in
+    /// their tranche, leaves other states alone, and legacy rows never join
+    /// a cohort.
+    #[tokio::test]
+    async fn test_legacy_migration_runs_once() {
+        let (manager, calls, _) = unit_manager(tranches_with_weights(&[1, 10])).await;
+        for (id, tranche) in [("legacy0", 0), ("legacy1", 1)] {
+            let mut lc = KeysetLifecycle::new_active(id.to_string(), tranche);
+            lc.unit = crate::keyset::LEGACY_UNIT.to_string();
+            manager.store.upsert(lc).await.unwrap();
+        }
+        let mut melting = KeysetLifecycle::new_active("legacy_melting".to_string(), 1);
+        melting.unit = crate::keyset::LEGACY_UNIT.to_string();
+        melting.transition_to_calculating_ln([4; 32], 1).unwrap();
+        melting.transition_to_melting(0.5, 10, 20, 1, vec![], 0).unwrap();
+        manager.store.upsert(melting).await.unwrap();
+
+        let migrated = manager.migrate_legacy_units().await.unwrap().unwrap();
+        assert_eq!(migrated.len(), 2);
+        assert_eq!(manager.migrate_legacy_units().await.unwrap(), None, "second run is a no-op");
+
+        assert_eq!(manager.store.get_orphan_bucket_for_tranche(0).await, vec!["legacy0".to_string()]);
+        assert_eq!(manager.store.get_orphan_bucket_for_tranche(1).await, vec!["legacy1".to_string()]);
+        assert!(manager.store.get(&"legacy_melting".to_string()).await.unwrap().state.is_melting());
+
+        adopt_initial(&manager).await;
+        manager.handle_block_found([5; 32], [0; 32], 20).await.unwrap();
+        assert_eq!(*calls.lock().unwrap(), vec![0, 1], "legacy rows are not rotated");
+    }
+
+    #[tokio::test]
+    async fn test_tranche_config_cannot_drop_a_live_tranche() {
+        let (manager, _, _) = unit_manager(tranches_with_weights(&[1, 10])).await;
+        manager.validate_tranche_config().await.unwrap();
+
+        let mut lc = KeysetLifecycle::new_active("t3_old".to_string(), 3);
+        manager.store.upsert(lc.clone()).await.unwrap();
+        assert!(matches!(
+            manager.validate_tranche_config().await,
+            Err(ManagerError::TrancheConfigShrunk { configured: 2, needed: 4 })
+        ));
+
+        lc.state = KeysetState::Expired { expired_at: 1, unredeemed_ehash: 0, unredeemed_sats: 0 };
+        manager.store.update(lc).await.unwrap();
+        manager.validate_tranche_config().await.unwrap();
     }
 }

@@ -38,4 +38,7 @@ pub use state::{KeysetState, KeysetLifecycle, PayoutTrigger, LEGACY_UNIT};
 pub use store::{
     ExpireOutcome, KeysetStore, MeltRedemption, MeltRedemptionState, MeltReserveOutcome,
 };
-pub use manager::{KeysetLifecycleManager, RotateCallback, MeltInfo, MaintenanceReport, ManagerError};
+pub use manager::{
+    KeysetLifecycleManager, MaintenanceReport, ManagerError, MeltInfo, RotateCallback,
+    SupplySource, LEGACY_MIGRATION_FLAG,
+};

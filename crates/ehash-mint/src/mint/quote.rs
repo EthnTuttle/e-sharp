@@ -818,7 +818,12 @@ mod tests {
         let db_path = dir.join("test.db");
         let seed = [42u8; 32];
 
-        let cdk_mint = match EhashCdkMint::new(config.clone(), db_path, seed).await {
+        let cdk_mint = match EhashCdkMint::new(
+            config.clone(),
+            crate::config::default_tranches().len(),
+            db_path,
+            seed,
+        ).await {
             Ok(m) => std::sync::Arc::new(m),
             Err(e) => {
                 eprintln!("Skipping test (CDK init failed): {}", e);

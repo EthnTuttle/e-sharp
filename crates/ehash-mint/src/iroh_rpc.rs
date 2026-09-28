@@ -1074,7 +1074,7 @@ async fn handle_sv2_iroh_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mint::cdk_mint::{ehash_unit, EhashCdkMint};
+    use crate::mint::cdk_mint::{tranche_unit, EhashCdkMint};
     use cdk_common::amount::SplitTarget;
     use cdk_common::{Amount, PreMintSecrets};
 
@@ -1095,7 +1095,7 @@ mod tests {
             quote_expiry_secs: 86400,
             mint_seed: None,
         };
-        let mint = EhashCdkMint::new(config, dir.join("mint.db"), [5u8; 32])
+        let mint = EhashCdkMint::new(config, 1, dir.join("mint.db"), [5u8; 32])
             .await
             .unwrap();
         let keyset_id = mint
@@ -1103,7 +1103,7 @@ mod tests {
             .keysets()
             .keysets
             .iter()
-            .find(|k| k.unit == ehash_unit() && k.active)
+            .find(|k| k.unit == tranche_unit(0) && k.active)
             .unwrap()
             .id;
         (mint, keyset_id, dir)

@@ -36,7 +36,7 @@ use crate::keyset::{
     KeysetLifecycleManager, MeltRedemption, MeltRedemptionState, MeltReserveOutcome,
 };
 
-use super::ehash_unit;
+use super::cdk_mint::{is_ehash_unit, legacy_unit};
 
 /// Ehash melt payment processor.
 ///
@@ -252,9 +252,9 @@ impl MintPayment for EhashMeltPayment {
         options: OutgoingPaymentOptions,
     ) -> Result<PaymentQuoteResponse, Self::Err> {
         // Validate this is an ehash unit request
-        if unit != &ehash_unit() {
+        if is_ehash_unit(unit).is_none() {
             return Err(PaymentError::Custom(format!(
-                "EhashMeltPayment only handles ehash unit, got {:?}",
+                "EhashMeltPayment only handles ehash units, got {:?}",
                 unit
             )));
         }
@@ -281,6 +281,13 @@ impl MintPayment for EhashMeltPayment {
         let manager = manager_guard
             .as_ref()
             .ok_or_else(|| PaymentError::Custom("keyset manager not initialized".to_string()))?;
+
+        // The keyset debited must be in the quote's unit. The per-keyset input
+        // check at payment time still applies: one unit spans cohorts with
+        // different ratios.
+        Self::check_keyset_unit(manager, &keyset_id, unit)
+            .await
+            .map_err(PaymentError::Custom)?;
 
         // Get keyset melt info
         let melt_info = manager
@@ -384,8 +391,8 @@ impl MintPayment for EhashMeltPayment {
             // The CDK quote id is the one key unique per melt; every later
             // make_payment/check_outgoing_payment resolves through it.
             request_lookup_id: Some(PaymentIdentifier::QuoteId(quote_id)),
-            amount: Amount::new(ehash_amount, ehash_unit()),
-            fee: Amount::new(0, ehash_unit()),
+            amount: Amount::new(ehash_amount, unit.clone()),
+            fee: Amount::new(0, unit.clone()),
             state: MeltQuoteState::Unpaid,
             extra_json: None,
             estimated_blocks: None,
@@ -400,9 +407,9 @@ impl MintPayment for EhashMeltPayment {
     ) -> Result<MakePaymentResponse, Self::Err> {
         // Errors returned before a redemption record exists are safe: CDK
         // re-checks the quote, finds no record, and gets `Failed`.
-        if unit != &ehash_unit() {
+        if is_ehash_unit(unit).is_none() {
             return Err(PaymentError::Custom(format!(
-                "EhashMeltPayment only handles ehash unit, got {:?}",
+                "EhashMeltPayment only handles ehash units, got {:?}",
                 unit
             )));
         }
@@ -423,7 +430,7 @@ impl MintPayment for EhashMeltPayment {
         {
             if record.state.is_live() {
                 info!(quote_id = %quote_id, state = ?record.state, "Melt already recorded; reconciling instead of paying again");
-                return Ok(self.reconcile(&manager, &quote_id, record).await);
+                return Ok(self.reconcile(&manager, &quote_id, unit, record).await);
             }
         }
 
@@ -431,14 +438,32 @@ impl MintPayment for EhashMeltPayment {
             Self::parse_request_fields(&custom.request, custom.extra_json.as_deref())
         else {
             warn!(quote_id = %quote_id, "Melt request is missing keyset_id or ehash_amount");
-            return Ok(Self::response(&quote_id, MeltQuoteState::Failed, None, 0));
+            return Ok(Self::response(
+                &quote_id,
+                unit,
+                MeltQuoteState::Failed,
+                None,
+                0,
+            ));
         };
 
         // The request names the keyset to debit; the proofs being burned must
         // be on it, or cheap proofs could drain another keyset's payout.
-        if let Err(reason) = self.check_input_keysets(&quote_id, &keyset_id).await {
+        let checked_inputs = match Self::check_keyset_unit(&manager, &keyset_id, unit).await {
+            Ok(()) => self.check_input_keysets(&quote_id, &keyset_id).await,
+            Err(reason) => Err(reason),
+        };
+        if let Err(reason) = checked_inputs {
             return Ok(self
-                .reject(&manager, &quote_id, &keyset_id, ehash_amount, 0, &reason)
+                .reject(
+                    &manager,
+                    &quote_id,
+                    unit,
+                    &keyset_id,
+                    ehash_amount,
+                    0,
+                    &reason,
+                )
                 .await);
         }
 
@@ -457,6 +482,7 @@ impl MintPayment for EhashMeltPayment {
                     .reject(
                         &manager,
                         &quote_id,
+                        unit,
                         &keyset_id,
                         ehash_amount,
                         sat_amount,
@@ -483,21 +509,39 @@ impl MintPayment for EhashMeltPayment {
             Err(e) => {
                 // A failed transaction reserved nothing.
                 error!(quote_id = %quote_id, error = %e, "Failed to reserve melt liquidity");
-                return Ok(Self::response(&quote_id, MeltQuoteState::Failed, None, 0));
+                return Ok(Self::response(
+                    &quote_id,
+                    unit,
+                    MeltQuoteState::Failed,
+                    None,
+                    0,
+                ));
             }
         };
         match outcome {
             MeltReserveOutcome::Reserved => {}
             MeltReserveOutcome::Existing(record) => {
-                return Ok(self.reconcile(&manager, &quote_id, record).await);
+                return Ok(self.reconcile(&manager, &quote_id, unit, record).await);
             }
             MeltReserveOutcome::Insufficient => {
                 warn!(quote_id = %quote_id, sat_amount, "Insufficient liquidity for melt");
-                return Ok(Self::response(&quote_id, MeltQuoteState::Failed, None, 0));
+                return Ok(Self::response(
+                    &quote_id,
+                    unit,
+                    MeltQuoteState::Failed,
+                    None,
+                    0,
+                ));
             }
             MeltReserveOutcome::DuplicateHash => {
                 warn!(quote_id = %quote_id, "Invoice is already being paid by another melt");
-                return Ok(Self::response(&quote_id, MeltQuoteState::Failed, None, 0));
+                return Ok(Self::response(
+                    &quote_id,
+                    unit,
+                    MeltQuoteState::Failed,
+                    None,
+                    0,
+                ));
             }
         }
 
@@ -509,7 +553,13 @@ impl MintPayment for EhashMeltPayment {
                 if let Err(e) = manager.fail_melt(&q, "could not mark dispatching").await {
                     error!(quote_id = %quote_id, error = %e, "Failed to release melt reservation");
                 }
-                return Ok(Self::response(&quote_id, MeltQuoteState::Failed, None, 0));
+                return Ok(Self::response(
+                    &quote_id,
+                    unit,
+                    MeltQuoteState::Failed,
+                    None,
+                    0,
+                ));
             }
         }
 
@@ -540,6 +590,7 @@ impl MintPayment for EhashMeltPayment {
                 self.apply_ln_status(
                     &manager,
                     &quote_id,
+                    unit,
                     ehash_amount,
                     resp.status,
                     resp.payment_proof,
@@ -554,7 +605,7 @@ impl MintPayment for EhashMeltPayment {
                     error = %e,
                     "LN payment outcome unknown; keeping the reservation until it resolves"
                 );
-                Self::response(&quote_id, MeltQuoteState::Unknown, None, 0)
+                Self::response(&quote_id, unit, MeltQuoteState::Unknown, None, 0)
             }
         };
         Ok(response)
@@ -588,11 +639,12 @@ impl MintPayment for EhashMeltPayment {
         &self,
         payment_identifier: &PaymentIdentifier,
     ) -> Result<MakePaymentResponse, Self::Err> {
+        // Nothing was spent, so the unit of the zero amount does not matter.
         let unknown = || MakePaymentResponse {
             payment_lookup_id: payment_identifier.clone(),
             payment_proof: None,
             status: MeltQuoteState::Unknown,
-            total_spent: Amount::new(0, ehash_unit()),
+            total_spent: Amount::new(0, legacy_unit()),
         };
         let Ok(manager) = self.manager().await else {
             return Ok(unknown());
@@ -624,7 +676,7 @@ impl MintPayment for EhashMeltPayment {
             return Ok(match payment_identifier {
                 PaymentIdentifier::QuoteId(q) => {
                     debug!(quote_id = %q, "No melt record; nothing was paid");
-                    Self::response(q, MeltQuoteState::Failed, None, 0)
+                    Self::response(q, &legacy_unit(), MeltQuoteState::Failed, None, 0)
                 }
                 _ => unknown(),
             });
@@ -634,7 +686,13 @@ impl MintPayment for EhashMeltPayment {
             error!(quote_id = %record.quote_id, "Melt record has an unparseable quote id");
             return Ok(unknown());
         };
-        Ok(self.reconcile(&manager, &quote_id, record).await)
+        // Amounts are in the unit of the keyset the melt debits. A record for
+        // a keyset without a lifecycle row was rejected before reserving
+        // anything, so it reports zero spent and the unit does not matter.
+        let unit = Self::keyset_unit(&manager, &record.keyset_id)
+            .await
+            .unwrap_or_else(legacy_unit);
+        Ok(self.reconcile(&manager, &quote_id, &unit, record).await)
     }
 }
 
@@ -656,8 +714,36 @@ impl EhashMeltPayment {
             .ok_or_else(|| PaymentError::Custom("keyset manager not initialized".to_string()))
     }
 
+    /// Currency unit of `keyset_id`, from its lifecycle row.
+    async fn keyset_unit(
+        manager: &KeysetLifecycleManager,
+        keyset_id: &str,
+    ) -> Option<CurrencyUnit> {
+        manager
+            .store()
+            .get(&keyset_id.to_string())
+            .await
+            .map(|lc| CurrencyUnit::custom(lc.unit))
+    }
+
+    /// Check that `keyset_id` is in `unit`, the melt quote's unit.
+    async fn check_keyset_unit(
+        manager: &KeysetLifecycleManager,
+        keyset_id: &str,
+        unit: &CurrencyUnit,
+    ) -> Result<(), String> {
+        match Self::keyset_unit(manager, keyset_id).await {
+            Some(keyset_unit) if &keyset_unit == unit => Ok(()),
+            Some(keyset_unit) => Err(format!(
+                "keyset {keyset_id} is in unit {keyset_unit}, not the quote unit {unit}"
+            )),
+            None => Err(format!("Keyset {keyset_id} is not in Melting state")),
+        }
+    }
+
     fn response(
         quote_id: &cdk_common::QuoteId,
+        unit: &CurrencyUnit,
         status: MeltQuoteState,
         payment_proof: Option<String>,
         ehash_spent: u64,
@@ -666,7 +752,7 @@ impl EhashMeltPayment {
             payment_lookup_id: PaymentIdentifier::QuoteId(quote_id.clone()),
             payment_proof,
             status,
-            total_spent: Amount::new(ehash_spent, ehash_unit()),
+            total_spent: Amount::new(ehash_spent, unit.clone()),
         }
     }
 
@@ -766,6 +852,7 @@ impl EhashMeltPayment {
         &self,
         manager: &KeysetLifecycleManager,
         quote_id: &cdk_common::QuoteId,
+        unit: &CurrencyUnit,
         keyset_id: &str,
         ehash_amount: u64,
         sat_amount: u64,
@@ -785,7 +872,7 @@ impl EhashMeltPayment {
             // Without a record a check still answers Failed.
             warn!(quote_id = %quote_id, error = %e, "Failed to record rejected melt");
         }
-        Self::response(quote_id, MeltQuoteState::Failed, None, 0)
+        Self::response(quote_id, unit, MeltQuoteState::Failed, None, 0)
     }
 
     /// Apply a status the LN backend reported for a dispatched melt.
@@ -793,6 +880,7 @@ impl EhashMeltPayment {
         &self,
         manager: &KeysetLifecycleManager,
         quote_id: &cdk_common::QuoteId,
+        unit: &CurrencyUnit,
         ehash_amount: u64,
         status: MeltQuoteState,
         payment_proof: Option<String>,
@@ -803,7 +891,13 @@ impl EhashMeltPayment {
                 if let Err(e) = manager.settle_melt_paid(&q, payment_proof.as_deref()).await {
                     error!(quote_id = %quote_id, error = %e, "Paid melt could not be recorded as paid");
                 }
-                Self::response(quote_id, MeltQuoteState::Paid, payment_proof, ehash_amount)
+                Self::response(
+                    quote_id,
+                    unit,
+                    MeltQuoteState::Paid,
+                    payment_proof,
+                    ehash_amount,
+                )
             }
             MeltQuoteState::Failed | MeltQuoteState::Unpaid => {
                 if let Err(e) = manager.fail_melt(&q, "LN payment failed").await {
@@ -811,15 +905,17 @@ impl EhashMeltPayment {
                     // a later check retries the release.
                     error!(quote_id = %quote_id, error = %e, "Failed to release melt reservation");
                 }
-                Self::response(quote_id, MeltQuoteState::Failed, None, 0)
+                Self::response(quote_id, unit, MeltQuoteState::Failed, None, 0)
             }
             MeltQuoteState::Pending => {
                 if let Err(e) = manager.mark_melt_pending(&q).await {
                     warn!(quote_id = %quote_id, error = %e, "Failed to mark melt pending");
                 }
-                Self::response(quote_id, MeltQuoteState::Pending, None, 0)
+                Self::response(quote_id, unit, MeltQuoteState::Pending, None, 0)
             }
-            MeltQuoteState::Unknown => Self::response(quote_id, MeltQuoteState::Unknown, None, 0),
+            MeltQuoteState::Unknown => {
+                Self::response(quote_id, unit, MeltQuoteState::Unknown, None, 0)
+            }
         }
     }
 
@@ -828,17 +924,19 @@ impl EhashMeltPayment {
         &self,
         manager: &KeysetLifecycleManager,
         quote_id: &cdk_common::QuoteId,
+        unit: &CurrencyUnit,
         record: MeltRedemption,
     ) -> MakePaymentResponse {
         match record.state {
             MeltRedemptionState::Paid => Self::response(
                 quote_id,
+                unit,
                 MeltQuoteState::Paid,
                 record.payment_proof,
                 record.ehash_amount,
             ),
             MeltRedemptionState::Failed | MeltRedemptionState::Rejected => {
-                Self::response(quote_id, MeltQuoteState::Failed, None, 0)
+                Self::response(quote_id, unit, MeltQuoteState::Failed, None, 0)
             }
             MeltRedemptionState::Reserved => {
                 // Reserved but never marked dispatching: the LN backend was
@@ -847,20 +945,20 @@ impl EhashMeltPayment {
                     .fail_melt(&record.quote_id, "never dispatched")
                     .await
                 {
-                    Ok(_) => Self::response(quote_id, MeltQuoteState::Failed, None, 0),
+                    Ok(_) => Self::response(quote_id, unit, MeltQuoteState::Failed, None, 0),
                     Err(e) => {
                         error!(quote_id = %quote_id, error = %e, "Failed to release undispatched melt");
-                        Self::response(quote_id, MeltQuoteState::Unknown, None, 0)
+                        Self::response(quote_id, unit, MeltQuoteState::Unknown, None, 0)
                     }
                 }
             }
             MeltRedemptionState::Dispatching | MeltRedemptionState::Pending => {
                 let Some(ln) = self.ln_backend.read().await.clone() else {
-                    return Self::response(quote_id, MeltQuoteState::Unknown, None, 0);
+                    return Self::response(quote_id, unit, MeltQuoteState::Unknown, None, 0);
                 };
                 let Some(hash) = record.payment_hash else {
                     error!(quote_id = %quote_id, "Dispatched melt has no payment hash");
-                    return Self::response(quote_id, MeltQuoteState::Unknown, None, 0);
+                    return Self::response(quote_id, unit, MeltQuoteState::Unknown, None, 0);
                 };
                 match ln
                     .check_outgoing_payment(&PaymentIdentifier::PaymentHash(hash))
@@ -871,6 +969,7 @@ impl EhashMeltPayment {
                         self.apply_ln_status(
                             manager,
                             quote_id,
+                            unit,
                             record.ehash_amount,
                             resp.status,
                             resp.payment_proof,
@@ -881,7 +980,7 @@ impl EhashMeltPayment {
                         // Not-found is not proof of failure: LDK can lose its
                         // payment-store write after the payment was accepted.
                         warn!(quote_id = %quote_id, error = %e, "LN payment status unavailable");
-                        Self::response(quote_id, MeltQuoteState::Unknown, None, 0)
+                        Self::response(quote_id, unit, MeltQuoteState::Unknown, None, 0)
                     }
                 }
             }
@@ -894,7 +993,7 @@ mod tests {
     use super::*;
     use crate::keyset::state::KeysetLifecycle;
     use crate::keyset::{KeysetLifecycleConfig, KeysetStore, MeltReserveOutcome};
-    use crate::mint::cdk_mint::EHASH_PAYMENT_METHOD;
+    use crate::mint::cdk_mint::{tranche_unit, EHASH_PAYMENT_METHOD};
     use cdk_common::payment::{CustomOutgoingPaymentOptions, OutgoingPaymentOptions};
 
     fn test_config() -> KeysetLifecycleConfig {
@@ -987,7 +1086,7 @@ mod tests {
             crate::config::default_tranches(),
         ));
         let payment = EhashMeltPayment::new(manager);
-        let unit = ehash_unit();
+        let unit = tranche_unit(0);
 
         // 500 ehash × 0.001 = 0.5 → 0 sats, below 1000 minimum
         let result = payment
@@ -1023,7 +1122,7 @@ mod tests {
             crate::config::default_tranches(),
         ));
         let payment = EhashMeltPayment::new(manager);
-        let unit = ehash_unit();
+        let unit = tranche_unit(0);
 
         // Any amount × 0.0 = 0 sats → below min_melt_sats=1000
         let result = payment
@@ -1255,7 +1354,7 @@ mod tests {
 
         async fn melt(&self, q: &cdk_common::QuoteId, bolt11: Option<&str>) -> MakePaymentResponse {
             self.payment
-                .make_payment(&ehash_unit(), bolt11_melt_opts(q, KS, EHASH, bolt11))
+                .make_payment(&tranche_unit(0), bolt11_melt_opts(q, KS, EHASH, bolt11))
                 .await
                 .expect("make_payment must not error once the request parses")
         }
@@ -1288,7 +1387,7 @@ mod tests {
         let quote = fx
             .payment
             .get_payment_quote(
-                &ehash_unit(),
+                &tranche_unit(0),
                 bolt11_melt_opts(&q, KS, EHASH, Some(&invoice(SATS, 1))),
             )
             .await
@@ -1319,7 +1418,7 @@ mod tests {
 
         let resp = fx.melt(&q, Some(&invoice(SATS, 1))).await;
         assert_eq!(resp.status, MeltQuoteState::Paid);
-        assert_eq!(resp.total_spent, Amount::new(EHASH, ehash_unit()));
+        assert_eq!(resp.total_spent, Amount::new(EHASH, tranche_unit(0)));
         assert_eq!(
             resp.payment_lookup_id,
             PaymentIdentifier::QuoteId(q.clone())
@@ -1397,7 +1496,7 @@ mod tests {
         ln.set_check(Some(Scripted::Status(MeltQuoteState::Paid)));
         let check = fx.check(&q).await;
         assert_eq!(check.status, MeltQuoteState::Paid);
-        assert_eq!(check.total_spent, Amount::new(EHASH, ehash_unit()));
+        assert_eq!(check.total_spent, Amount::new(EHASH, tranche_unit(0)));
         assert_eq!(check.payment_proof.as_deref(), Some(PREIMAGE));
         assert_eq!(fx.remaining().await, AVAILABLE - SATS);
         assert_eq!(fx.record_state(&q).await, MeltRedemptionState::Paid);
@@ -1426,9 +1525,13 @@ mod tests {
             q: &cdk_common::QuoteId,
             what: &str,
         ) {
-            let resp = fx.payment.make_payment(&ehash_unit(), opts).await.unwrap();
+            let resp = fx
+                .payment
+                .make_payment(&tranche_unit(0), opts)
+                .await
+                .unwrap();
             assert_eq!(resp.status, MeltQuoteState::Failed, "{what}");
-            assert_eq!(resp.total_spent, Amount::new(0, ehash_unit()), "{what}");
+            assert_eq!(resp.total_spent, Amount::new(0, tranche_unit(0)), "{what}");
             assert_eq!(
                 fx.remaining().await,
                 AVAILABLE,
@@ -1535,6 +1638,43 @@ mod tests {
         assert_eq!(again.payment_proof.as_deref(), Some(PREIMAGE));
         assert_eq!(ln.pay_calls(), 1);
         assert_eq!(fx.remaining().await, AVAILABLE - SATS);
+    }
+
+    #[tokio::test]
+    async fn melt_in_another_unit_is_refused() {
+        // KS is in unit ehash-t0 (the lifecycle default). A quote or a
+        // payment in any other ehash unit must not debit it.
+        let ln = MockLn::new(Scripted::Status(MeltQuoteState::Paid));
+        let fx = Fixture::new(Some(ln.clone())).await;
+        let bolt11 = invoice(SATS, 1);
+        for unit in [tranche_unit(1), legacy_unit()] {
+            let quote = fx
+                .payment
+                .get_payment_quote(&unit, melt_opts(KS, EHASH))
+                .await;
+            assert!(
+                matches!(&quote, Err(PaymentError::Custom(m)) if m.contains("not the quote unit")),
+                "{unit}: {quote:?}"
+            );
+
+            let q = cdk_common::QuoteId::new();
+            let paid = fx
+                .payment
+                .make_payment(&unit, bolt11_melt_opts(&q, KS, EHASH, Some(&bolt11)))
+                .await;
+            assert!(
+                !matches!(&paid, Ok(r) if r.status == MeltQuoteState::Paid),
+                "{unit}: {paid:?}"
+            );
+        }
+        assert_eq!(ln.pay_calls(), 0);
+        assert_eq!(fx.remaining().await, AVAILABLE);
+
+        let quote = fx
+            .payment
+            .get_payment_quote(&tranche_unit(0), melt_opts(KS, EHASH))
+            .await;
+        assert!(quote.is_ok(), "{quote:?}");
     }
 
     #[tokio::test]
@@ -1656,7 +1796,7 @@ mod tests {
                 mint_seed: None,
             };
             let mint =
-                crate::mint::cdk_mint::EhashCdkMint::new(config, dir.join("mint.db"), [3u8; 32])
+                crate::mint::cdk_mint::EhashCdkMint::new(config, 1, dir.join("mint.db"), [3u8; 32])
                     .await
                     .unwrap();
             let keyset_id = mint
@@ -1664,7 +1804,7 @@ mod tests {
                 .keysets()
                 .keysets
                 .iter()
-                .find(|k| k.unit == ehash_unit() && k.active)
+                .find(|k| k.unit == tranche_unit(0) && k.active)
                 .unwrap()
                 .id;
 
@@ -1745,7 +1885,7 @@ mod tests {
                     cdk_common::nut05::MeltQuoteCustomRequest {
                         method: EHASH_PAYMENT_METHOD.to_string(),
                         request: request.to_string(),
-                        unit: ehash_unit(),
+                        unit: tranche_unit(0),
                         amount: None,
                         extra: serde_json::Value::Null,
                     },
@@ -1955,7 +2095,7 @@ mod tests {
                 cdk_common::nut05::MeltQuoteCustomRequest {
                     method: EHASH_PAYMENT_METHOD.to_string(),
                     request: request.to_string(),
-                    unit: ehash_unit(),
+                    unit: tranche_unit(0),
                     amount: None,
                     extra: serde_json::Value::Null,
                 },

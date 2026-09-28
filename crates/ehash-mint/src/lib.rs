@@ -92,8 +92,8 @@ pub use ldk::{Bolt12OfferInfo, Bolt12State};
 pub use mint::epoch::{EpochFlush, ShareEpochAccumulator};
 use mint::quote::ShareAccepted;
 pub use mint::{
-    calculate_ehash_amount, ehash_unit, EhashCdkMint, QuoteManager, QuoteRecord, TrancheIssuance,
-    EHASH_PAYMENT_METHOD,
+    calculate_ehash_amount, is_ehash_unit, legacy_unit, tranche_unit, EhashCdkMint, QuoteManager,
+    QuoteRecord, TrancheIssuance, UnitKind, EHASH_PAYMENT_METHOD,
 };
 pub use sv2::{BlockFoundEvent, NoiseSv2Listener, ShareReport, Sv2Listener};
 
@@ -227,9 +227,19 @@ impl EhashMintDaemon {
                 crate::Error::InvalidConfig(format!("Failed to derive mint seed: {}", e))
             })?;
 
+        // Tranche units are a pure function of the tranche index, so a config
+        // that drops a tranche still in use would strand its keysets.
+        self.keyset_manager
+            .validate_tranche_config()
+            .await
+            .map_err(|e| crate::Error::InvalidConfig(e.to_string()))?;
+
+        // One unit per tranche (`ehash-t{i}`), plus the melt-only legacy `ehash`.
+        let tranche_count = self.keyset_manager.tranches().len().max(1);
         let cdk_mint = Arc::new(
             EhashCdkMint::new(
                 self.settings.mint.clone(),
+                tranche_count,
                 self.settings.database.path.clone(),
                 seed,
             )
@@ -249,38 +259,66 @@ impl EhashMintDaemon {
         // Connect the CDK mint to the QuoteManager for share processing
         self.quote_manager.set_cdk_mint(Arc::clone(&cdk_mint)).await;
 
-        // Set up the keyset rotate callback before initialization so all tranches can rotate.
+        // The lifecycle gates inputs (Expired keysets, the swap guard) and CDK's
+        // signed supply is the payout basis.
+        cdk_mint.set_lifecycle_store(Arc::clone(self.keyset_manager.store()));
+        self.keyset_manager
+            .set_supply_source(Arc::clone(&cdk_mint) as Arc<dyn keyset::SupplySource>)
+            .await;
+
+        // Each tranche rotates its own unit; CDK deactivates only that unit's
+        // previous keyset.
         let cdk_mint_for_rotate = Arc::clone(&cdk_mint);
-        let rotate_callback: keyset::RotateCallback = Box::new(move || {
+        let rotate_callback: keyset::RotateCallback = Box::new(move |tranche_index| {
             let cdk_mint = Arc::clone(&cdk_mint_for_rotate);
-            Box::pin(async move { cdk_mint.rotate_keyset().await.map_err(|e| e.to_string()) })
+            Box::pin(async move {
+                cdk_mint
+                    .rotate_keyset(mint::cdk_mint::tranche_unit(tranche_index), None)
+                    .await
+                    .map_err(|e| e.to_string())
+            })
         });
         self.keyset_manager
             .set_rotate_callback(rotate_callback)
             .await;
         info!("Keyset rotate callback configured");
 
-        // Initialize keyset lifecycle — one active keyset per tranche.
-        // The first CDK keyset is used for tranche 0; additional tranches rotate new ones.
-        let active_keysets = cdk_mint.mint().get_active_keysets();
-        if let Some(keyset_id) = active_keysets.values().next() {
-            let keyset_id_str = keyset_id.to_string();
-            if let Err(e) = self
-                .keyset_manager
-                .initialize_active_keysets(keyset_id_str.clone())
-                .await
-            {
-                warn!(keyset_id = %keyset_id_str, error = %e, "Failed to initialize keyset lifecycles");
-            } else {
-                info!(keyset_id = %keyset_id_str, "Keyset lifecycles initialized (one per tranche)");
-
-                // Re-activate all tranche keyset IDs in CDK's database.
-                let all_active = self.keyset_manager.store().get_all_active().await;
-                let keyset_ids: Vec<String> =
-                    all_active.iter().map(|lc| lc.keyset_id.clone()).collect();
-                if let Err(e) = cdk_mint.activate_all_keysets(&keyset_ids).await {
-                    warn!(error = %e, "Failed to re-activate tranche keysets in CDK");
-                }
+        // Retire the legacy `ehash` keysets (once), then make every tranche's
+        // Active lifecycle row match CDK's active keyset of its unit, then
+        // tombstone the legacy unit so nothing more is signed in it.
+        match self.keyset_manager.migrate_legacy_units().await {
+            Ok(Some(rows)) => info!(count = rows.len(), "Legacy ehash unit migration complete"),
+            Ok(None) => debug!("Legacy ehash unit migration already done"),
+            Err(e) => {
+                return Err(crate::Error::InvalidConfig(format!(
+                    "legacy unit migration failed: {e}"
+                )))
+            }
+        }
+        let cdk_active: std::collections::HashMap<usize, String> = (0..tranche_count)
+            .filter_map(|i| {
+                cdk_mint
+                    .active_keyset_for_unit(&mint::cdk_mint::tranche_unit(i))
+                    .map(|id| (i, id))
+            })
+            .collect();
+        match self.keyset_manager.reconcile_units(&cdk_active).await {
+            Ok(adopted) => info!(adopted = adopted.len(), "Tranche units reconciled with the lifecycle"),
+            Err(e) => {
+                return Err(crate::Error::InvalidConfig(format!(
+                    "tranche unit reconciliation failed: {e}"
+                )))
+            }
+        }
+        match cdk_mint.tombstone_legacy_unit().await {
+            Ok(Some(id)) => info!(keyset_id = %id, "Legacy ehash unit tombstoned"),
+            Ok(None) => debug!("Legacy ehash unit already tombstoned"),
+            // Without the tombstone the legacy unit could still sign swap
+            // outputs, letting proofs move between legacy tranche cohorts.
+            Err(e) => {
+                return Err(crate::Error::InvalidConfig(format!(
+                    "failed to tombstone the legacy ehash unit: {e}"
+                )))
             }
         }
 
