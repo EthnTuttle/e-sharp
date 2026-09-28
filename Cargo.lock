@@ -3504,7 +3504,6 @@ dependencies = [
  "ldk-node",
  "minreq",
  "noise_sv2",
- "percent-encoding",
  "rand 0.8.5",
  "rusqlite",
  "secp256k1 0.28.2",

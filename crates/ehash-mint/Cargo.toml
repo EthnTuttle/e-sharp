@@ -31,8 +31,6 @@ cdk-axum = { workspace = true }
 cdk-signatory = { workspace = true }
 cdk-sqlite = { workspace = true }
 cdk-ldk-node = { workspace = true }
-# Decode request paths the way axum's Path extractor does
-percent-encoding = "2"
 
 # Async runtime
 tokio = { workspace = true }
