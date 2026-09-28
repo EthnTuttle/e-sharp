@@ -344,6 +344,34 @@ pub async fn raw_swap(
     Ok((status, json))
 }
 
+/// POST /v1/melt/ehash for `quote` with `inputs` and blank NUT-08 change
+/// outputs worth `change` on `change_keyset`. Returns the HTTP status and the
+/// JSON body.
+pub async fn raw_melt_with_change(
+    mint_url: &str,
+    quote: &str,
+    inputs: &[StoredProof],
+    change_keyset: &str,
+    change: u64,
+) -> Result<(u16, serde_json::Value)> {
+    let outputs = cashu::nuts::nut00::PreMintSecrets::blank(
+        change_keyset.parse()?,
+        cashu::Amount::from(change),
+    )?
+    .blinded_messages();
+    let inputs: Vec<ProofForMelt> = inputs.iter().map(ehash_cli::stored_proof_to_melt).collect();
+    let body = serde_json::json!({ "quote": quote, "inputs": inputs, "outputs": outputs });
+
+    let resp = reqwest::Client::new()
+        .post(format!("{mint_url}/v1/melt/ehash"))
+        .json(&body)
+        .send()
+        .await?;
+    let status = resp.status().as_u16();
+    let json = resp.json().await.unwrap_or(serde_json::Value::Null);
+    Ok((status, json))
+}
+
 /// Lightning backend that pays every bolt11 invoice at once.
 struct PayingLn;
 

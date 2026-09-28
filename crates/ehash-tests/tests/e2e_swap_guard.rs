@@ -6,8 +6,10 @@
 //! 2. A swap of those proofs is refused with code 12002
 //! 3. An exact send of the same proofs works (no swap), and the receiver
 //!    stores them unswapped
-//! 4. The receiver melts them
-//! 5. A swap on the new Active keyset still goes through
+//! 4. A melt of part of them with NUT-08 change on the Active keyset is
+//!    refused, so melt change cannot move proofs into the next cohort
+//! 5. The receiver melts them
+//! 6. A swap on the new Active keyset still goes through
 //!
 //! Run with:
 //! cargo test -p ehash-tests --test e2e_swap_guard -- --nocapture
@@ -18,7 +20,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{invoice, raw_swap, Boot, TestMint};
+use common::{invoice, raw_melt_with_change, raw_swap, Boot, TestMint};
 use ehash_cli::mint::token_store_path;
 use ehash_cli::{stored_proof_to_melt, MintClient, MintRedeemer, TokenStore};
 use ehash_tests::helpers::{init_tracing, mint_all_quotes, test_wallet};
@@ -113,7 +115,33 @@ async fn e2e_swap_guard_melting_keyset() -> anyhow::Result<()> {
         kept.sort();
         assert_eq!(sent, kept, "non-active proofs are stored unswapped");
 
-        // Phase 5: the receiver melts them.
+        // Phase 5: melting part of them with change on the Active keyset is
+        // refused, and the proofs stay spendable.
+        let part = CREDIT / 2;
+        let preview = client.melt_preview(&old_keyset, part).await?;
+        assert!(preview.allowed, "melt refused: {:?}", preview.reason);
+        let quote = client
+            .create_melt_quote(&old_keyset, part, &invoice(preview.sat_amount, 2))
+            .await?;
+        let (status, body) = raw_melt_with_change(
+            &mint.url,
+            &quote.quote,
+            &received_store.proofs,
+            &new_active,
+            CREDIT - part,
+        )
+        .await?;
+        info!(status, %body, "melt with change of Melting proofs");
+        assert_ne!(status, 200, "melt with change must be refused: {body}");
+        let lifecycle = client
+            .get_keysets_lifecycle()
+            .await?
+            .into_iter()
+            .find(|k| k.keyset_id == old_keyset)
+            .expect("old keyset listed");
+        assert_eq!(lifecycle.redeemed_ehash, 0, "nothing was melted");
+
+        // Phase 6: the receiver melts them.
         let preview = client.melt_preview(&old_keyset, CREDIT).await?;
         assert!(preview.allowed, "melt refused: {:?}", preview.reason);
         assert_eq!(
@@ -140,7 +168,7 @@ async fn e2e_swap_guard_melting_keyset() -> anyhow::Result<()> {
             .redeemed_ehash;
         assert_eq!(redeemed, CREDIT);
 
-        // Phase 6: the guard lets swaps on the Active keyset through.
+        // Phase 7: the guard lets swaps on the Active keyset through.
         mint.credit(&wallet, 0, 64, "guard-b").await?;
         let (fresh, _) = mint_all_quotes(&mint.url, &wallet).await?;
         assert!(fresh.proofs.iter().all(|p| p.keyset_id == new_active));
