@@ -368,3 +368,63 @@ Open issues:
   against the mint once. Until then it finds nothing to harvest.
 - Mobile and GUI receive and harvest of tranche-unit tokens are
   Stage C.
+
+## Stage C implementation notes
+
+Mobile (`ehash-mobile-core`) has its own copy of the unit rules in
+`src/units.rs` (`KeysetDirectory`, `LocalUnitBalance`), built from the
+mint's iroh `get_keysets`. It does not depend on ehash-cli, which pulls
+in reqwest. The rules match ehash-cli: "active" means CDK-active, a
+tranche unit, and not expired.
+
+- `swap_pending_proofs` groups unswapped proofs by keyset and swaps
+  only groups on their unit's active keyset. Each group is swapped onto
+  that same keyset under its own journal entry. Other proofs keep
+  `swapped=false` and are reported in the new `SwapResult.skipped_count`
+  and `skipped_amount`.
+- `TrancheBalance` gains `unit` and `keyset_id`, and `TokenBalance`
+  gains `units` (the tranches summed per unit). `mint_get_balance` now
+  deserializes `ehash_iroh::TokenBalance` and converts it.
+- New export `get_local_unit_balances(mint_node_id, store_path)`: the
+  local balance per unit, with the amount on the active keyset and the
+  amount still unswapped.
+- `ehash-mobile-protocol`: `unit` on `TrancheBalance` and
+  `PushEvent::NewTokens`, with a serde default.
+- Android: `OfflineCache` stores the new fields. It reads older caches
+  that lack them. The swap log reports skipped proofs. The Android build
+  was not run.
+
+hashboard (`ehash-gui`): the new `wallet::tranche` model holds the local
+balance per unit, with tier label, per-state split, a summary state and
+`estimated_sats`. The wallet section shows it as a grid. `handle_melt`
+checks that the keyset is Melting, that it is in an ehash unit, and
+that the unit on its lifecycle row matches the unit in the mint's
+keyset list. It quotes in that unit and requires an exact selection.
+
+Deviations:
+
+- `import_token` still works offline and stores every proof unswapped.
+  Whether a proof can be swapped is decided in `swap_pending_proofs`,
+  which has a mint connection. `import_token` now returns the token's
+  unit in `ImportResult.unit` and refuses tokens in non-ehash units
+  (e.g. `sat`).
+- The swap helper's `rpc_call` now unwraps the mint's `{"result": ...}`
+  envelope. Before, `get_keysets` and `get_keyset_keys` never parsed
+  against a real mint, so the background swap always failed. This bug
+  predates the tranche units.
+- hashboard has no send or receive, so the Stage B send and receive
+  rules have nothing to apply to there. Its melt command
+  (`WalletCommand::ExecuteMelt`) is also not wired to any UI yet.
+- hashboard did not build on this branch: `Secp256k1::new()` needs the
+  `alloc` feature, which nothing enabled after the fork bump. The fix is
+  a one-line feature flag in `crates/ehash-gui/Cargo.toml`.
+
+Open issues:
+
+- Received proofs off the active keyset stay spendable by the sender,
+  on mobile as in the CLI. Mobile does not run a NUT-07 check on them.
+- The mobile wallet cannot melt: `execute_melt` over iroh takes no
+  proofs, and the mint's iroh `create_melt_quote` is a stub (see the
+  Stage B notes).
+- The Android UI still shows one card per keyset (`tranches`). It does
+  not use `TokenBalance.units` or `get_local_unit_balances` yet.
