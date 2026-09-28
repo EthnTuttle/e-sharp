@@ -314,6 +314,10 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
                 if (swap.swappedCount > 0u) {
                     Log.i(TAG, "Swapped ${swap.swappedCount} proofs (${swap.totalAmount} ehash)")
                 }
+                if (swap.skippedCount > 0u) {
+                    // Not on their unit's active keyset: the mint will not swap them.
+                    Log.w(TAG, "Left ${swap.skippedCount} proofs (${swap.skippedAmount} ehash) unswapped")
+                }
             } else {
                 Log.w(TAG, "Background swap failed: ${result.exceptionOrNull()?.message}")
             }

@@ -131,9 +131,10 @@ impl MintConnection {
             .get("result")
             .cloned()
             .unwrap_or(response.clone());
-        serde_json::from_value(result).map_err(|e| {
+        let balance: ehash_iroh::TokenBalance = serde_json::from_value(result).map_err(|e| {
             Error::Serialization(format!("Failed to deserialize TokenBalance: {e}"))
-        })
+        })?;
+        Ok(balance.into())
     }
 
     /// Query keyset states from the mint.

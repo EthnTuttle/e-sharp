@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import com.pioneerhash.ehash.core.KeysetStateInfo
 import com.pioneerhash.ehash.core.TokenBalance
 import com.pioneerhash.ehash.core.TrancheBalance
+import com.pioneerhash.ehash.core.UnitBalance
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -36,12 +37,25 @@ class OfflineCache(context: Context) {
             for (t in balance.tranches) {
                 tranchesArray.put(JSONObject().apply {
                     put("trancheIndex", t.trancheIndex.toInt())
+                    put("unit", t.unit)
+                    put("keysetId", t.keysetId)
                     put("ehash", t.ehash.toLong())
                     put("keysetState", serializeKeysetState(t.keysetState))
                     put("estimatedSats", t.estimatedSats.toLong())
                 })
             }
             put("tranches", tranchesArray)
+            val unitsArray = JSONArray()
+            for (u in balance.units) {
+                unitsArray.put(JSONObject().apply {
+                    put("unit", u.unit)
+                    u.trancheIndex?.let { put("trancheIndex", it.toInt()) }
+                    put("ehash", u.ehash.toLong())
+                    put("estimatedSats", u.estimatedSats.toLong())
+                    put("meltingKeysets", u.meltingKeysets.toInt())
+                })
+            }
+            put("units", unitsArray)
         }
         prefs.edit().putString(KEY_CACHED_BALANCE, json.toString()).apply()
     }
@@ -58,15 +72,30 @@ class OfflineCache(context: Context) {
                 val t = tranchesArray.getJSONObject(i)
                 TrancheBalance(
                     trancheIndex = t.getInt("trancheIndex").toUInt(),
+                    unit = t.optString("unit", ""),
+                    keysetId = t.optString("keysetId", ""),
                     ehash = t.getLong("ehash").toULong(),
                     keysetState = deserializeKeysetState(t.getString("keysetState")),
                     estimatedSats = t.getLong("estimatedSats").toULong(),
+                )
+            }
+            // Caches written before per-unit balances have no "units".
+            val unitsArray = json.optJSONArray("units") ?: JSONArray()
+            val units = (0 until unitsArray.length()).map { i ->
+                val u = unitsArray.getJSONObject(i)
+                UnitBalance(
+                    unit = u.getString("unit"),
+                    trancheIndex = if (u.has("trancheIndex")) u.getInt("trancheIndex").toUInt() else null,
+                    ehash = u.getLong("ehash").toULong(),
+                    estimatedSats = u.getLong("estimatedSats").toULong(),
+                    meltingKeysets = u.optInt("meltingKeysets", 0).toUInt(),
                 )
             }
             TokenBalance(
                 totalEhash = json.getLong("totalEhash").toULong(),
                 tranches = tranches,
                 estimatedSats = json.getLong("estimatedSats").toULong(),
+                units = units,
             )
         } catch (_: Exception) {
             null

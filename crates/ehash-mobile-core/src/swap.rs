@@ -17,11 +17,12 @@ use cashu::nuts::nut09::{RestoreRequest, RestoreResponse};
 use cashu::secret::Secret;
 use cashu::{Amount, PublicKey, SecretKey};
 use tokio::io::AsyncBufReadExt;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::error::Error;
 use crate::mint_connection::MintConnection;
 use crate::proof_store::{now_secs, PendingOutput, PendingSwap, ProofStore, StoredProof};
+use crate::units::{KeysetDirectory, LocalUnitBalance};
 
 /// Result of swapping pending proofs.
 #[derive(Debug, Clone, uniffi::Record)]
@@ -30,12 +31,32 @@ pub struct SwapResult {
     pub swapped_count: u32,
     /// Total amount of ehash swapped.
     pub total_amount: u64,
+    /// Unswapped proofs left as they are because they are not on their
+    /// unit's active keyset (the mint refuses to swap them), or their
+    /// keyset is unknown to the mint.
+    pub skipped_count: u32,
+    /// Total amount of the skipped proofs.
+    pub skipped_amount: u64,
 }
 
-/// Swap all unswapped proofs at the mint for fresh signatures.
+impl SwapResult {
+    fn empty() -> Self {
+        Self {
+            swapped_count: 0,
+            total_amount: 0,
+            skipped_count: 0,
+            skipped_amount: 0,
+        }
+    }
+}
+
+/// Swap unswapped proofs at the mint for fresh signatures.
 ///
 /// This prevents double-spend by exchanging harvested proofs for new ones
-/// that only the mobile wallet knows the secrets to.
+/// that only the mobile wallet knows the secrets to. Each tranche unit is
+/// swapped separately, onto its own active keyset. Proofs off their unit's
+/// active keyset (an older cohort, or the legacy `ehash` unit) cannot be
+/// swapped and stay unswapped; they are reported in `skipped_*`.
 #[uniffi::export]
 pub fn swap_pending_proofs(mint_node_id: String, store_path: String) -> Result<SwapResult, Error> {
     crate::android_init::runtime().block_on(swap_pending_proofs_inner(mint_node_id, store_path))
@@ -49,10 +70,7 @@ async fn swap_pending_proofs_inner(
     let store = ProofStore::load(&path)?;
 
     if store.pending_swaps.is_empty() && store.proofs.iter().all(|p| p.swapped) {
-        return Ok(SwapResult {
-            swapped_count: 0,
-            total_amount: 0,
-        });
+        return Ok(SwapResult::empty());
     }
 
     // Connect to mint
@@ -77,28 +95,72 @@ async fn swap_pending_proofs_inner(
         .collect();
 
     if unswapped.is_empty() {
-        return Ok(SwapResult {
-            swapped_count: 0,
-            total_amount: 0,
-        });
+        return Ok(SwapResult::empty());
     }
 
-    let total_amount: u64 = unswapped.iter().map(|p| p.amount).sum();
-    let proof_count = unswapped.len();
+    let directory = get_keyset_directory(&conn).await?;
+    let (groups, skipped) = plan_swaps(&directory, &unswapped);
 
+    let mut result = SwapResult::empty();
+    result.skipped_count = skipped.len() as u32;
+    result.skipped_amount = skipped.iter().map(|p| p.amount).sum();
+    if !skipped.is_empty() {
+        warn!(
+            "Leaving {} proofs ({} ehash) unswapped: not on their unit's active keyset",
+            result.skipped_count, result.skipped_amount
+        );
+    }
+
+    for (keyset_id, proofs) in groups {
+        let amount = swap_group(&conn, &path, keyset_id, &proofs).await?;
+        result.swapped_count += proofs.len() as u32;
+        result.total_amount += amount;
+    }
+    Ok(result)
+}
+
+/// Splits unswapped proofs into swappable groups, keyed by keyset (each is
+/// the active keyset of its unit, so it is also the output keyset), and the
+/// proofs that cannot be swapped.
+fn plan_swaps<'a>(
+    directory: &KeysetDirectory,
+    unswapped: &[&'a StoredProof],
+) -> (
+    BTreeMap<KeysetId, Vec<&'a StoredProof>>,
+    Vec<&'a StoredProof>,
+) {
+    let mut groups: BTreeMap<KeysetId, Vec<&StoredProof>> = BTreeMap::new();
+    let mut skipped = Vec::new();
+    for &p in unswapped {
+        match KeysetId::from_str(&p.keyset_id) {
+            Ok(id) if directory.is_swappable(&p.keyset_id) => groups.entry(id).or_default().push(p),
+            _ => skipped.push(p),
+        }
+    }
+    (groups, skipped)
+}
+
+/// Swaps one group of proofs on `keyset_id` for fresh outputs on the same
+/// keyset. Returns the amount swapped.
+async fn swap_group(
+    conn: &MintConnection,
+    path: &PathBuf,
+    keyset_id: KeysetId,
+    group: &[&StoredProof],
+) -> Result<u64, Error> {
+    let total_amount: u64 = group.iter().map(|p| p.amount).sum();
     info!(
-        "Swapping {} unswapped proofs totaling {} ehash",
-        proof_count, total_amount
+        "Swapping {} unswapped proofs totaling {} ehash on keyset {}",
+        group.len(),
+        total_amount,
+        keyset_id
     );
 
-    // Get active keyset ID from mint
-    let keyset_id = get_active_keyset_id(&conn).await?;
-
     // Get keys for this keyset
-    let keys = get_keyset_keys(&conn, &keyset_id).await?;
+    let keys = get_keyset_keys(conn, &keyset_id).await?;
 
     // Convert stored proofs to cashu Proof objects
-    let input_proofs: Vec<Proof> = unswapped
+    let input_proofs: Vec<Proof> = group
         .iter()
         .map(|sp| stored_proof_to_cashu(sp))
         .collect::<Result<Vec<_>, _>>()?;
@@ -117,17 +179,17 @@ async fn swap_pending_proofs_inner(
     );
 
     // Determine mint_url from old proofs (they all came from same mint)
-    let mint_url = unswapped
+    let mint_url = group
         .first()
         .map(|p| p.mint_url.clone())
         .unwrap_or_default();
-    let old_secrets: Vec<String> = unswapped.iter().map(|p| p.secret.clone()).collect();
+    let old_secrets: Vec<String> = group.iter().map(|p| p.secret.clone()).collect();
 
     // Journal the outputs before sending: once the mint signs, the inputs
     // are spent and the fresh proofs only exist in these secrets.
     let pending = PendingSwap::new(&mint_url, old_secrets.clone(), &pre_mint);
     let pending_id = pending.id.clone();
-    ProofStore::with_locked(&path, |store| {
+    ProofStore::with_locked(path, |store| {
         store.pending_swaps.push(pending);
         Ok(())
     })?;
@@ -137,13 +199,13 @@ async fn swap_pending_proofs_inner(
     let request_json = serde_json::to_value(&request)
         .map_err(|e| Error::Serialization(format!("Failed to serialize swap request: {e}")))?;
 
-    let response = match rpc_swap(&conn, request_json).await {
+    let response = match rpc_swap(conn, request_json).await {
         Ok(r) => r,
         Err(e) => {
             // A rejection means nothing was signed; anything else (lost
             // connection) may have been, so the entry is kept for recovery.
             if is_mint_rejection(&e) {
-                drop_pending_swap(&path, &pending_id)?;
+                drop_pending_swap(path, &pending_id)?;
             }
             return Err(e);
         }
@@ -172,12 +234,9 @@ async fn swap_pending_proofs_inner(
 
     // Store the fresh proofs, drop the spent ones and clear the journal
     // entry in one locked write.
-    commit_swap(&path, &pending_id, &fresh_proofs, &mint_url, &old_secrets)?;
+    commit_swap(path, &pending_id, &fresh_proofs, &mint_url, &old_secrets)?;
 
-    Ok(SwapResult {
-        swapped_count: proof_count as u32,
-        total_amount,
-    })
+    Ok(total_amount)
 }
 
 /// Whether an error is a definite rejection from the mint (see `rpc_call`),
@@ -344,33 +403,27 @@ impl PendingSwap {
     }
 }
 
-/// Get the active ehash keyset ID from the mint.
-async fn get_active_keyset_id(conn: &MintConnection) -> Result<KeysetId, Error> {
+/// Fetch the keyset-to-unit map from the mint.
+pub(crate) async fn get_keyset_directory(conn: &MintConnection) -> Result<KeysetDirectory, Error> {
     let response = rpc_call(conn, "get_keysets", serde_json::json!({})).await?;
+    KeysetDirectory::from_json(response)
+}
 
-    let keysets = response
-        .get("keysets")
-        .and_then(|k| k.as_array())
-        .ok_or_else(|| Error::Daemon("Missing 'keysets' in response".to_string()))?;
-
-    for keyset in keysets {
-        let unit = keyset.get("unit").and_then(|u| u.as_str()).unwrap_or("");
-        let active = keyset
-            .get("active")
-            .and_then(|a| a.as_bool())
-            .unwrap_or(false);
-        if unit == "ehash" && active {
-            let id_str = keyset
-                .get("id")
-                .and_then(|i| i.as_str())
-                .ok_or_else(|| Error::Daemon("Keyset missing 'id' field".to_string()))?;
-            return id_str
-                .parse()
-                .map_err(|e| Error::Daemon(format!("Invalid keyset ID: {e}")));
-        }
-    }
-
-    Err(Error::Daemon("No active ehash keyset found".to_string()))
+/// Local balance per unit (`ehash-t{i}`, legacy `ehash`, or `unknown` for
+/// keysets the mint does not list), with how much sits on each unit's
+/// active keyset and how much is still unswapped.
+#[uniffi::export]
+pub fn get_local_unit_balances(
+    mint_node_id: String,
+    store_path: String,
+) -> Result<Vec<LocalUnitBalance>, Error> {
+    crate::android_init::runtime().block_on(async {
+        let store = ProofStore::load(&PathBuf::from(&store_path))?;
+        let mut conn = MintConnection::new(mint_node_id);
+        conn.connect().await?;
+        let directory = get_keyset_directory(&conn).await?;
+        Ok(directory.unit_balances(&store.proofs))
+    })
 }
 
 /// Get keys for a specific keyset from the mint.
@@ -499,7 +552,8 @@ async fn rpc_call(
         return Err(Error::Daemon(format!("Mint RPC error: {}", err)));
     }
 
-    Ok(response)
+    // The mint wraps successful replies as {"result": ...}.
+    Ok(response.get("result").cloned().unwrap_or(response))
 }
 
 /// Convert a StoredProof to a cashu Proof.
@@ -582,6 +636,50 @@ mod tests {
         assert!(store.pending_swaps.is_empty());
         assert_eq!(store.balance(), 21);
         assert_eq!(store.unswapped_balance(), 0);
+    }
+
+    #[test]
+    fn only_active_keyset_proofs_are_swapped() {
+        let active = KeysetId::from_bytes(&[0, 1, 0, 0, 0, 0, 0, 1]).unwrap();
+        let melting = KeysetId::from_bytes(&[0, 2, 0, 0, 0, 0, 0, 2]).unwrap();
+        let other_unit = KeysetId::from_bytes(&[0, 3, 0, 0, 0, 0, 0, 3]).unwrap();
+        let legacy = KeysetId::from_bytes(&[0, 4, 0, 0, 0, 0, 0, 4]).unwrap();
+        let ks = |id: KeysetId, unit: &str, active: bool| serde_json::json!({"id": id.to_string(), "unit": unit, "active": active, "input_fee_ppk": 0});
+        let directory = KeysetDirectory::from_json(serde_json::json!({
+            "keysets": [
+                ks(active, "ehash-t0", true),
+                ks(melting, "ehash-t0", false),
+                ks(other_unit, "ehash-t1", true),
+                ks(legacy, "ehash", false),
+            ]
+        }))
+        .unwrap();
+        let proof = |id: &str, amount: u64| StoredProof {
+            amount,
+            keyset_id: id.to_string(),
+            secret: format!("{id}-{amount}"),
+            c: "c".into(),
+            mint_url: "m".into(),
+            swapped: false,
+        };
+        let proofs = [
+            proof(&active.to_string(), 1),
+            proof(&active.to_string(), 2),
+            proof(&melting.to_string(), 4),
+            proof(&other_unit.to_string(), 8),
+            proof(&legacy.to_string(), 16),
+            proof("not-a-keyset", 32),
+        ];
+        let refs: Vec<&StoredProof> = proofs.iter().collect();
+        let (groups, skipped) = plan_swaps(&directory, &refs);
+
+        // One group per unit, each on that unit's active keyset.
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[&active].iter().map(|p| p.amount).sum::<u64>(), 3);
+        assert_eq!(groups[&other_unit].iter().map(|p| p.amount).sum::<u64>(), 8);
+        let mut skipped: Vec<u64> = skipped.iter().map(|p| p.amount).collect();
+        skipped.sort();
+        assert_eq!(skipped, vec![4, 16, 32]);
     }
 
     #[test]

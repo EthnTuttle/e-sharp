@@ -252,16 +252,33 @@ pub struct ImportResult {
     pub amount: u64,
     /// Number of proofs imported.
     pub proof_count: u32,
+    /// Currency unit of the token (`ehash-t{i}`, legacy `ehash`, or empty
+    /// when the token does not name one).
+    pub unit: String,
 }
 
 /// Import a cashuA/cashuB token string into the local proof store.
 ///
 /// Parses the token, extracts proofs, and persists them to the store file.
 /// This is a simplified import that stores proofs directly without keyset
-/// verification or swap (the mobile app can swap later if needed).
+/// verification or swap. Every proof is stored unswapped; the mobile app
+/// then calls `swap_pending_proofs`, which swaps the proofs on their unit's
+/// active keyset and leaves the rest unswapped (the mint refuses to swap
+/// them). A token in a non-ehash unit (e.g. `sat`) is refused.
 #[uniffi::export]
 pub fn import_token(token_str: &str, store_path: &str) -> Result<ImportResult, Error> {
     let token = Token::from_str(token_str).map_err(|e| Error::InvalidToken(format!("{}", e)))?;
+
+    let unit = token
+        .unit()
+        .map(|u| u.to_string().to_ascii_lowercase())
+        .unwrap_or_default();
+    if !unit.is_empty() && crate::units::ehash_unit_kind(&unit).is_none() {
+        return Err(Error::InvalidToken(format!(
+            "token unit '{}' is not an ehash unit",
+            unit
+        )));
+    }
 
     // Extract mint URL
     let mint_url = token.mint_url().map(|u| u.to_string()).unwrap_or_default();
@@ -307,8 +324,11 @@ pub fn import_token(token_str: &str, store_path: &str) -> Result<ImportResult, E
     let proof_count = stored_proofs.len() as u32;
 
     info!(
-        "Importing token: {} ehash, {} proofs from {}",
-        amount, proof_count, store_path
+        "Importing token: {} {}, {} proofs into {}",
+        amount,
+        if unit.is_empty() { "ehash" } else { &unit },
+        proof_count,
+        store_path
     );
 
     // Add the proofs under the store lock
@@ -321,6 +341,7 @@ pub fn import_token(token_str: &str, store_path: &str) -> Result<ImportResult, E
     Ok(ImportResult {
         amount,
         proof_count,
+        unit,
     })
 }
 
@@ -533,6 +554,46 @@ mod tests {
     #[test]
     fn test_get_local_balance_missing_file() {
         assert_eq!(get_local_balance("/tmp/does_not_exist_proof_store.json"), 0);
+    }
+
+    fn token_in(unit: &str) -> String {
+        use cashu::nuts::nut00::Proof;
+        use cashu::nuts::nut02::Id;
+        use cashu::nuts::CurrencyUnit;
+        let id = Id::from_bytes(&[0, 1, 2, 3, 4, 5, 6, 7]).unwrap();
+        let proof = Proof::new(
+            cashu::Amount::from(8u64),
+            id,
+            cashu::secret::Secret::generate(),
+            cashu::SecretKey::generate().public_key(),
+        );
+        Token::new(
+            "http://mint.test".parse().unwrap(),
+            vec![proof],
+            None,
+            CurrencyUnit::from_str(unit).unwrap(),
+        )
+        .to_string()
+    }
+
+    #[test]
+    fn import_reports_the_token_unit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("proofs.json");
+        let res = import_token(&token_in("ehash-t2"), path.to_str().unwrap()).unwrap();
+        assert_eq!(res.unit, "ehash-t2");
+        assert_eq!(res.amount, 8);
+        let store = ProofStore::load(&path).unwrap();
+        assert_eq!(store.unswapped_balance(), 8);
+    }
+
+    #[test]
+    fn import_refuses_non_ehash_units() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("proofs.json");
+        let err = import_token(&token_in("sat"), path.to_str().unwrap()).unwrap_err();
+        assert!(matches!(err, Error::InvalidToken(_)), "{err:?}");
+        assert!(!path.exists());
     }
 
     #[test]

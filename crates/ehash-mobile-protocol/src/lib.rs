@@ -34,7 +34,13 @@ pub enum Response {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", content = "data")]
 pub enum PushEvent {
-    NewTokens { ehash_amount: u64, tranche_index: usize },
+    NewTokens {
+        ehash_amount: u64,
+        tranche_index: usize,
+        /// Currency unit of the tokens (`ehash-t{i}`); empty from older daemons.
+        #[serde(default)]
+        unit: String,
+    },
     KeysetStateChanged { keyset_id: String, new_state: KeysetStateInfo },
     MeltComplete { sat_amount: u64, payment_hash: String },
     LogLine { service: String, level: String, message: String },
@@ -77,6 +83,10 @@ pub struct TokenBalance {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrancheBalance {
     pub tranche_index: usize,
+    /// Cashu currency unit of the keyset (`ehash-t{i}`, or legacy `ehash`).
+    /// Empty from older daemons.
+    #[serde(default)]
+    pub unit: String,
     pub ehash: u64,
     pub keyset_state: KeysetStateInfo,
     pub estimated_sats: u64,
@@ -137,12 +147,34 @@ mod tests {
 
     #[test]
     fn test_push_event_serialization() {
-        let event = PushEvent::NewTokens { ehash_amount: 1000, tranche_index: 0 };
+        let event = PushEvent::NewTokens {
+            ehash_amount: 1000,
+            tranche_index: 0,
+            unit: "ehash-t0".to_string(),
+        };
         let json = serde_json::to_string(&event).unwrap();
         let parsed: PushEvent = serde_json::from_str(&json).unwrap();
         match parsed {
-            PushEvent::NewTokens { ehash_amount, .. } => assert_eq!(ehash_amount, 1000),
+            PushEvent::NewTokens { ehash_amount, unit, .. } => {
+                assert_eq!(ehash_amount, 1000);
+                assert_eq!(unit, "ehash-t0");
+            }
             _ => panic!("wrong variant"),
         }
+    }
+
+    #[test]
+    fn test_unit_defaults_for_older_peers() {
+        let event: PushEvent = serde_json::from_str(
+            r#"{"event":"NewTokens","data":{"ehash_amount":5,"tranche_index":2}}"#,
+        )
+        .unwrap();
+        assert!(matches!(event, PushEvent::NewTokens { unit, .. } if unit.is_empty()));
+
+        let t: TrancheBalance = serde_json::from_str(
+            r#"{"tranche_index":1,"ehash":3,"keyset_state":"Active","estimated_sats":0}"#,
+        )
+        .unwrap();
+        assert!(t.unit.is_empty());
     }
 }

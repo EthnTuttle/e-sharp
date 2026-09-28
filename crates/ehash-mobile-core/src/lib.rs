@@ -11,6 +11,7 @@ pub mod onboarding;
 pub mod proof_store;
 pub mod swap;
 pub mod types;
+pub mod units;
 
 pub use bitaxe::{BitaxeDevice, BitaxeSystemInfo, ConfigureRequest, DecodedTicket, Sv1Address, TranslatorInfo};
 pub use daemon::{DaemonConnection, HarvestResult, PairResult};
@@ -21,3 +22,4 @@ pub use onboarding::ConnectPayload;
 pub use proof_store::{ImportResult, ProofStore, StoredProof};
 pub use swap::SwapResult;
 pub use types::*;
+pub use units::LocalUnitBalance;

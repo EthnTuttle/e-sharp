@@ -43,16 +43,73 @@ impl From<MiningStatus> for MiningStatusResult {
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct TokenBalance {
     pub total_ehash: u64,
+    /// One entry per keyset that still carries value.
     pub tranches: Vec<TrancheBalance>,
     pub estimated_sats: u64,
+    /// `tranches` summed per currency unit, ordered by tranche with legacy
+    /// `ehash` last.
+    #[serde(default)]
+    pub units: Vec<UnitBalance>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct TrancheBalance {
     pub tranche_index: u32,
+    /// Cashu currency unit of the keyset (`ehash-t{i}`, or legacy `ehash`).
+    #[serde(default)]
+    pub unit: String,
+    #[serde(default)]
+    pub keyset_id: String,
     pub ehash: u64,
     pub keyset_state: KeysetStateInfo,
     pub estimated_sats: u64,
+}
+
+/// Balance of one currency unit across its keysets.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct UnitBalance {
+    pub unit: String,
+    /// Tranche of a tranche unit; `None` for legacy `ehash`.
+    pub tranche_index: Option<u32>,
+    pub ehash: u64,
+    pub estimated_sats: u64,
+    /// Keysets of the unit that are in their melt window.
+    pub melting_keysets: u32,
+}
+
+impl TokenBalance {
+    /// Sums `tranches` per unit.
+    pub fn group_units(tranches: &[TrancheBalance]) -> Vec<UnitBalance> {
+        let mut units: Vec<UnitBalance> = Vec::new();
+        for t in tranches {
+            let unit = if t.unit.is_empty() {
+                crate::units::LEGACY_UNIT
+            } else {
+                t.unit.as_str()
+            };
+            let idx = match units.iter().position(|u| u.unit == unit) {
+                Some(i) => i,
+                None => {
+                    units.push(UnitBalance {
+                        unit: unit.to_string(),
+                        tranche_index: crate::units::tranche_index_of(unit).map(|i| i as u32),
+                        ehash: 0,
+                        estimated_sats: 0,
+                        melting_keysets: 0,
+                    });
+                    units.len() - 1
+                }
+            };
+            let u = &mut units[idx];
+            u.ehash += t.ehash;
+            u.estimated_sats += t.estimated_sats;
+            if matches!(t.keyset_state, KeysetStateInfo::Melting { .. }) {
+                u.melting_keysets += 1;
+            }
+        }
+        units.sort_by_key(|u| (u.tranche_index.is_none(), u.tranche_index, u.unit.clone()));
+        units
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Enum)]
@@ -78,7 +135,12 @@ pub struct PairAck {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum TokenEvent {
-    NewTokens { ehash_amount: u64, tranche_index: usize },
+    NewTokens {
+        ehash_amount: u64,
+        tranche_index: usize,
+        #[serde(default)]
+        unit: String,
+    },
     KeysetStateChanged { keyset_id: String, new_state: KeysetStateInfo },
     MeltComplete { sat_amount: u64, payment_hash: String },
 }
@@ -118,9 +180,12 @@ impl From<ehash_iroh::MiningStatus> for MiningStatus {
 
 impl From<ehash_iroh::TokenBalance> for TokenBalance {
     fn from(b: ehash_iroh::TokenBalance) -> Self {
+        let tranches: Vec<TrancheBalance> =
+            b.tranches.into_iter().map(TrancheBalance::from).collect();
         Self {
             total_ehash: b.total_ehash,
-            tranches: b.tranches.into_iter().map(TrancheBalance::from).collect(),
+            units: Self::group_units(&tranches),
+            tranches,
             estimated_sats: b.estimated_sats,
         }
     }
@@ -130,6 +195,8 @@ impl From<ehash_iroh::TrancheBalance> for TrancheBalance {
     fn from(t: ehash_iroh::TrancheBalance) -> Self {
         Self {
             tranche_index: t.tranche_index as u32,
+            unit: t.unit,
+            keyset_id: t.keyset_id,
             ehash: t.ehash,
             keyset_state: KeysetStateInfo::from(t.keyset_state),
             estimated_sats: t.estimated_sats,
@@ -212,4 +279,69 @@ pub struct ServiceHealth {
     pub healthy: bool,
     pub uptime_secs: u64,
     pub version: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tranche(unit: &str, ehash: u64, state: KeysetStateInfo, sats: u64) -> TrancheBalance {
+        TrancheBalance {
+            tranche_index: crate::units::tranche_index_of(unit).unwrap_or(0) as u32,
+            unit: unit.to_string(),
+            keyset_id: String::new(),
+            ehash,
+            keyset_state: state,
+            estimated_sats: sats,
+        }
+    }
+
+    #[test]
+    fn units_sum_keysets_of_the_same_unit() {
+        let melting = || KeysetStateInfo::Melting {
+            ehash_to_sat_ratio: 0.5,
+            expires_at_height: 10,
+        };
+        let units = TokenBalance::group_units(&[
+            tranche("ehash", 7, melting(), 3),
+            tranche("ehash-t1", 10, KeysetStateInfo::Active, 0),
+            tranche("ehash-t0", 4, melting(), 2),
+            tranche("ehash-t0", 6, KeysetStateInfo::Active, 0),
+        ]);
+        let names: Vec<&str> = units.iter().map(|u| u.unit.as_str()).collect();
+        assert_eq!(names, ["ehash-t0", "ehash-t1", "ehash"]);
+        assert_eq!(
+            units[0],
+            UnitBalance {
+                unit: "ehash-t0".into(),
+                tranche_index: Some(0),
+                ehash: 10,
+                estimated_sats: 2,
+                melting_keysets: 1,
+            }
+        );
+        assert_eq!(units[2].tranche_index, None);
+    }
+
+    #[test]
+    fn iroh_balance_converts_with_units() {
+        let b: ehash_iroh::TokenBalance = serde_json::from_value(serde_json::json!({
+            "total_ehash": 5,
+            "estimated_sats": 0,
+            "tranches": [{
+                "tranche_index": 3,
+                "unit": "ehash-t3",
+                "ehash": 5,
+                "keyset_id": "00aa",
+                "keyset_state": "Active",
+                "estimated_sats": 0
+            }]
+        }))
+        .unwrap();
+        let b = TokenBalance::from(b);
+        assert_eq!(b.tranches[0].unit, "ehash-t3");
+        assert_eq!(b.tranches[0].keyset_id, "00aa");
+        assert_eq!(b.units.len(), 1);
+        assert_eq!(b.units[0].tranche_index, Some(3));
+    }
 }
