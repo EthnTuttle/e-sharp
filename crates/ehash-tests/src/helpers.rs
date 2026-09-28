@@ -312,11 +312,56 @@ pub async fn mint_all_quotes(mint_url: &str, wallet: &Wallet) -> Result<(TokenSt
     Ok((store, total))
 }
 
-/// Poll the mint's keyset lifecycle endpoint until a keyset in `target_state` appears.
+/// The mint's tranche units (`ehash-t{i}`), in tranche order, from `/v1/tranches`.
+pub async fn tranche_units(mint_url: &str) -> Result<Vec<String>> {
+    let tranches = MintClient::new(mint_url)
+        .get_tranches()
+        .await
+        .context("Failed to fetch /v1/tranches")?;
+    Ok(tranches.tranches.into_iter().map(|t| t.unit).collect())
+}
+
+/// The keyset holding most of `store`'s ehash, and a store of just its proofs.
 ///
-/// Returns the first matching `KeysetLifecycleInfo`.
+/// Proofs minted in different tranches are on different keysets (one unit
+/// per tranche), and a melt spends proofs of one keyset only.
+pub fn largest_proof_keyset(store: &TokenStore) -> Result<(String, TokenStore)> {
+    let mut totals: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
+    for p in &store.proofs {
+        *totals.entry(p.keyset_id.as_str()).or_default() += p.amount;
+    }
+    let keyset_id = totals
+        .into_iter()
+        .max_by_key(|(id, total)| (*total, *id))
+        .map(|(id, _)| id.to_string())
+        .context("token store holds no proofs")?;
+    let mut sub = TokenStore::default();
+    sub.add_proofs(
+        store
+            .proofs
+            .iter()
+            .filter(|p| p.keyset_id == keyset_id)
+            .cloned()
+            .collect(),
+    );
+    Ok((keyset_id, sub))
+}
+
+/// Payout basis of a lifecycle keyset: its outstanding signed supply, or
+/// its share-time credit from a mint that does not report supply.
+pub fn payout_basis(k: &KeysetLifecycleInfo) -> u64 {
+    k.outstanding_ehash.unwrap_or(k.total_issued_ehash)
+}
+
+/// Poll the mint's keyset lifecycle endpoint until a keyset in `target_state`
+/// appears, in `unit` if given.
+///
+/// Every tranche unit rotates at once, so without a unit this can return a
+/// keyset of any tranche. Among several matches, the one with the largest
+/// payout basis is returned.
 pub async fn wait_for_keyset_state(
     mint_url: &str,
+    unit: Option<&str>,
     target_state: &str,
     timeout: Duration,
 ) -> Result<KeysetLifecycleInfo> {
@@ -326,8 +371,12 @@ pub async fn wait_for_keyset_state(
     while start.elapsed() < timeout {
         match client.get_keysets_lifecycle().await {
             Ok(keysets) => {
-                if let Some(k) = keysets.into_iter().find(|k| k.state == target_state) {
-                    info!(keyset_id = %k.keyset_id, state = target_state, "Keyset reached target state");
+                if let Some(k) = keysets
+                    .into_iter()
+                    .filter(|k| k.state == target_state && unit.is_none_or(|u| k.unit == u))
+                    .max_by_key(payout_basis)
+                {
+                    info!(keyset_id = %k.keyset_id, unit = %k.unit, state = target_state, "Keyset reached target state");
                     return Ok(k);
                 }
                 debug!(target_state, "No keyset in target state yet");
@@ -340,8 +389,9 @@ pub async fn wait_for_keyset_state(
     }
 
     anyhow::bail!(
-        "Timeout waiting for a keyset in state '{}' at {}",
+        "Timeout waiting for a keyset in state '{}' (unit {:?}) at {}",
         target_state,
+        unit,
         mint_url
     )
 }
@@ -351,7 +401,7 @@ pub async fn wait_for_keyset_state(
 /// Rotations move every tranche keyset at once, so "some keyset reached the
 /// state" can be a keyset these proofs never touched (whose payout share is
 /// zero). This waits for one the proofs are actually on; among several, the
-/// one with the most issuance is returned.
+/// one with the largest payout basis is returned.
 pub async fn wait_for_proof_keyset_state(
     mint_url: &str,
     store: &TokenStore,
@@ -373,7 +423,7 @@ pub async fn wait_for_proof_keyset_state(
                     .filter(|k| {
                         k.state == target_state && proof_keysets.contains(k.keyset_id.as_str())
                     })
-                    .max_by_key(|k| k.total_issued_ehash)
+                    .max_by_key(payout_basis)
                 {
                     info!(keyset_id = %k.keyset_id, state = target_state, "Proof keyset reached target state");
                     return Ok(k);
@@ -396,7 +446,8 @@ pub async fn wait_for_proof_keyset_state(
 }
 
 /// Poll until some keyset satisfies `pred`; among several, the one with the
-/// most issuance is returned. `what` describes the wait in logs and errors.
+/// largest payout basis is returned. `what` describes the wait in logs and
+/// errors.
 pub async fn wait_for_keyset_matching(
     mint_url: &str,
     what: &str,
@@ -412,7 +463,7 @@ pub async fn wait_for_keyset_matching(
                 if let Some(k) = keysets
                     .into_iter()
                     .filter(|k| pred(k))
-                    .max_by_key(|k| k.total_issued_ehash)
+                    .max_by_key(payout_basis)
                 {
                     info!(keyset_id = %k.keyset_id, state = %k.state, what, "Found keyset");
                     return Ok(k);

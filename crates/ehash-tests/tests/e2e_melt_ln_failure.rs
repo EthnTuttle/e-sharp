@@ -22,8 +22,9 @@ use ehash_dev::config::DevConfig;
 use ehash_dev::env::DevEnvironment;
 use ehash_dev::services::cln::ClnService;
 use ehash_tests::helpers::{
-    create_lnd_invoice, get_bolt12_offer, init_tracing, mint_all_quotes, start_mujina,
-    test_wallet_with_hpub, wait_for_keyset_state, wait_for_mint_api, wait_for_quotes,
+    create_lnd_invoice, get_bolt12_offer, init_tracing, largest_proof_keyset, mint_all_quotes,
+    start_mujina, test_wallet_with_hpub, wait_for_keyset_id_state, wait_for_mint_api,
+    wait_for_quotes,
 };
 use tokio::time::timeout;
 use tracing::info;
@@ -124,14 +125,9 @@ async fn run(env: &mut DevEnvironment, wallet: &Wallet, hpub: &str) -> anyhow::R
         env.config().data_dir.clone(),
     );
     cln.pay_bolt12_offer(&offer, BOLT12_PAYMENT_MSAT).await?;
-    wait_for_keyset_state(&mint_url, "melting", Duration::from_secs(60)).await?;
-
-    let keyset_id = store
-        .proofs
-        .first()
-        .ok_or_else(|| anyhow::anyhow!("no proofs in token store"))?
-        .keyset_id
-        .clone();
+    // A melt spends one keyset's proofs: melt the keyset holding the most.
+    let (keyset_id, store) = largest_proof_keyset(&store)?;
+    wait_for_keyset_id_state(&mint_url, &keyset_id, "melting", Duration::from_secs(60)).await?;
     let client = MintClient::new(&mint_url);
     let keyset = client
         .get_keysets_lifecycle()
@@ -147,7 +143,7 @@ async fn run(env: &mut DevEnvironment, wallet: &Wallet, hpub: &str) -> anyhow::R
     let remaining_before = melt_info.remaining_sats;
 
     // Melt every proof of the keyset.
-    let (indices, _) = select_proofs_for_amount(&store, &keyset_id, total_minted)?;
+    let (indices, _) = select_proofs_for_amount(&store, &keyset_id, store.balance())?;
     let ehash_amount: u64 = indices.iter().map(|&i| store.proofs[i].amount).sum();
     let proofs: Vec<_> = indices
         .iter()

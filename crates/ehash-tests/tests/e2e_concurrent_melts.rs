@@ -13,8 +13,9 @@ use ehash_dev::config::DevConfig;
 use ehash_dev::env::DevEnvironment;
 use ehash_dev::services::cln::ClnService;
 use ehash_tests::helpers::{
-    create_lnd_invoice, get_bolt12_offer, init_tracing, mint_all_quotes, start_mujina,
-    test_wallet_with_hpub, wait_for_keyset_state, wait_for_mint_api, wait_for_quotes,
+    create_lnd_invoice, get_bolt12_offer, init_tracing, largest_proof_keyset, mint_all_quotes,
+    start_mujina, test_wallet_with_hpub, wait_for_keyset_id_state, wait_for_mint_api,
+    wait_for_quotes,
 };
 use tokio::time::timeout;
 use tracing::info;
@@ -79,6 +80,9 @@ async fn test_concurrent_melts_no_overpayment() -> anyhow::Result<()> {
             }
         };
         info!("Minted {} ehash across {} proofs", total_minted, store.proofs.len());
+
+        // Both melts spend proofs of one keyset: the one holding the most.
+        let (proof_keyset_id, store) = largest_proof_keyset(&store)?;
         assert!(
             store.proofs.len() >= 2,
             "Need at least 2 proofs to split between concurrent tasks"
@@ -107,9 +111,10 @@ async fn test_concurrent_melts_no_overpayment() -> anyhow::Result<()> {
             return Err(e);
         }
 
-        info!("Waiting for keyset to reach 'melting' state...");
+        info!("Waiting for our proofs' keyset to reach 'melting' state...");
         if let Err(e) =
-            wait_for_keyset_state(&mint_url, "melting", Duration::from_secs(60)).await
+            wait_for_keyset_id_state(&mint_url, &proof_keyset_id, "melting", Duration::from_secs(60))
+                .await
         {
             env.stop().await.ok();
             return Err(e.into());
@@ -125,13 +130,6 @@ async fn test_concurrent_melts_no_overpayment() -> anyhow::Result<()> {
         }
 
         // Phase 3: Locate the melting keyset and inspect melt info
-        let proof_keyset_id = store
-            .proofs
-            .first()
-            .ok_or_else(|| anyhow::anyhow!("No proofs in token store"))?
-            .keyset_id
-            .clone();
-
         let client = MintClient::new(&mint_url);
         let keysets = client.get_keysets_lifecycle().await?;
         let melting_keyset = keysets
@@ -169,8 +167,9 @@ async fn test_concurrent_melts_no_overpayment() -> anyhow::Result<()> {
         let proofs2 = store.proofs[mid..].to_vec();
         let ehash1: u64 = proofs1.iter().map(|p| p.amount).sum();
         let ehash2: u64 = proofs2.iter().map(|p| p.amount).sum();
-        let sat1 = (ehash1 as f64 * melt_info.ehash_to_sat_ratio).floor() as u64;
-        let sat2 = (ehash2 as f64 * melt_info.ehash_to_sat_ratio).floor() as u64;
+        // The invoices must be for exactly the mint's payout of each pool.
+        let sat1 = client.melt_preview(&keyset_id, ehash1).await?.sat_amount;
+        let sat2 = client.melt_preview(&keyset_id, ehash2).await?.sat_amount;
 
         info!(
             "Proof split: task1={} ehash → {} sats, task2={} ehash → {} sats",

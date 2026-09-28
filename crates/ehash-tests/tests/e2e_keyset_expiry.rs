@@ -194,8 +194,8 @@ async fn test_melting_keyset_expires() -> anyhow::Result<()> {
             "No ehash should have been redeemed (tokens were never melted)"
         );
         assert!(
-            expired_keyset.total_issued_ehash > 0,
-            "Keyset should have had tokens issued before expiry"
+            expired_keyset.outstanding_ehash.unwrap_or(0) > 0,
+            "Keyset should still hold the signed supply of our never-melted tokens"
         );
         assert!(
             expired_keyset.melt_info.is_none(),
@@ -213,7 +213,7 @@ async fn test_melting_keyset_expires() -> anyhow::Result<()> {
 
         info!(
             "Keyset expiry verified — {} ehash forfeited (never redeemed)",
-            expired_keyset.total_issued_ehash
+            expired_keyset.outstanding_ehash.unwrap_or(0)
         );
 
         env.stop().await?;

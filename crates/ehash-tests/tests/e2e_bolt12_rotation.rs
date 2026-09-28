@@ -5,15 +5,18 @@
 //! 2. Starts mujina miner, waits for PAID quotes, mints tokens
 //! 3. Fetches the mint's BOLT12 offer
 //! 4. CLN pays the BOLT12 offer
-//! 5. Verifies the keyset rotates to "melting" state
+//! 5. Verifies the proofs' keyset rotates to "melting" state and every
+//!    tranche unit has one new Active keyset
 
 use std::time::Duration;
 
+use ehash_cli::MintClient;
 use ehash_dev::config::DevConfig;
 use ehash_dev::env::DevEnvironment;
 use ehash_tests::helpers::{
     get_bolt12_offer, init_tracing, mint_all_quotes, pay_bolt12_offer_via_cln, start_mujina,
-    test_wallet_with_hpub, wait_for_keyset_state, wait_for_mint_api, wait_for_quotes,
+    test_wallet_with_hpub, tranche_units, wait_for_mint_api, wait_for_proof_keyset_state,
+    wait_for_quotes,
 };
 use tokio::time::timeout;
 use tracing::{info, warn};
@@ -115,10 +118,12 @@ async fn test_bolt12_payment_triggers_keyset_rotation() -> anyhow::Result<()> {
             }
         }
 
-        // Wait for keyset to rotate to "melting" state
-        info!("Waiting for keyset to rotate to 'melting' state...");
+        // Wait for our proofs' keyset to rotate to "melting" state
+        info!("Waiting for our proofs' keyset to rotate to 'melting' state...");
         let keyset =
-            match wait_for_keyset_state(&mint_url, "melting", Duration::from_secs(60)).await {
+            match wait_for_proof_keyset_state(&mint_url, &store, "melting", Duration::from_secs(60))
+                .await
+            {
                 Ok(k) => k,
                 Err(e) => {
                     warn!("Keyset did not rotate: {}", e);
@@ -127,9 +132,30 @@ async fn test_bolt12_payment_triggers_keyset_rotation() -> anyhow::Result<()> {
                 }
             };
 
+        let melt_info = keyset
+            .melt_info
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Melting keyset has no melt_info"))?;
+        assert!(
+            melt_info.available_sats > 0,
+            "the proofs' keyset holds signed supply, so its payout slice is non-zero"
+        );
+
+        // The payment rotated every tranche: each unit has exactly one Active
+        // keyset, and the proofs' unit moved off the melting one.
+        let lifecycle = MintClient::new(&mint_url).get_keysets_lifecycle().await?;
+        for unit in tranche_units(&mint_url).await? {
+            let active: Vec<_> = lifecycle
+                .iter()
+                .filter(|k| k.unit == unit && k.state == "active")
+                .collect();
+            assert_eq!(active.len(), 1, "unit {unit} should have one Active keyset");
+            assert_ne!(active[0].keyset_id, keyset.keyset_id);
+        }
+
         info!(
-            "Keyset {} reached 'melting' state — BOLT12 rotation verified!",
-            keyset.keyset_id
+            "Keyset {} ({}) reached 'melting' state — BOLT12 rotation verified!",
+            keyset.keyset_id, keyset.unit
         );
 
         env.stop().await?;

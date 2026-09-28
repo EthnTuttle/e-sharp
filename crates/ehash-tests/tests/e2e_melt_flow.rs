@@ -18,8 +18,9 @@ use ehash_dev::config::DevConfig;
 use ehash_dev::env::DevEnvironment;
 use ehash_dev::services::cln::ClnService;
 use ehash_tests::helpers::{
-    create_lnd_invoice, get_bolt12_offer, init_tracing, mint_all_quotes, start_mujina,
-    test_wallet_with_hpub, wait_for_keyset_state, wait_for_mint_api, wait_for_quotes,
+    create_lnd_invoice, get_bolt12_offer, init_tracing, largest_proof_keyset, mint_all_quotes,
+    start_mujina, test_wallet_with_hpub, wait_for_keyset_id_state, wait_for_mint_api,
+    wait_for_quotes,
 };
 use tokio::time::timeout;
 use tracing::{info, warn};
@@ -94,6 +95,10 @@ async fn test_mine_shares_mint_melt() -> anyhow::Result<()> {
         info!("Minted {} ehash across {} proofs", total_minted, store.proofs.len());
         assert!(total_minted > 0, "Should have minted at least some ehash");
 
+        // A melt spends one keyset's proofs; melt the keyset holding the most.
+        let (proof_keyset_id, store) = largest_proof_keyset(&store)?;
+        let keyset_ehash = store.balance();
+
         miner.kill().await.ok();
 
         // Phase 2: Trigger keyset rotation via BOLT12 payment (100 sats)
@@ -124,8 +129,10 @@ async fn test_mine_shares_mint_melt() -> anyhow::Result<()> {
             }
         }
 
-        info!("Waiting for keyset to reach 'melting' state...");
-        match wait_for_keyset_state(&mint_url, "melting", Duration::from_secs(60)).await {
+        info!("Waiting for our proofs' keyset to reach 'melting' state...");
+        match wait_for_keyset_id_state(&mint_url, &proof_keyset_id, "melting", Duration::from_secs(60))
+            .await
+        {
             Ok(k) => info!("Keyset {} reached 'melting'", k.keyset_id),
             Err(e) => {
                 warn!("Keyset did not rotate: {}", e);
@@ -149,13 +156,6 @@ async fn test_mine_shares_mint_melt() -> anyhow::Result<()> {
         }
 
         // Phase 3: Find our melting keyset by matching proof keyset_id
-        let proof_keyset_id = store
-            .proofs
-            .first()
-            .ok_or_else(|| anyhow::anyhow!("No proofs in token store"))?
-            .keyset_id
-            .clone();
-
         let client = MintClient::new(&mint_url);
         let keysets = client.get_keysets_lifecycle().await?;
         let melting_keyset = keysets
@@ -188,10 +188,14 @@ async fn test_mine_shares_mint_melt() -> anyhow::Result<()> {
             "Melt info"
         );
 
-        // Phase 4: Calculate melt amount and create CLN invoice
-        let ehash_amount = total_minted;
-        let sat_amount =
-            (ehash_amount as f64 * melt_info.ehash_to_sat_ratio).floor() as u64;
+        // Phase 4: Ask the mint for the payout of our proofs (the invoice
+        // must be for exactly that amount) and create an invoice for it
+        let ehash_amount = keyset_ehash;
+        let preview = client
+            .melt_preview(&melting_keyset.keyset_id, ehash_amount)
+            .await?;
+        assert!(preview.allowed, "melt not allowed: {:?}", preview.reason);
+        let sat_amount = preview.sat_amount;
 
         assert!(
             sat_amount >= melt_info.min_melt_sats,

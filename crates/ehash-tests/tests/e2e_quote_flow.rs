@@ -15,7 +15,8 @@ use ehash_dev::config::DevConfig;
 use ehash_dev::env::DevEnvironment;
 use ehash_tests::helpers::{
     assert_jdc_no_unexpected_fallback, init_tracing, mint_all_quotes, start_mujina,
-    test_wallet_with_hpub, wait_for_jdc_jd_active, wait_for_mint_api, wait_for_quotes,
+    test_wallet_with_hpub, tranche_units, wait_for_jdc_jd_active, wait_for_mint_api,
+    wait_for_quotes,
 };
 
 use tokio::time::timeout;
@@ -97,8 +98,9 @@ async fn test_mine_shares_and_query_quotes() -> anyhow::Result<()> {
             return Err(e);
         }
 
-        // Verify quotes
-        info!("Verifying {} quotes...", quotes.len());
+        // Verify quotes: each is in the unit of the tranche its shares fell in
+        let units = tranche_units(&mint_url).await?;
+        info!("Verifying {} quotes (tranche units {:?})...", quotes.len(), units);
         for quote in &quotes {
             info!(
                 "Quote: id={}, amount={}, state={}, unit={}",
@@ -109,7 +111,12 @@ async fn test_mine_shares_and_query_quotes() -> anyhow::Result<()> {
             assert!(!quote.quote.is_empty(), "Quote ID should not be empty");
             assert!(quote.amount > 0, "Quote amount should be > 0");
             assert_eq!(quote.state, "PAID", "Quote state should be PAID");
-            assert_eq!(quote.unit, "ehash", "Quote unit should be ehash");
+            assert!(
+                quote.unit.starts_with("ehash-t") && units.contains(&quote.unit),
+                "Quote unit {} should be one of the tranche units {:?}",
+                quote.unit,
+                units
+            );
         }
 
         // Query quotes with different filters
@@ -123,15 +130,20 @@ async fn test_mine_shares_and_query_quotes() -> anyhow::Result<()> {
         info!("All quotes: {}", all_quotes.len());
         assert!(all_quotes.len() >= 2, "Should have at least 2 quotes");
 
-        // Query with unit filter
-        let ehash_quotes = client
-            .query_quotes_by_pubkey(&wallet, Some("ehash"), QuoteState::All)
-            .await?;
-        info!("Ehash quotes: {}", ehash_quotes.len());
+        // Query with a unit filter: the per-unit results partition all quotes
+        let mut per_unit = 0;
+        for unit in &units {
+            let unit_quotes = client
+                .query_quotes_by_pubkey(&wallet, Some(unit.as_str()), QuoteState::All)
+                .await?;
+            info!("{} quotes: {}", unit, unit_quotes.len());
+            assert!(unit_quotes.iter().all(|q| &q.unit == unit));
+            per_unit += unit_quotes.len();
+        }
         assert_eq!(
             all_quotes.len(),
-            ehash_quotes.len(),
-            "All quotes should be ehash unit"
+            per_unit,
+            "Every quote should be in a tranche unit"
         );
 
         // Mint tokens from all paid quotes

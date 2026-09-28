@@ -22,8 +22,9 @@ use ehash_dev::config::DevConfig;
 use ehash_dev::env::DevEnvironment;
 use ehash_dev::services::cln::ClnService;
 use ehash_tests::helpers::{
-    create_lnd_invoice, get_bolt12_offer, init_tracing, mint_all_quotes, start_mujina,
-    test_wallet_with_hpub, wait_for_keyset_state, wait_for_mint_api, wait_for_quotes,
+    create_lnd_invoice, get_bolt12_offer, init_tracing, largest_proof_keyset, mint_all_quotes,
+    start_mujina, test_wallet_with_hpub, wait_for_keyset_id_state, wait_for_mint_api,
+    wait_for_quotes,
 };
 use tokio::time::timeout;
 use tracing::{info, warn};
@@ -97,6 +98,11 @@ async fn test_melt_liquidity_exhaustion() -> anyhow::Result<()> {
         info!("Minted {} ehash across {} proofs", total_minted, store.proofs.len());
         assert!(total_minted > 0, "Must have minted at least some ehash");
 
+        // Melts spend one keyset's proofs (one unit per tranche): work with
+        // the keyset holding the most.
+        let (proof_keyset_id, store) = largest_proof_keyset(&store)?;
+        let total_minted = store.balance();
+
         miner.kill().await.ok();
 
         // Pay BOLT12 offer to trigger rotation.
@@ -121,8 +127,10 @@ async fn test_melt_liquidity_exhaustion() -> anyhow::Result<()> {
             }
         }
 
-        info!("Waiting for keyset to reach 'melting'...");
-        match wait_for_keyset_state(&mint_url, "melting", Duration::from_secs(60)).await {
+        info!("Waiting for our proofs' keyset to reach 'melting'...");
+        match wait_for_keyset_id_state(&mint_url, &proof_keyset_id, "melting", Duration::from_secs(60))
+            .await
+        {
             Ok(k) => info!("Keyset {} reached 'melting'", k.keyset_id),
             Err(e) => {
                 env.stop().await.ok();
@@ -142,13 +150,6 @@ async fn test_melt_liquidity_exhaustion() -> anyhow::Result<()> {
         tokio::time::sleep(Duration::from_secs(5)).await;
 
         // Resolve the melting keyset from our proof's keyset_id.
-        let proof_keyset_id = store
-            .proofs
-            .first()
-            .ok_or_else(|| anyhow::anyhow!("No proofs in token store"))?
-            .keyset_id
-            .clone();
-
         let client = MintClient::new(&mint_url);
         let keysets = client.get_keysets_lifecycle().await?;
         let melting = keysets

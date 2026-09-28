@@ -13,8 +13,8 @@ use ehash_dev::config::DevConfig;
 use ehash_dev::env::DevEnvironment;
 use ehash_tests::helpers::{
     assert_jdc_no_unexpected_fallback, init_tracing, mint_all_quotes, start_mujina,
-    test_wallet2_with_hpub, test_wallet_with_hpub, wait_for_jdc_jd_active, wait_for_mint_api,
-    wait_for_quotes,
+    test_wallet2_with_hpub, test_wallet_with_hpub, tranche_units, wait_for_jdc_jd_active,
+    wait_for_mint_api, wait_for_quotes,
 };
 use tokio::time::{sleep, timeout};
 use tracing::{info, warn};
@@ -115,14 +115,25 @@ async fn test_multi_miner_distinct_pubkeys() -> anyhow::Result<()> {
             quotes2.len()
         );
 
-        // Verify quote isolation: wallet1's quotes must all be in the ehash unit
+        // Verify quote isolation: each wallet's quotes are in tranche units
         // and the NUT-28 filter ensures wallet2 can't see wallet1's quotes
+        let units = tranche_units(&mint_url).await?;
         for q in &quotes1 {
-            assert_eq!(q.unit, "ehash", "Wallet1 quotes should be ehash unit");
+            assert!(
+                q.unit.starts_with("ehash-t") && units.contains(&q.unit),
+                "Wallet1 quote unit {} should be a tranche unit {:?}",
+                q.unit,
+                units
+            );
             assert_eq!(q.state, "PAID", "Wallet1 quotes should be PAID");
         }
         for q in &quotes2 {
-            assert_eq!(q.unit, "ehash", "Wallet2 quotes should be ehash unit");
+            assert!(
+                q.unit.starts_with("ehash-t") && units.contains(&q.unit),
+                "Wallet2 quote unit {} should be a tranche unit {:?}",
+                q.unit,
+                units
+            );
             assert_eq!(q.state, "PAID", "Wallet2 quotes should be PAID");
         }
 

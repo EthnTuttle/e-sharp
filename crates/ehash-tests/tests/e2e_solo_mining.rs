@@ -6,7 +6,8 @@
 //! 3. Waits for shares → PAID quotes → mints tokens
 //! 4. Waits for JDC to send BlockFoundReport → mint reaches "calculating" state
 //! 5. Mines 10 blocks for coinbase maturity (maturity set to 5) → ChainTipUpdates trigger → "melting"
-//! 6. Asserts melt_info is present with positive available_sats
+//! 6. Asserts melt_info is present with positive available_sats, paid on the
+//!    signed supply of the keyset holding our proofs
 //!
 //! Run with:
 //! cargo test -p ehash-tests --test e2e_solo_mining -- --nocapture --ignored
@@ -193,11 +194,18 @@ async fn test_solo_mining_block_found_to_melting() -> anyhow::Result<()> {
             melt_info.available_sats > 0,
             "available_sats should be positive (coinbase reward)"
         );
-        // Our tokens were minted on this keyset, which was credited with their
-        // issuance, so its payout slice and ratio are non-zero.
-        assert!(
-            melting_keyset.total_issued_ehash > 0,
-            "the proofs' keyset must have recorded their issuance"
+        // Our tokens were signed on this keyset, so its signed supply (the
+        // payout basis) covers them and its slice and ratio are non-zero.
+        let on_keyset: u64 = store
+            .proofs
+            .iter()
+            .filter(|p| p.keyset_id == melting_keyset.keyset_id)
+            .map(|p| p.amount)
+            .sum();
+        assert_eq!(
+            melting_keyset.outstanding_ehash,
+            Some(on_keyset),
+            "the proofs' keyset's signed supply should be exactly our proofs"
         );
         assert!(
             melt_info.ehash_to_sat_ratio > 0.0,

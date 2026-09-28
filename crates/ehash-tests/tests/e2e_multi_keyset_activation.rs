@@ -1,31 +1,32 @@
-//! E2E test: Keyset lifecycle transitions work after rotation (activate_keyset regression).
+//! E2E test: one rotation gives every tranche unit exactly one new Active keyset.
 //!
-//! This test validates the system behavior enabled by the `activate_keyset` fork:
-//! after CDK's `rotate_keyset` deactivates previous keysets, our `activate_all_keysets`
-//! re-enables them in SQL. This keeps the initialization path working (on restart,
-//! `reload_keys_from_db` can select the correct keyset) and ensures the lifecycle
-//! manager successfully transitions keysets through calculating → melting → expired.
+//! Each tranche has its own Cashu unit (`ehash-t{i}`) and CDK keeps one
+//! active keyset per unit. A payout rotates every tranche at once: the old
+//! keysets leave the Active state and each unit gets a fresh active keyset.
 //!
 //! The test:
-//! 1. Starts the environment and mines until tokens are issued
-//! 2. Triggers rotation via BOLT12 (calls CDK rotate_keyset + our activate_all_keysets)
-//! 3. Verifies the old keyset transitions to "melting" and each rotated tranche
-//!    gets a new "active" keyset
-//! 4. Verifies the pre-rotation quotes still mint on the (now melting) keyset
-//!    they are bound to
-//! 5. Checks the /v1/keysets endpoint reports correct active state
+//! 1. Starts the environment and mines until PAID quotes exist
+//! 2. Records the Active keyset of every tranche unit (exactly one each)
+//! 3. Triggers rotation via BOLT12; every old keyset reaches "melting"
+//! 4. Verifies each unit has exactly one new Active keyset
+//! 5. Mints the pre-rotation quotes: they sign on the new active keyset of
+//!    their unit, so the old keysets hold no signed supply (the tokens are
+//!    paid from the next payout, which uses signed supply)
+//! 6. Checks /v1/keysets reports one active keyset per tranche unit, and the
+//!    legacy `ehash` unit only as an expired tombstone
 //!
 //! Run with:
 //! cargo test -p ehash-tests --test e2e_multi_keyset_activation -- --nocapture --ignored
 
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use ehash_cli::MintClient;
+use ehash_cli::{KeysetLifecycleInfo, MintClient};
 use ehash_dev::config::DevConfig;
 use ehash_dev::env::DevEnvironment;
 use ehash_tests::helpers::{
     get_bolt12_offer, init_tracing, mint_all_quotes, pay_bolt12_offer_via_cln, start_mujina,
-    test_wallet_with_hpub, wait_for_keyset_id_state, wait_for_keyset_matching, wait_for_mint_api,
+    test_wallet_with_hpub, tranche_units, wait_for_keyset_id_state, wait_for_mint_api,
     wait_for_quotes,
 };
 use tokio::time::{sleep, timeout};
@@ -35,13 +36,32 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(300);
 
 const CHECK_INTERVAL_SECS: u64 = 2;
 
+/// The single Active lifecycle keyset of each of `units`.
+fn active_by_unit(keysets: &[KeysetLifecycleInfo], units: &[String]) -> HashMap<String, String> {
+    units
+        .iter()
+        .map(|unit| {
+            let active: Vec<_> = keysets
+                .iter()
+                .filter(|k| &k.unit == unit && k.state == "active")
+                .collect();
+            assert_eq!(
+                active.len(),
+                1,
+                "unit {unit} must have exactly one Active keyset, got {active:?}"
+            );
+            (unit.clone(), active[0].keyset_id.clone())
+        })
+        .collect()
+}
+
 #[tokio::test]
 #[ignore]
-async fn test_keyset_remains_signable_after_rotation() -> anyhow::Result<()> {
+async fn test_rotation_gives_one_active_keyset_per_unit() -> anyhow::Result<()> {
     init_tracing();
 
     timeout(TEST_TIMEOUT, async {
-        info!("Starting E2E test: keyset remains signable after rotation");
+        info!("Starting E2E test: one active keyset per unit across a rotation");
 
         let (wallet, hpub) = test_wallet_with_hpub();
 
@@ -61,6 +81,14 @@ async fn test_keyset_remains_signable_after_rotation() -> anyhow::Result<()> {
         wait_for_mint_api(&mint_url, Duration::from_secs(30)).await?;
 
         let client = MintClient::new(&mint_url);
+        let units = tranche_units(&mint_url).await?;
+        assert!(
+            units
+                .iter()
+                .enumerate()
+                .all(|(i, u)| u == &format!("ehash-t{i}")),
+            "tranche units must be ehash-t{{i}} in order: {units:?}"
+        );
 
         // Phase 1: Mine shares and get PAID quotes
         info!("Starting miner...");
@@ -69,41 +97,49 @@ async fn test_keyset_remains_signable_after_rotation() -> anyhow::Result<()> {
         info!("Waiting for PAID quotes...");
         let quotes = wait_for_quotes(&mint_url, &wallet, 2, Duration::from_secs(120)).await?;
         info!("Got {} PAID quotes", quotes.len());
+        assert!(quotes.iter().all(|q| units.contains(&q.unit)));
 
         miner.kill().await.ok();
 
-        // Record the pre-rotation keyset state. No block has been found, so the
-        // keyset credited with the issuance is still active.
-        let issued_keyset = wait_for_keyset_matching(
-            &mint_url,
-            "an active keyset with issuance",
-            Duration::from_secs(30),
-            |k| k.state == "active" && k.total_issued_ehash > 0,
-        )
-        .await?;
-        let pre_rotation_keysets = client.get_keysets_lifecycle().await?;
-        let pre_keyset_id = issued_keyset.keyset_id.clone();
-        info!(
-            "Pre-rotation keyset: {} (tranche={}, issued={})",
-            pre_keyset_id, issued_keyset.tranche_index, issued_keyset.total_issued_ehash
-        );
+        // Phase 2: one Active keyset per unit before the rotation.
+        let pre_rotation = client.get_keysets_lifecycle().await?;
+        let pre_active = active_by_unit(&pre_rotation, &units);
+        info!("Pre-rotation active keysets: {:?}", pre_active);
 
-        // Phase 2: Trigger keyset rotation via BOLT12 payment
+        // Phase 3: Trigger keyset rotation via BOLT12 payment
         info!("Triggering keyset rotation via BOLT12...");
         let offer = get_bolt12_offer(&mint_url).await?;
         pay_bolt12_offer_via_cln(env.config(), &offer).await?;
         info!("BOLT12 payment sent — rotation triggered");
 
-        // Wait for the old keyset to reach "melting"
-        info!("Waiting for keyset {} to reach 'melting' state...", pre_keyset_id);
-        wait_for_keyset_id_state(&mint_url, &pre_keyset_id, "melting", Duration::from_secs(60))
-            .await?;
-        info!("Keyset {} entered 'melting' state", pre_keyset_id);
+        // The whole cohort rotates and melts at once.
+        for (unit, id) in &pre_active {
+            info!("Waiting for {} keyset {} to reach 'melting'...", unit, id);
+            wait_for_keyset_id_state(&mint_url, id, "melting", Duration::from_secs(60)).await?;
+        }
 
-        // Phase 3: Mint tokens AFTER rotation. The quotes are bound to the keyset
-        // credited with their issuance, which is now melting — it must still sign
-        // (activate_all_keysets keeps it CDK-active after rotate_keyset).
-        info!("Minting pre-rotation quotes after rotation (bound, melting keyset)...");
+        // Phase 4: each unit has exactly one new Active keyset.
+        sleep(Duration::from_secs(3)).await;
+        let post_rotation = client.get_keysets_lifecycle().await?;
+        let post_active = active_by_unit(&post_rotation, &units);
+        for unit in &units {
+            assert_ne!(
+                post_active[unit], pre_active[unit],
+                "unit {unit} must have rotated to a new keyset"
+            );
+            let row = post_rotation
+                .iter()
+                .find(|k| k.keyset_id == post_active[unit])
+                .unwrap();
+            assert_eq!(
+                format!("ehash-t{}", row.tranche_index),
+                *unit,
+                "lifecycle unit and tranche must agree"
+            );
+        }
+
+        // Phase 5: pre-rotation quotes mint on the new active keyset of their unit.
+        info!("Minting pre-rotation quotes after rotation...");
         let (store, total_minted) = mint_all_quotes(&mint_url, &wallet).await?;
         assert!(
             total_minted > 0,
@@ -114,72 +150,76 @@ async fn test_keyset_remains_signable_after_rotation() -> anyhow::Result<()> {
             total_minted,
             store.proofs.len()
         );
-        assert!(
-            store.proofs.iter().any(|p| p.keyset_id == pre_keyset_id),
-            "Pre-rotation quotes must mint on the keyset they are bound to"
-        );
+        let new_ids: HashSet<&str> = post_active.values().map(String::as_str).collect();
+        for p in &store.proofs {
+            assert!(
+                new_ids.contains(p.keyset_id.as_str()),
+                "proof on {} is not on a new active keyset {:?}",
+                p.keyset_id,
+                new_ids
+            );
+        }
 
-        // Phase 4: Verify lifecycle state. The LN payment melts the rotated
-        // cohort immediately and gives every rotated tranche a fresh 'active'
-        // keyset.
-        sleep(Duration::from_secs(3)).await;
-        let post_rotation_keysets = client.get_keysets_lifecycle().await?;
-        let states: Vec<&str> = post_rotation_keysets.iter().map(|k| k.state.as_str()).collect();
-        info!("Post-rotation keyset states: {:?}", states);
+        // Nothing was signed on the rotated keysets, so they hold no signed
+        // supply; the new keysets hold all of it.
+        let after_mint = client.get_keysets_lifecycle().await?;
+        let outstanding = |id: &str| {
+            after_mint
+                .iter()
+                .find(|k| k.keyset_id == id)
+                .and_then(|k| k.outstanding_ehash)
+        };
+        for id in pre_active.values() {
+            assert_eq!(
+                outstanding(id),
+                Some(0),
+                "rotated keyset {id} signed nothing"
+            );
+        }
+        let new_supply: u64 = post_active.values().filter_map(|id| outstanding(id)).sum();
+        assert_eq!(new_supply, total_minted);
 
-        let pre_ids: std::collections::HashSet<&str> = pre_rotation_keysets
-            .iter()
-            .map(|k| k.keyset_id.as_str())
-            .collect();
-        let pre_active: std::collections::HashSet<usize> = pre_rotation_keysets
-            .iter()
-            .filter(|k| k.state == "active")
-            .map(|k| k.tranche_index)
-            .collect();
-        let new_active: std::collections::HashSet<usize> = post_rotation_keysets
-            .iter()
-            .filter(|k| k.state == "active" && !pre_ids.contains(k.keyset_id.as_str()))
-            .map(|k| k.tranche_index)
-            .collect();
-        assert!(
-            states.contains(&"melting"),
-            "After rotation, old keyset should be in 'melting' state"
-        );
-        assert_eq!(
-            new_active, pre_active,
-            "Every rotated tranche should have a new 'active' keyset"
-        );
-        assert!(
-            post_rotation_keysets.len() > pre_rotation_keysets.len(),
-            "Rotation should have created new keysets (had {}, now {})",
-            pre_rotation_keysets.len(),
-            post_rotation_keysets.len()
-        );
-
-        // Phase 5: Verify the Cashu /v1/keysets endpoint shows at least one active keyset.
-        // After rotation + activate_all_keysets, the system must remain functional.
-        let http = reqwest::Client::new();
-        let cashu_resp: serde_json::Value = http
+        // Phase 6: /v1/keysets shows one active keyset per tranche unit, and
+        // the legacy unit only as an expired tombstone.
+        let cashu_resp: serde_json::Value = reqwest::Client::new()
             .get(format!("{}/v1/keysets", mint_url))
             .send()
             .await?
             .json()
             .await?;
-        let active_count = cashu_resp["keysets"]
+        let listed = cashu_resp["keysets"]
             .as_array()
-            .unwrap_or(&vec![])
+            .cloned()
+            .unwrap_or_default();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs();
+        for unit in &units {
+            let active: Vec<&str> = listed
+                .iter()
+                .filter(|k| k["unit"] == unit.as_str() && k["active"] == true)
+                .filter_map(|k| k["id"].as_str())
+                .collect();
+            assert_eq!(
+                active,
+                vec![post_active[unit].as_str()],
+                "/v1/keysets must list exactly the new active keyset of {unit}"
+            );
+        }
+        for k in listed
             .iter()
-            .filter(|k| k["active"].as_bool() == Some(true))
-            .count();
-        assert!(
-            active_count >= 1,
-            "CDK /v1/keysets must report at least 1 active keyset after rotation — got {}",
-            active_count
-        );
+            .filter(|k| k["unit"] == "ehash" && k["active"] == true)
+        {
+            let expiry = k["final_expiry"].as_u64();
+            assert!(
+                expiry.is_some_and(|e| e < now),
+                "an active legacy keyset must be the expired tombstone: {k}"
+            );
+        }
 
         info!(
-            "Lifecycle regression gate passed: old keyset {} in 'melting', new keysets active, {} CDK-active",
-            pre_keyset_id, active_count
+            "Rotation verified: {} units, one new active keyset each",
+            units.len()
         );
 
         env.stop().await?;

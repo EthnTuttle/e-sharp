@@ -1,6 +1,8 @@
 //! Integration test for the mint HTTP API.
 //!
-//! This test runs the ehash-mint binary and tests the NUT-28 quote lookup API.
+//! This test runs the ehash-mint binary and tests the NUT-28 quote lookup API,
+//! the tranche units in `/v1/tranches`, and the per-unit NUT-04/NUT-05
+//! settings in `/v1/info`.
 //! It's a lighter-weight test that doesn't require the full mining stack.
 
 use std::process::Stdio;
@@ -109,6 +111,11 @@ async fn test_mint_api_starts() -> anyhow::Result<()> {
         info!("Found {} quotes (expected 0 initially)", quotes.len());
         assert_eq!(quotes.len(), 0, "Should have no quotes initially");
 
+        if let Err(e) = check_units(&client, &mint_url).await {
+            mint.kill().await.ok();
+            return Err(e);
+        }
+
         // Cleanup
         mint.kill().await.ok();
         info!("Test passed!");
@@ -117,4 +124,51 @@ async fn test_mint_api_starts() -> anyhow::Result<()> {
     })
     .await
     .map_err(|_| anyhow::anyhow!("Test timed out"))?
+}
+
+/// Tranche `i` is unit `ehash-t{i}`; `/v1/info` offers the ehash method for
+/// minting in the tranche units only, and for melting in those plus the
+/// legacy `ehash` unit (drain only).
+async fn check_units(client: &MintClient, mint_url: &str) -> anyhow::Result<()> {
+    let tranches = client.get_tranches().await?.tranches;
+    anyhow::ensure!(!tranches.is_empty(), "mint lists no tranches");
+    let units: Vec<String> = tranches.iter().map(|t| t.unit.clone()).collect();
+    for t in &tranches {
+        anyhow::ensure!(
+            t.unit == format!("ehash-t{}", t.index),
+            "tranche {} has unit {:?}",
+            t.index,
+            t.unit
+        );
+    }
+
+    let info: serde_json::Value = reqwest::get(format!("{mint_url}/v1/info"))
+        .await?
+        .json()
+        .await?;
+    let ehash_units = |nut: &str| -> Vec<String> {
+        info["nuts"][nut]["methods"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|m| m["method"] == "ehash")
+            .filter_map(|m| m["unit"].as_str().map(str::to_string))
+            .collect()
+    };
+    let mint_units = ehash_units("4");
+    let melt_units = ehash_units("5");
+    info!(?units, ?mint_units, ?melt_units, "ehash units");
+
+    anyhow::ensure!(
+        mint_units == units,
+        "NUT-04 ehash units {mint_units:?} should be the tranche units {units:?}"
+    );
+    let mut expected = units.clone();
+    expected.push("ehash".to_string());
+    anyhow::ensure!(
+        melt_units == expected,
+        "NUT-05 ehash units {melt_units:?} should be {expected:?}"
+    );
+    Ok(())
 }

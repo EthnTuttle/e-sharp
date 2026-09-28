@@ -12,7 +12,9 @@
 //! 1. Mine block A → keyset A (Calculating) → orphan it → keyset A (Orphaned)
 //! 2. Mine block B → keyset B (Calculating) → orphan it → keyset B (Orphaned)
 //! 3. Mine block C → keyset C (Calculating) → confirm (5 blocks)
-//! 4. Assert keyset C melting and bucketed_keysets contains both A and B
+//! 4. Assert keyset C melting and bucketed_keysets contains both A and B,
+//!    and that C's payout went to the claimants holding signed supply (the
+//!    tokens minted between blocks B and C)
 //!
 //! Run with:
 //! cargo test -p ehash-tests --test e2e_double_orphan -- --nocapture --ignored
@@ -22,8 +24,9 @@ use std::time::Duration;
 use ehash_dev::config::DevConfig;
 use ehash_dev::env::DevEnvironment;
 use ehash_tests::helpers::{
-    display_block_hash, init_tracing, invalidate_block, start_mujina_cpu, test_wallet_with_hpub,
-    wait_for_keyset_id_state, wait_for_keyset_matching, wait_for_mint_api,
+    display_block_hash, init_tracing, invalidate_block, mint_all_quotes, payout_basis,
+    start_mujina_cpu, test_wallet_with_hpub, wait_for_keyset_id_state, wait_for_keyset_matching,
+    wait_for_mint_api,
 };
 use tokio::time::sleep;
 use tokio::time::timeout;
@@ -41,7 +44,7 @@ async fn test_double_orphan_bucket_chaining() -> anyhow::Result<()> {
     timeout(TEST_TIMEOUT, async {
         info!("Starting E2E test: double-orphan bucket chaining");
 
-        let (_wallet, hpub) = test_wallet_with_hpub();
+        let (wallet, hpub) = test_wallet_with_hpub();
         info!("Test wallet hpub: {}", hpub);
 
         let mut config = DevConfig::default();
@@ -190,6 +193,19 @@ async fn test_double_orphan_bucket_chaining() -> anyhow::Result<()> {
         );
         info!("Keyset B {} reached 'calculating'", keyset_b.keyset_id);
 
+        // Payouts go by signed supply, so mint the quotes now: they sign on the
+        // keysets that replaced B's cohort, which C's block makes claimants.
+        let (store, minted) = match mint_all_quotes(&mint_url, &wallet).await {
+            Ok(r) => r,
+            Err(e) => {
+                miner.kill().await.ok();
+                env.stop().await.ok();
+                return Err(e);
+            }
+        };
+        info!("Minted {} ehash across {} proofs after block B", minted, store.proofs.len());
+        assert!(minted > 0, "the shares of blocks A and B left PAID quotes to mint");
+
         // The block keyset B rotated on, not merely the current best block.
         let block_b_hash =
             display_block_hash(keyset_b.block_hash.as_deref().unwrap_or_default())?;
@@ -321,10 +337,40 @@ async fn test_double_orphan_bucket_chaining() -> anyhow::Result<()> {
             .as_ref()
             .expect("Melting keyset C must have melt_info");
 
-        assert!(
-            melt_info.available_sats > 0,
-            "available_sats must be > 0 (coinbase reward)"
-        );
+        // One pool, split over the claimants' signed supply: a claimant has a
+        // slice exactly when it holds supply, and our tokens are on claimants.
+        let lifecycle = ehash_cli::MintClient::new(&mint_url)
+            .get_keysets_lifecycle()
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to query lifecycle: {}", e))?;
+        let claimants: Vec<&ehash_cli::KeysetLifecycleInfo> = lifecycle
+            .iter()
+            .filter(|k| {
+                k.keyset_id == melting_c.keyset_id
+                    || melt_info.bucketed_keysets.contains(&k.keyset_id)
+            })
+            .collect();
+        let mut pool = 0;
+        for k in &claimants {
+            let slice = k.melt_info.as_ref().map_or(0, |m| m.available_sats);
+            pool += slice;
+            assert_eq!(
+                slice > 0,
+                payout_basis(k) > 0,
+                "claimant {} slice {} vs signed supply {}",
+                k.keyset_id,
+                slice,
+                payout_basis(k)
+            );
+        }
+        assert!(pool > 0, "the coinbase reward must be paid out to claimants");
+        for p in &store.proofs {
+            assert!(
+                claimants.iter().any(|k| k.keyset_id == p.keyset_id),
+                "proof keyset {} should be a claimant of C's payout",
+                p.keyset_id
+            );
+        }
         assert!(
             melt_info.bucketed_keysets.contains(&keyset_a.keyset_id),
             "Orphaned keyset A ({}) must be bucketed into keyset C's payout. \
@@ -356,10 +402,6 @@ async fn test_double_orphan_bucket_chaining() -> anyhow::Result<()> {
         assert_eq!(
             bucketed, orphaned,
             "keyset C's payout must bucket every orphaned keyset"
-        );
-        assert!(
-            melt_info.ehash_to_sat_ratio > 0.0,
-            "keyset C was credited with issuance, so its ratio must be positive"
         );
 
         info!(
