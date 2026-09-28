@@ -9,6 +9,7 @@
 
 pub mod amount;
 pub mod cdk_mint;
+pub mod cohort_signatory;
 pub mod epoch;
 pub mod melt;
 pub mod quote;
