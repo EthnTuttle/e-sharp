@@ -870,6 +870,7 @@ impl EhashMeltPayment {
 
     /// Refuse a melt before any reservation. The record makes a later check
     /// answer `Failed` too.
+    #[allow(clippy::too_many_arguments)]
     async fn reject(
         &self,
         manager: &KeysetLifecycleManager,

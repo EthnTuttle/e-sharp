@@ -848,7 +848,10 @@ mod tests {
 
         // Frames are processed in order, so the non-finite share (sent before
         // the chain tip) has already been handled — and must have been dropped.
-        assert!(share_rx.try_recv().is_err(), "non-finite ratio must be dropped");
+        assert!(
+            share_rx.try_recv().is_err(),
+            "non-finite ratio must be dropped"
+        );
 
         // Peer hangs up: the handler returns cleanly.
         drop(client_w);

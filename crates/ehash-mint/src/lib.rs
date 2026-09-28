@@ -303,7 +303,10 @@ impl EhashMintDaemon {
             })
             .collect();
         match self.keyset_manager.reconcile_units(&cdk_active).await {
-            Ok(adopted) => info!(adopted = adopted.len(), "Tranche units reconciled with the lifecycle"),
+            Ok(adopted) => info!(
+                adopted = adopted.len(),
+                "Tranche units reconciled with the lifecycle"
+            ),
             Err(e) => {
                 return Err(crate::Error::InvalidConfig(format!(
                     "tranche unit reconciliation failed: {e}"
@@ -343,17 +346,21 @@ impl EhashMintDaemon {
                 let mut started: Option<std::sync::Arc<cdk_ldk_node::CdkLdkNode>> = None;
 
                 for attempt in 1..=MAX_LDK_ATTEMPTS {
-                    let node = match ldk::create_ldk_node(ldk_config, rpc_config, cdk_mint.kv_store()) {
-                        Ok(n) => n,
-                        Err(e) => {
-                            warn!(error = %e, attempt, "Failed to create LDK node");
-                            if attempt < MAX_LDK_ATTEMPTS {
-                                info!("Retrying LDK startup in {}s...", LDK_RETRY_DELAY.as_secs());
-                                tokio::time::sleep(LDK_RETRY_DELAY).await;
+                    let node =
+                        match ldk::create_ldk_node(ldk_config, rpc_config, cdk_mint.kv_store()) {
+                            Ok(n) => n,
+                            Err(e) => {
+                                warn!(error = %e, attempt, "Failed to create LDK node");
+                                if attempt < MAX_LDK_ATTEMPTS {
+                                    info!(
+                                        "Retrying LDK startup in {}s...",
+                                        LDK_RETRY_DELAY.as_secs()
+                                    );
+                                    tokio::time::sleep(LDK_RETRY_DELAY).await;
+                                }
+                                continue;
                             }
-                            continue;
-                        }
-                    };
+                        };
 
                     match ldk::start_ldk_node(node).await {
                         Ok(node_arc) => {

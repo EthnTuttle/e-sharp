@@ -347,9 +347,7 @@ impl KeysetLifecycle {
     }
 
     /// Transition to calculating state for the legacy-unit migration.
-    pub fn transition_to_calculating_unit_migration(
-        &mut self,
-    ) -> Result<(), StateTransitionError> {
+    pub fn transition_to_calculating_unit_migration(&mut self) -> Result<(), StateTransitionError> {
         if !self.state.is_active() {
             return Err(StateTransitionError::InvalidTransition {
                 from: self.state.name().to_string(),

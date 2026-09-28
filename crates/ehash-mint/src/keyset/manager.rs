@@ -368,7 +368,8 @@ impl KeysetLifecycleManager {
         // of every claimant first: a failed read then aborts before any state
         // has moved. CDK stops signing on a keyset once it rotates, so the
         // cohort's supply cannot grow after this point.
-        let mut claimant_ids: Vec<KeysetId> = actives.iter().map(|lc| lc.keyset_id.clone()).collect();
+        let mut claimant_ids: Vec<KeysetId> =
+            actives.iter().map(|lc| lc.keyset_id.clone()).collect();
         claimant_ids.extend(self.store.get_orphan_bucket().await);
         let supplies = self.read_supplies(&claimant_ids).await?;
 
@@ -1414,7 +1415,9 @@ impl KeysetLifecycleManager {
             .as_ref()
             .ok_or(ManagerError::RotateCallbackNotSet)?;
 
-        callback(tranche_index).await.map_err(ManagerError::RotateFailed)
+        callback(tranche_index)
+            .await
+            .map_err(ManagerError::RotateFailed)
     }
 
     /// The current cohort: the Active keyset of every tranche unit, in
@@ -1509,9 +1512,15 @@ impl KeysetLifecycleManager {
         &self,
     ) -> Result<Option<Vec<(KeysetId, usize)>>, ManagerError> {
         let _guard = self.rotation_lock.lock().await;
-        let migrated = self.store.migrate_legacy_active(LEGACY_MIGRATION_FLAG).await?;
+        let migrated = self
+            .store
+            .migrate_legacy_active(LEGACY_MIGRATION_FLAG)
+            .await?;
         if let Some(rows) = &migrated {
-            info!(count = rows.len(), "Migrated legacy ehash keysets to the next payout");
+            info!(
+                count = rows.len(),
+                "Migrated legacy ehash keysets to the next payout"
+            );
         }
         Ok(migrated)
     }
@@ -2594,7 +2603,10 @@ mod tests {
             .sum();
         let carry = manager.store.get_payout_carryover().await.unwrap();
         assert_eq!(backed, pool, "the coinbase backs the cohort once");
-        assert_eq!(carry, 0, "a repeated payout must not carry the pool forward");
+        assert_eq!(
+            carry, 0,
+            "a repeated payout must not carry the pool forward"
+        );
     }
 
     fn calculating_ids(all: &[KeysetLifecycle]) -> Vec<KeysetId> {
@@ -2935,8 +2947,16 @@ mod tests {
         let found = [0xf0; 32];
         assert_eq!(manager.found_block_position(&found).await, None);
 
-        manager.store.record_chain_tip(99, [0x99; 32], None).await.unwrap();
-        manager.store.record_chain_tip(100, [0xaa; 32], None).await.unwrap();
+        manager
+            .store
+            .record_chain_tip(99, [0x99; 32], None)
+            .await
+            .unwrap();
+        manager
+            .store
+            .record_chain_tip(100, [0xaa; 32], None)
+            .await
+            .unwrap();
         // Report before the tip that includes the block: the block extends the tip.
         assert_eq!(
             manager.found_block_position(&found).await,
@@ -2944,7 +2964,11 @@ mod tests {
         );
 
         // A tip naming the block itself was recorded first.
-        manager.store.record_chain_tip(101, found, None).await.unwrap();
+        manager
+            .store
+            .record_chain_tip(101, found, None)
+            .await
+            .unwrap();
         assert_eq!(
             manager.found_block_position(&found).await,
             Some((101, [0xaa; 32]))
@@ -2986,8 +3010,17 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, weight)| {
-                let ceiling = if i + 1 == weights.len() { 1.0 } else { floor * 10.0 };
-                let t = TrancheConfig { floor, ceiling, base_reward: 10, weight: *weight };
+                let ceiling = if i + 1 == weights.len() {
+                    1.0
+                } else {
+                    floor * 10.0
+                };
+                let t = TrancheConfig {
+                    floor,
+                    ceiling,
+                    base_reward: 10,
+                    weight: *weight,
+                };
                 floor = ceiling;
                 t
             })
@@ -2998,7 +3031,11 @@ mod tests {
     /// rotate and returns `t{tranche}_{n}`.
     async fn unit_manager(
         tranches: Vec<TrancheConfig>,
-    ) -> (KeysetLifecycleManager, Arc<std::sync::Mutex<Vec<usize>>>, Arc<StubSupply>) {
+    ) -> (
+        KeysetLifecycleManager,
+        Arc<std::sync::Mutex<Vec<usize>>>,
+        Arc<StubSupply>,
+    ) {
         use std::sync::atomic::{AtomicU64, Ordering};
         let store = Arc::new(KeysetStore::new_in_memory());
         let manager = KeysetLifecycleManager::new(test_config(), store, tranches);
@@ -3032,12 +3069,19 @@ mod tests {
         adopt_initial(&manager).await;
         assert!(calls.lock().unwrap().is_empty(), "adoption must not rotate");
 
-        manager.handle_block_found([1; 32], [0; 32], 10).await.unwrap();
+        manager
+            .handle_block_found([1; 32], [0; 32], 10)
+            .await
+            .unwrap();
 
         assert_eq!(*calls.lock().unwrap(), vec![0, 1, 2, 3, 4]);
         for i in 0..5 {
             let active = manager.store.get_active_for_tranche(i).await.unwrap();
-            assert!(active.keyset_id.starts_with(&format!("t{i}_")), "tranche {i} got {}", active.keyset_id);
+            assert!(
+                active.keyset_id.starts_with(&format!("t{i}_")),
+                "tranche {i} got {}",
+                active.keyset_id
+            );
             assert_eq!(active.unit, format!("ehash-t{i}"));
             let old = manager.store.get(&format!("t{i}_init")).await.unwrap();
             assert!(old.state.is_calculating());
@@ -3060,16 +3104,27 @@ mod tests {
         let pool = manager.config.calculate_available_sats(10_000);
         let t0 = manager.store.get(&"t0_init".to_string()).await.unwrap();
         let t1 = manager.store.get(&"t1_init".to_string()).await.unwrap();
-        assert_eq!(melting_sats(&t0), 0, "credited but unsigned supply is not paid");
+        assert_eq!(
+            melting_sats(&t0),
+            0,
+            "credited but unsigned supply is not paid"
+        );
         assert_eq!(melting_sats(&t1), pool);
         match t1.state {
-            KeysetState::Melting { total_ehash, ehash_to_sat_ratio, .. } => {
+            KeysetState::Melting {
+                total_ehash,
+                ehash_to_sat_ratio,
+                ..
+            } => {
                 assert_eq!(total_ehash, 500);
                 assert!((ehash_to_sat_ratio - pool as f64 / 500.0).abs() < 1e-9);
             }
             other => panic!("expected Melting, got {}", other.name()),
         }
-        assert_eq!(t0.total_issued_ehash, 1_000, "the credit is kept for display");
+        assert_eq!(
+            t0.total_issued_ehash, 1_000,
+            "the credit is kept for display"
+        );
     }
 
     /// LN supplies are read before anything moves: a failed read leaves the
@@ -3082,7 +3137,10 @@ mod tests {
 
         let result = manager.handle_ln_payment([3; 32], 10_000).await;
 
-        assert!(matches!(result, Err(ManagerError::SupplyReadFailed(_))), "{result:?}");
+        assert!(
+            matches!(result, Err(ManagerError::SupplyReadFailed(_))),
+            "{result:?}"
+        );
         assert!(calls.lock().unwrap().is_empty());
         for i in 0..2 {
             let lc = manager.store.get(&format!("t{i}_init")).await.unwrap();
@@ -3104,7 +3162,13 @@ mod tests {
         manager.handle_difficulty_retarget(2016, 1.0).await.unwrap();
 
         assert_eq!(*calls.lock().unwrap(), vec![1, 2]);
-        assert!(manager.store.get(&"t0_init".to_string()).await.unwrap().state.is_active());
+        assert!(manager
+            .store
+            .get(&"t0_init".to_string())
+            .await
+            .unwrap()
+            .state
+            .is_active());
         let bucket = manager.store.get_orphan_bucket().await;
         assert!(bucket.contains(&"t1_init".to_string()));
         assert!(bucket.contains(&"t2_init".to_string()));
@@ -3143,7 +3207,8 @@ mod tests {
             for i in 0..n {
                 let id = format!("c{round}_{i}");
                 let mut lc = KeysetLifecycle::new_active(id.clone(), i);
-                lc.transition_to_calculating_block([7; 32], [0; 32], 10).unwrap();
+                lc.transition_to_calculating_block([7; 32], [0; 32], 10)
+                    .unwrap();
                 manager.store.upsert(lc).await.unwrap();
                 supply.set(&id, rng.below(3) * rng.below(1_000_000));
                 trigger.push(id);
@@ -3153,9 +3218,14 @@ mod tests {
                 let tranche = rng.below(n as u64) as usize;
                 let id = format!("b{round}_{j}");
                 let mut lc = KeysetLifecycle::new_active(id.clone(), tranche);
-                lc.transition_to_calculating_difficulty_retarget(2016, 1.0).unwrap();
+                lc.transition_to_calculating_difficulty_retarget(2016, 1.0)
+                    .unwrap();
                 manager.store.upsert(lc).await.unwrap();
-                manager.store.add_to_orphan_bucket_for_tranche(id.clone(), tranche).await.unwrap();
+                manager
+                    .store
+                    .add_to_orphan_bucket_for_tranche(id.clone(), tranche)
+                    .await
+                    .unwrap();
                 supply.set(&id, rng.below(1_000_000));
             }
             // A bucketed keyset also named in the trigger must not be paid twice.
@@ -3175,25 +3245,49 @@ mod tests {
             claimants.sort();
             claimants.dedup();
             let melting = manager.store.get_melting().await;
-            let mut melting_ids: Vec<KeysetId> = melting.iter().map(|lc| lc.keyset_id.clone()).collect();
+            let mut melting_ids: Vec<KeysetId> =
+                melting.iter().map(|lc| lc.keyset_id.clone()).collect();
             melting_ids.sort();
-            assert_eq!(melting_ids, claimants, "round {round}: each claimant melts exactly once");
+            assert_eq!(
+                melting_ids, claimants,
+                "round {round}: each claimant melts exactly once"
+            );
 
             let paid: u64 = melting.iter().map(melting_sats).sum();
             let carry_out = manager.store.get_payout_carryover().await.unwrap();
-            assert!(paid <= pool, "round {round}: slices {paid} exceed pool {pool}");
-            assert_eq!(paid + carry_out, pool, "round {round}: every sat is paid or carried");
+            assert!(
+                paid <= pool,
+                "round {round}: slices {paid} exceed pool {pool}"
+            );
+            assert_eq!(
+                paid + carry_out,
+                pool,
+                "round {round}: every sat is paid or carried"
+            );
 
             let mut per_unit: HashMap<usize, f64> = HashMap::new();
             for lc in &melting {
-                if let KeysetState::Melting { ehash_to_sat_ratio, total_ehash, available_sats, .. } = lc.state {
+                if let KeysetState::Melting {
+                    ehash_to_sat_ratio,
+                    total_ehash,
+                    available_sats,
+                    ..
+                } = lc.state
+                {
                     let backed = ehash_to_sat_ratio * total_ehash as f64;
-                    assert!(backed <= available_sats as f64 + 1e-6, "round {round}: {} over-backed", lc.keyset_id);
+                    assert!(
+                        backed <= available_sats as f64 + 1e-6,
+                        "round {round}: {} over-backed",
+                        lc.keyset_id
+                    );
                     *per_unit.entry(lc.tranche_index).or_default() += backed;
                 }
             }
             let issued: f64 = per_unit.values().sum();
-            assert!(issued <= pool as f64 + 1e-6, "round {round}: sum(ratio*S) {issued} > pool {pool}");
+            assert!(
+                issued <= pool as f64 + 1e-6,
+                "round {round}: sum(ratio*S) {issued} > pool {pool}"
+            );
             assert!(manager.store.get_orphan_bucket().await.is_empty());
         }
     }
@@ -3207,11 +3301,13 @@ mod tests {
 
         // Tranche 0: CDK rotated, lifecycle write lost -> adopt CDK's keyset.
         let mut lc = manager.store.get(&"t0_init".to_string()).await.unwrap();
-        lc.transition_to_calculating_block([1; 32], [0; 32], 5).unwrap();
+        lc.transition_to_calculating_block([1; 32], [0; 32], 5)
+            .unwrap();
         manager.store.update(lc).await.unwrap();
         // Tranche 1: transitioned, CDK never rotated -> rotate.
         let mut lc = manager.store.get(&"t1_init".to_string()).await.unwrap();
-        lc.transition_to_calculating_block([1; 32], [0; 32], 5).unwrap();
+        lc.transition_to_calculating_block([1; 32], [0; 32], 5)
+            .unwrap();
         manager.store.update(lc).await.unwrap();
         // Tranche 2: Active row CDK no longer signs on -> retire and adopt.
         // Tranche 3: consistent.
@@ -3227,22 +3323,70 @@ mod tests {
 
         assert_eq!(*calls.lock().unwrap(), vec![1], "only tranche 1 rotates");
         assert_eq!(adopted.len(), 3);
-        assert_eq!(manager.store.get_active_for_tranche(0).await.unwrap().keyset_id, "t0_cdk");
-        assert!(manager.store.get_active_for_tranche(1).await.unwrap().keyset_id.starts_with("t1_"));
-        assert_eq!(manager.store.get_active_for_tranche(2).await.unwrap().keyset_id, "t2_cdk");
-        assert_eq!(manager.store.get_active_for_tranche(3).await.unwrap().keyset_id, "t3_init");
+        assert_eq!(
+            manager
+                .store
+                .get_active_for_tranche(0)
+                .await
+                .unwrap()
+                .keyset_id,
+            "t0_cdk"
+        );
+        assert!(manager
+            .store
+            .get_active_for_tranche(1)
+            .await
+            .unwrap()
+            .keyset_id
+            .starts_with("t1_"));
+        assert_eq!(
+            manager
+                .store
+                .get_active_for_tranche(2)
+                .await
+                .unwrap()
+                .keyset_id,
+            "t2_cdk"
+        );
+        assert_eq!(
+            manager
+                .store
+                .get_active_for_tranche(3)
+                .await
+                .unwrap()
+                .keyset_id,
+            "t3_init"
+        );
         let retired = manager.store.get(&"t2_init".to_string()).await.unwrap();
         assert!(matches!(
             retired.state,
-            KeysetState::Calculating { trigger: PayoutTrigger::UnitMigration { .. }, .. }
+            KeysetState::Calculating {
+                trigger: PayoutTrigger::UnitMigration { .. },
+                ..
+            }
         ));
-        assert_eq!(manager.store.get_orphan_bucket_for_tranche(2).await, vec!["t2_init".to_string()]);
-        assert_eq!(manager.store.get_all_active().await.len(), 4, "one Active row per tranche");
+        assert_eq!(
+            manager.store.get_orphan_bucket_for_tranche(2).await,
+            vec!["t2_init".to_string()]
+        );
+        assert_eq!(
+            manager.store.get_all_active().await.len(),
+            4,
+            "one Active row per tranche"
+        );
 
         // A consistent restart changes nothing.
         let mut cdk = HashMap::new();
         for i in 0..4 {
-            cdk.insert(i, manager.store.get_active_for_tranche(i).await.unwrap().keyset_id);
+            cdk.insert(
+                i,
+                manager
+                    .store
+                    .get_active_for_tranche(i)
+                    .await
+                    .unwrap()
+                    .keyset_id,
+            );
         }
         assert!(manager.reconcile_units(&cdk).await.unwrap().is_empty());
         assert_eq!(calls.lock().unwrap().len(), 1);
@@ -3262,20 +3406,45 @@ mod tests {
         let mut melting = KeysetLifecycle::new_active("legacy_melting".to_string(), 1);
         melting.unit = crate::keyset::LEGACY_UNIT.to_string();
         melting.transition_to_calculating_ln([4; 32], 1).unwrap();
-        melting.transition_to_melting(0.5, 10, 20, 1, vec![], 0).unwrap();
+        melting
+            .transition_to_melting(0.5, 10, 20, 1, vec![], 0)
+            .unwrap();
         manager.store.upsert(melting).await.unwrap();
 
         let migrated = manager.migrate_legacy_units().await.unwrap().unwrap();
         assert_eq!(migrated.len(), 2);
-        assert_eq!(manager.migrate_legacy_units().await.unwrap(), None, "second run is a no-op");
+        assert_eq!(
+            manager.migrate_legacy_units().await.unwrap(),
+            None,
+            "second run is a no-op"
+        );
 
-        assert_eq!(manager.store.get_orphan_bucket_for_tranche(0).await, vec!["legacy0".to_string()]);
-        assert_eq!(manager.store.get_orphan_bucket_for_tranche(1).await, vec!["legacy1".to_string()]);
-        assert!(manager.store.get(&"legacy_melting".to_string()).await.unwrap().state.is_melting());
+        assert_eq!(
+            manager.store.get_orphan_bucket_for_tranche(0).await,
+            vec!["legacy0".to_string()]
+        );
+        assert_eq!(
+            manager.store.get_orphan_bucket_for_tranche(1).await,
+            vec!["legacy1".to_string()]
+        );
+        assert!(manager
+            .store
+            .get(&"legacy_melting".to_string())
+            .await
+            .unwrap()
+            .state
+            .is_melting());
 
         adopt_initial(&manager).await;
-        manager.handle_block_found([5; 32], [0; 32], 20).await.unwrap();
-        assert_eq!(*calls.lock().unwrap(), vec![0, 1], "legacy rows are not rotated");
+        manager
+            .handle_block_found([5; 32], [0; 32], 20)
+            .await
+            .unwrap();
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![0, 1],
+            "legacy rows are not rotated"
+        );
     }
 
     #[tokio::test]
@@ -3287,10 +3456,17 @@ mod tests {
         manager.store.upsert(lc.clone()).await.unwrap();
         assert!(matches!(
             manager.validate_tranche_config().await,
-            Err(ManagerError::TrancheConfigShrunk { configured: 2, needed: 4 })
+            Err(ManagerError::TrancheConfigShrunk {
+                configured: 2,
+                needed: 4
+            })
         ));
 
-        lc.state = KeysetState::Expired { expired_at: 1, unredeemed_ehash: 0, unredeemed_sats: 0 };
+        lc.state = KeysetState::Expired {
+            expired_at: 1,
+            unredeemed_ehash: 0,
+            unredeemed_sats: 0,
+        };
         manager.store.update(lc).await.unwrap();
         manager.validate_tranche_config().await.unwrap();
     }

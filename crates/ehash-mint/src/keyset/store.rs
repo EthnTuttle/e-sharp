@@ -1273,7 +1273,16 @@ fn get_with_conn(
             "SELECT state, total_issued_ehash, created_at, tranche_index, notes, unit
              FROM ehash_keysets WHERE keyset_id = ?1",
             params![keyset_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
         )
         .optional()
         .map_err(StoreError::from_db)?;
@@ -2949,7 +2958,10 @@ mod tests {
         legacy.transition_to_calculating_unit_migration().unwrap();
         store.upsert(legacy.clone()).await.unwrap();
 
-        assert_eq!(store.get(&"ks_t3".to_string()).await.unwrap().unit, "ehash-t3");
+        assert_eq!(
+            store.get(&"ks_t3".to_string()).await.unwrap().unit,
+            "ehash-t3"
+        );
         let loaded = store.get(&"ks_legacy".to_string()).await.unwrap();
         assert_eq!(loaded.unit, "ehash");
         assert!(loaded.is_legacy_unit());
@@ -3009,7 +3021,10 @@ mod tests {
             }
         ));
 
-        let migrated = store.migrate_legacy_active("legacy_units_migrated").await.unwrap();
+        let migrated = store
+            .migrate_legacy_active("legacy_units_migrated")
+            .await
+            .unwrap();
         assert_eq!(migrated, Some(vec![("old_active".to_string(), 1)]));
         drop(store);
 
@@ -3058,16 +3073,37 @@ mod tests {
             migrated,
             vec![("legacy_t0".to_string(), 0), ("legacy_t4".to_string(), 4)]
         );
-        assert_eq!(store.get_orphan_bucket_for_tranche(4).await, vec!["legacy_t4"]);
-        assert_eq!(store.get_orphan_bucket_for_tranche(0).await, vec!["legacy_t0"]);
-        assert!(store.get(&"legacy_melting".to_string()).await.unwrap().state.is_melting());
-        assert!(store.get(&"new_t0".to_string()).await.unwrap().state.is_active());
+        assert_eq!(
+            store.get_orphan_bucket_for_tranche(4).await,
+            vec!["legacy_t4"]
+        );
+        assert_eq!(
+            store.get_orphan_bucket_for_tranche(0).await,
+            vec!["legacy_t0"]
+        );
+        assert!(store
+            .get(&"legacy_melting".to_string())
+            .await
+            .unwrap()
+            .state
+            .is_melting());
+        assert!(store
+            .get(&"new_t0".to_string())
+            .await
+            .unwrap()
+            .state
+            .is_active());
         assert!(store.get_meta("flag").await.unwrap().is_some());
 
         // A legacy row that turns up Active later is not migrated again.
         store.upsert(legacy("legacy_late", 2)).await.unwrap();
         assert_eq!(store.migrate_legacy_active("flag").await.unwrap(), None);
-        assert!(store.get(&"legacy_late".to_string()).await.unwrap().state.is_active());
+        assert!(store
+            .get(&"legacy_late".to_string())
+            .await
+            .unwrap()
+            .state
+            .is_active());
     }
 
     #[tokio::test]
