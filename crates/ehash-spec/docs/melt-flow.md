@@ -91,7 +91,9 @@ Execution burns the ehash proofs and delivers sats to the user.
 
 1. **Re-validate all constraints** -- Keyset state, minimum, liquidity, and
    expiry are checked again at execution time (state may have changed since the
-   quote was issued).
+   quote was issued). Every input proof must be on the quoted keyset, and the
+   inputs must add up to exactly `ehash_amount`: no NUT-08 change, which would
+   be signed on the Active keyset and bypass the swap guard.
 
 2. **Branch: bolt11 provided AND LN backend available** --
    - Parse and validate the BOLT11 invoice.

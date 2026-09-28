@@ -403,6 +403,13 @@ the legacy `ehash` unit are refused as well. The HTTP guard is an axum layer on
 the exact `/v1/swap` path; it buffers at most 64 KiB (413 above) and passes a
 body that does not parse as a swap request through to CDK.
 
+Melts are exact for the same reason. NUT-08 melt change would be signed on the
+unit's Active keyset, so a melt of more proofs than its quote would move the
+surplus into the next cohort. `make_payment` therefore refuses, before it
+reserves anything, a melt whose inputs do not add up to exactly the quote's
+`ehash_amount` (ehash keysets charge no input fee and quotes carry no fee
+reserve). The proofs stay unspent.
+
 Proofs on a non-Active keyset remain usable: they can be melted while their
 keyset is Melting, and wallets send them in **exact denominations only**, with
 no change. A receiving wallet stores such proofs without swapping them and uses
