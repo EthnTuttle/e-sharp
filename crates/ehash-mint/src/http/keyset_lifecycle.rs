@@ -12,7 +12,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-use crate::keyset::{KeysetLifecycleManager, KeysetState, PayoutTrigger};
+use crate::keyset::{KeysetLifecycle, KeysetLifecycleManager, KeysetState, PayoutTrigger};
 
 /// State for keyset lifecycle endpoints.
 #[derive(Clone)]
@@ -36,8 +36,15 @@ pub struct KeysetLifecycleInfo {
     pub state: String,
     /// Difficulty tranche index (indexes into /v1/tranches array)
     pub tranche_index: usize,
-    /// Total ehash issued against this keyset
+    /// Cashu currency unit of the keyset (`ehash-t{i}`, or legacy `ehash`)
+    #[serde(default)]
+    pub unit: String,
+    /// Ehash credited to this keyset at share time (informational)
     pub total_issued_ehash: u64,
+    /// Signed supply still outstanding on this keyset (CDK issued minus
+    /// redeemed). This is the payout basis. Absent if it cannot be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outstanding_ehash: Option<u64>,
     /// Total ehash redeemed (for melting keysets)
     pub redeemed_ehash: u64,
     /// Melt info if keyset is in Melting state
@@ -83,6 +90,55 @@ pub struct MeltInfoResponse {
     pub bucketed_keysets: Vec<String>,
 }
 
+/// API view of one lifecycle row.
+fn lifecycle_info(
+    state: &KeysetLifecycleState,
+    lifecycle: &KeysetLifecycle,
+    outstanding_ehash: Option<u64>,
+) -> KeysetLifecycleInfo {
+    let (melt_info, redeemed_ehash) = if let KeysetState::Melting {
+        ehash_to_sat_ratio,
+        available_sats,
+        min_melt_sats,
+        entered_at_height,
+        bucketed_keysets,
+        paid_out_sats,
+        redeemed_ehash,
+        ..
+    } = &lifecycle.state
+    {
+        let remaining_sats = available_sats.saturating_sub(*paid_out_sats);
+        let expires_at_height = entered_at_height + state.manager.config().melting_expiry_blocks;
+
+        (
+            Some(MeltInfoResponse {
+                ehash_to_sat_ratio: *ehash_to_sat_ratio,
+                available_sats: *available_sats,
+                remaining_sats,
+                min_melt_sats: *min_melt_sats,
+                entered_at_height: *entered_at_height,
+                expires_at_height,
+                bucketed_keysets: bucketed_keysets.clone(),
+            }),
+            *redeemed_ehash,
+        )
+    } else {
+        (None, 0)
+    };
+
+    KeysetLifecycleInfo {
+        keyset_id: lifecycle.keyset_id.clone(),
+        state: lifecycle.state.name().to_string(),
+        tranche_index: lifecycle.tranche_index,
+        unit: lifecycle.unit.clone(),
+        total_issued_ehash: lifecycle.total_issued_ehash,
+        outstanding_ehash,
+        redeemed_ehash,
+        melt_info,
+        block_hash: block_hash_of(&lifecycle.state),
+    }
+}
+
 /// GET /v1/keysets/lifecycle
 ///
 /// List all keysets with their lifecycle state.
@@ -92,48 +148,16 @@ pub async fn get_keysets_lifecycle(
     let store = state.manager.store();
     let lifecycles = store.get_all().await;
 
+    let ids: Vec<String> = lifecycles.iter().map(|l| l.keyset_id.clone()).collect();
+    let supplies = state.manager.outstanding_supplies(&ids).await;
+
     let keysets: Vec<KeysetLifecycleInfo> = lifecycles
-        .into_iter()
+        .iter()
         .map(|lifecycle| {
-            let (melt_info, redeemed_ehash) = if let KeysetState::Melting {
-                ehash_to_sat_ratio,
-                available_sats,
-                min_melt_sats,
-                entered_at_height,
-                bucketed_keysets,
-                paid_out_sats,
-                redeemed_ehash,
-                ..
-            } = &lifecycle.state
-            {
-                let remaining_sats = available_sats.saturating_sub(*paid_out_sats);
-                let expires_at_height = entered_at_height + state.manager.config().melting_expiry_blocks;
-
-                (
-                    Some(MeltInfoResponse {
-                        ehash_to_sat_ratio: *ehash_to_sat_ratio,
-                        available_sats: *available_sats,
-                        remaining_sats,
-                        min_melt_sats: *min_melt_sats,
-                        entered_at_height: *entered_at_height,
-                        expires_at_height,
-                        bucketed_keysets: bucketed_keysets.clone(),
-                    }),
-                    *redeemed_ehash,
-                )
-            } else {
-                (None, 0)
-            };
-
-            KeysetLifecycleInfo {
-                keyset_id: lifecycle.keyset_id.clone(),
-                state: lifecycle.state.name().to_string(),
-                tranche_index: lifecycle.tranche_index,
-                total_issued_ehash: lifecycle.total_issued_ehash,
-                redeemed_ehash,
-                melt_info,
-                block_hash: block_hash_of(&lifecycle.state),
-            }
+            let outstanding = supplies
+                .as_ref()
+                .map(|s| s.get(&lifecycle.keyset_id).copied().unwrap_or(0));
+            lifecycle_info(&state, lifecycle, outstanding)
         })
         .collect();
 
@@ -151,45 +175,12 @@ pub async fn get_keyset_lifecycle(
 
     match store.get(&keyset_id).await {
         Some(lifecycle) => {
-            let (melt_info, redeemed_ehash) = if let KeysetState::Melting {
-                ehash_to_sat_ratio,
-                available_sats,
-                min_melt_sats,
-                entered_at_height,
-                bucketed_keysets,
-                paid_out_sats,
-                redeemed_ehash,
-                ..
-            } = &lifecycle.state
-            {
-                let remaining_sats = available_sats.saturating_sub(*paid_out_sats);
-                let expires_at_height = entered_at_height + state.manager.config().melting_expiry_blocks;
-
-                (
-                    Some(MeltInfoResponse {
-                        ehash_to_sat_ratio: *ehash_to_sat_ratio,
-                        available_sats: *available_sats,
-                        remaining_sats,
-                        min_melt_sats: *min_melt_sats,
-                        entered_at_height: *entered_at_height,
-                        expires_at_height,
-                        bucketed_keysets: bucketed_keysets.clone(),
-                    }),
-                    *redeemed_ehash,
-                )
-            } else {
-                (None, 0)
-            };
-
-            let info = KeysetLifecycleInfo {
-                keyset_id: lifecycle.keyset_id.clone(),
-                state: lifecycle.state.name().to_string(),
-                tranche_index: lifecycle.tranche_index,
-                total_issued_ehash: lifecycle.total_issued_ehash,
-                redeemed_ehash,
-                melt_info,
-                block_hash: block_hash_of(&lifecycle.state),
-            };
+            let outstanding = state
+                .manager
+                .outstanding_supplies(std::slice::from_ref(&lifecycle.keyset_id))
+                .await
+                .map(|s| s.get(&lifecycle.keyset_id).copied().unwrap_or(0));
+            let info = lifecycle_info(&state, &lifecycle, outstanding);
 
             (StatusCode::OK, Json(info)).into_response()
         }

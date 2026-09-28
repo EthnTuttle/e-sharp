@@ -34,6 +34,9 @@ pub struct TokenBalance {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct TrancheBalance {
     pub tranche_index: usize,
+    /// Cashu currency unit of the keyset (`ehash-t{i}`, or legacy `ehash`).
+    #[serde(default)]
+    pub unit: String,
     pub ehash: u64,
     pub keyset_id: String,
     pub keyset_state: KeysetState,

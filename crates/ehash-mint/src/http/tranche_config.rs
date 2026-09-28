@@ -22,6 +22,9 @@ pub struct TrancheConfigResponse {
 pub struct TrancheEntry {
     /// Position index (0-based)
     pub index: usize,
+    /// Cashu currency unit this tranche is quoted and minted in
+    #[serde(default)]
+    pub unit: String,
     /// Raw configuration as stored in the mint
     pub raw: RawTrancheConfig,
     /// Computed display-friendly values for UI rendering
@@ -105,6 +108,7 @@ pub async fn get_tranches(State(state): State<KeysetLifecycleState>) -> impl Int
 
             TrancheEntry {
                 index: i,
+                unit: crate::mint::cdk_mint::tranche_unit_name(i),
                 raw: RawTrancheConfig {
                     floor: t.floor,
                     ceiling: t.ceiling,

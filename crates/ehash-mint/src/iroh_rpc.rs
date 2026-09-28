@@ -28,7 +28,7 @@ use ehash_iroh::services::EhashMintService;
 use ehash_iroh::types::{
     CheckPaymentRequest, CheckPaymentResponse, GenerateBolt11Request, GenerateBolt11Response,
     KeysetState, MeltExecuteRequest, MeltQuoteRequest, MeltQuoteResponse, MeltResult, PairAck,
-    PairRequest, ServiceHealth, TokenBalance,
+    PairRequest, ServiceHealth, TokenBalance, TrancheBalance,
 };
 use ehash_iroh::conn::{Connection, Endpoint, Incoming, SendStream, RecvStream, VarInt};
 use ehash_iroh::{IrohConfig, IrohEndpoint};
@@ -118,20 +118,66 @@ impl EhashMintService for MintRpcHandler {
     async fn get_balance(&self) -> Result<TokenBalance> {
         match &self.keyset_manager {
             Some(km) => {
-                let store = km.store();
-                let lifecycles = store.get_all().await;
-                let total_ehash: u64 = lifecycles
-                    .iter()
-                    .filter(|lc| matches!(
-                        lc.state,
-                        crate::keyset::KeysetState::Active | crate::keyset::KeysetState::Melting { .. }
-                    ))
-                    .map(|lc| lc.total_issued_ehash)
-                    .sum();
+                use crate::keyset::KeysetState as Lc;
+
+                // Keysets whose proofs still carry value: the live cohort,
+                // cohorts awaiting their ratio, and cohorts in their melt window.
+                let lifecycles: Vec<_> = km
+                    .store()
+                    .get_all()
+                    .await
+                    .into_iter()
+                    .filter(|lc| {
+                        matches!(lc.state, Lc::Active | Lc::Calculating { .. } | Lc::Melting { .. })
+                    })
+                    .collect();
+                let ids: Vec<String> = lifecycles.iter().map(|lc| lc.keyset_id.clone()).collect();
+                let supplies = km.outstanding_supplies(&ids).await;
+
+                let tranches: Vec<TrancheBalance> = lifecycles
+                    .into_iter()
+                    .map(|lc| {
+                        // Signed supply when readable, share-time credit otherwise.
+                        let ehash = supplies
+                            .as_ref()
+                            .map(|s| s.get(&lc.keyset_id).copied().unwrap_or(0))
+                            .unwrap_or(lc.total_issued_ehash);
+                        let (keyset_state, estimated_sats) = match &lc.state {
+                            Lc::Active => (ehash_iroh::KeysetState::Active, 0),
+                            Lc::Calculating { started_at_height, .. } => (
+                                ehash_iroh::KeysetState::Calculating {
+                                    started_at_height: *started_at_height,
+                                },
+                                0,
+                            ),
+                            Lc::Melting {
+                                ehash_to_sat_ratio,
+                                entered_at_height,
+                                ..
+                            } => (
+                                ehash_iroh::KeysetState::Melting {
+                                    ehash_to_sat_ratio: *ehash_to_sat_ratio,
+                                    expires_at_height: entered_at_height
+                                        + km.config().melting_expiry_blocks,
+                                },
+                                (ehash as f64 * ehash_to_sat_ratio).floor() as u64,
+                            ),
+                            _ => (ehash_iroh::KeysetState::Expired, 0),
+                        };
+                        TrancheBalance {
+                            tranche_index: lc.tranche_index,
+                            unit: lc.unit.clone(),
+                            ehash,
+                            keyset_id: lc.keyset_id,
+                            keyset_state,
+                            estimated_sats,
+                        }
+                    })
+                    .collect();
                 Ok(TokenBalance {
-                    total_ehash,
-                    tranches: vec![],
-                    estimated_sats: 0,
+                    total_ehash: tranches.iter().map(|t| t.ehash).sum(),
+                    estimated_sats: tranches.iter().map(|t| t.estimated_sats).sum(),
+                    tranches,
                 })
             }
             None => Ok(TokenBalance {
@@ -585,9 +631,15 @@ async fn dispatch_rpc_request(
                 Some(km) => {
                     let store = km.store();
                     let lifecycles = store.get_all().await;
+                    let ids: Vec<String> =
+                        lifecycles.iter().map(|lc| lc.keyset_id.clone()).collect();
+                    let supplies = km.outstanding_supplies(&ids).await;
                     let keysets: Vec<serde_json::Value> = lifecycles
                         .into_iter()
                         .map(|lifecycle| {
+                            let outstanding_ehash = supplies
+                                .as_ref()
+                                .map(|s| s.get(&lifecycle.keyset_id).copied().unwrap_or(0));
                             let (melt_info, redeemed_ehash) = if let crate::keyset::KeysetState::Melting {
                                 ehash_to_sat_ratio,
                                 available_sats,
@@ -620,7 +672,9 @@ async fn dispatch_rpc_request(
                                 "keyset_id": lifecycle.keyset_id,
                                 "state": lifecycle.state.name(),
                                 "tranche_index": lifecycle.tranche_index,
+                                "unit": lifecycle.unit,
                                 "total_issued_ehash": lifecycle.total_issued_ehash,
+                                "outstanding_ehash": outstanding_ehash,
                                 "redeemed_ehash": redeemed_ehash,
                                 "melt_info": melt_info,
                             })
@@ -651,6 +705,7 @@ async fn dispatch_rpc_request(
                             let range_fraction = t.ceiling - t.floor;
                             serde_json::json!({
                                 "index": i,
+                                "unit": crate::mint::cdk_mint::tranche_unit_name(i),
                                 "raw": {
                                     "floor": t.floor,
                                     "ceiling": t.ceiling,
