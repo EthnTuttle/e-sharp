@@ -939,6 +939,14 @@ async fn dispatch_rpc_request(
                 Some(mint) => {
                     match serde_json::from_value::<cdk_common::nuts::SwapRequest>(params) {
                         Ok(req) => {
+                            // Swap guard: inputs must be on their unit's Active keyset.
+                            if let Some(km) = &handler.keyset_manager {
+                                let ids = req.inputs().iter().map(|p| &p.keyset_id);
+                                if let Err(e) = crate::mint::cohort_signatory::check_swap_inputs(km.store(), ids).await {
+                                    tracing::info!(keyset_id = %e.keyset_id, "Swap refused: input keyset not Active");
+                                    return e.to_json();
+                                }
+                            }
                             match mint.process_swap_request(req).await {
                                 Ok(resp) => match serde_json::to_value(resp) {
                                     Ok(v) => serde_json::json!({"result": v}),

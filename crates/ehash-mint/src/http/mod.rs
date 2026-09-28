@@ -11,6 +11,7 @@ mod ldk_management;
 pub mod lnurl;
 mod lnurl_management;
 mod nut28;
+pub mod swap_guard;
 mod tranche_config;
 
 use crate::config::MintConfig;
@@ -235,6 +236,15 @@ impl HttpServer {
         }
         if let Some(state) = self.boltz_state {
             app = app.merge(boltz::boltz_routes(state));
+        }
+        // Swap guard: POST /v1/swap inputs must be on their unit's Active
+        // keyset, so a Melting or Calculating cohort cannot swap into the
+        // live one.
+        if let Some(manager) = &self.keyset_manager {
+            app = app.layer(axum::middleware::from_fn_with_state(
+                Arc::clone(manager.store()),
+                swap_guard::guard_swap,
+            ));
         }
         let app = app
             .layer(TraceLayer::new_for_http())
