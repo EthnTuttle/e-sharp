@@ -1,9 +1,9 @@
 # Unit-per-tranche (2026-09)
 
-Status: Stage A implemented (mint core, store, APIs, swap guard) on
-branch `rebase/forks-2026-09`. Stages B-D are open. See "Stage A
-implementation notes" at the end for where the code departs from
-this text.
+Status: Stage A (mint core, store, APIs, swap guard) and Stage B
+(ehash-cli, ehash-forge) implemented on branch `rebase/forks-2026-09`.
+Stages C-D are open. See the "Stage A/B implementation notes" at the
+end for where the code departs from this text.
 
 ## Decision
 
@@ -324,3 +324,47 @@ Open issues:
   key.
 - `e2e_multi_keyset_activation` assumes N active keysets in one unit and
   is expected to fail (not run here) until it is rewritten in Stage D.
+
+## Stage B implementation notes
+
+The wallet rules live in `ehash-cli/src/units.rs` (`KeysetDirectory`,
+`plan_send`, `exact_subset`), and forge uses them too. The wallet half
+of 67d85bc is gone: `Quote.keyset_id` and `get_ehash_keyset_id` are
+removed, and minting uses `KeysetDirectory::active_keyset(&quote.unit)`.
+The wallet-side "active" check means CDK-active, a tranche unit, and not
+expired, so the legacy tombstone never counts as active.
+
+Deviations:
+
+- The mint gains an iroh `check_state` RPC (NUT-07), because forge
+  talks to the mint over iroh and had no checkstate path.
+- Send tries an exact subset over all of the unit's proofs first. That
+  subset can include non-Active proofs, since no swap is needed. Only
+  when no exact subset exists does it split proofs on the Active keyset.
+- Receive groups proofs by keyset and swaps each swappable group
+  separately. Unswappable proofs are checked with NUT-07 and then stored
+  unswapped with a warning. The store has no `swapped` flag.
+- CLI and forge melt selection prefers an exact subset, then falls back
+  to the old greedy selection. Forge now bails on overage, both before
+  the quote and after it (for `amount + fee_reserve`).
+- Forge pair harvest builds a token from the single unit with the
+  largest balance, because a token carries one unit.
+- The forge keyset table shows local proof balances for every lifecycle
+  state, including Active. Before, the Active row showed the credited
+  `total_issued_ehash`. Keysets that are not in the lifecycle API still
+  show as Active.
+- The unit of each proof comes from its keyset through `/v1/keysets` on
+  every refresh. The keyset map is not cached across refreshes.
+
+Open issues:
+
+- The mint's iroh `create_melt_quote` is a stub: its reply has
+  `quote_id` and no `state`, so it does not parse as a
+  `MeltQuoteResponse`. As a result, forge melt over iroh fails. This
+  predates Stage B.
+- Proofs received unswapped are still spendable by the sender. NUT-07
+  only catches a double spend that has already happened.
+- Forge harvest has no unit map until the wallet task has refreshed
+  against the mint once. Until then it finds nothing to harvest.
+- Mobile and GUI receive and harvest of tranche-unit tokens are
+  Stage C.
