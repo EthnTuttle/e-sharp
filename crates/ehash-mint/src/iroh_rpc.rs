@@ -88,6 +88,22 @@ async fn rpc_restore(mint: &Mint, params: serde_json::Value) -> serde_json::Valu
     }
 }
 
+/// NUT-07 check state: lets a wallet that cannot swap a received proof (it
+/// is not on its unit's Active keyset) detect a double spend.
+async fn rpc_check_state(mint: &Mint, params: serde_json::Value) -> serde_json::Value {
+    let req = match serde_json::from_value::<cdk_common::nuts::CheckStateRequest>(params) {
+        Ok(req) => req,
+        Err(err) => return rpc_error(EHASH_ERR_INVALID_PARAMS, format!("invalid params: {err}")),
+    };
+    match mint.check_state(&req).await {
+        Ok(resp) => match serde_json::to_value(resp) {
+            Ok(v) => serde_json::json!({"result": v}),
+            Err(e) => rpc_error(EHASH_ERR_SERIALIZATION, format!("serialization error: {e}")),
+        },
+        Err(err) => cdk_error(err),
+    }
+}
+
 /// Handler context for processing SV2 connections received over Iroh.
 ///
 /// Holds the authority keys and event channels needed to run the Noise
@@ -1020,6 +1036,10 @@ async fn dispatch_rpc_request(
             Some(mint) => rpc_restore(mint, params).await,
             None => rpc_error(EHASH_ERR_CDK_MINT, "CDK mint not available"),
         },
+        "check_state" => match &handler.cdk_mint {
+            Some(mint) => rpc_check_state(mint, params).await,
+            None => rpc_error(EHASH_ERR_CDK_MINT, "CDK mint not available"),
+        },
         "get_mint_quote" => {
             match &handler.cdk_mint {
                 Some(mint) => {
@@ -1227,6 +1247,46 @@ mod tests {
         assert!(restored.signatures.is_empty());
 
         let resp = rpc_restore(&cdk, serde_json::json!({ "bogus": 1 })).await;
+        assert_eq!(resp["code"], EHASH_ERR_INVALID_PARAMS);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// check_state reports a proof unspent, then spent after a swap.
+    #[tokio::test]
+    async fn check_state_reports_spent_proofs() {
+        let (mint, keyset_id, dir) = test_mint().await;
+        let cdk = mint.mint().clone();
+
+        let input = premint(keyset_id, 8);
+        let sigs = cdk.blind_sign(input.blinded_messages()).await.unwrap();
+        let keys = cdk.keyset_pubkeys(&keyset_id).unwrap().keysets[0].keys.clone();
+        let proofs =
+            cdk_common::dhke::construct_proofs(sigs, input.rs(), input.secrets(), &keys).unwrap();
+        let ys: Vec<_> = proofs.iter().map(|p| p.y().unwrap()).collect();
+        let states = |resp: serde_json::Value| {
+            let r: cdk_common::nuts::CheckStateResponse =
+                serde_json::from_value(resp["result"].clone()).unwrap();
+            r.states.into_iter().map(|s| s.state).collect::<Vec<_>>()
+        };
+
+        let resp = rpc_check_state(&cdk, serde_json::json!({ "Ys": ys })).await;
+        assert!(states(resp)
+            .iter()
+            .all(|s| *s == cdk_common::nuts::State::Unspent));
+
+        cdk.process_swap_request(cdk_common::nuts::SwapRequest::new(
+            proofs,
+            premint(keyset_id, 8).blinded_messages(),
+        ))
+        .await
+        .unwrap();
+        let resp = rpc_check_state(&cdk, serde_json::json!({ "Ys": ys })).await;
+        assert!(states(resp)
+            .iter()
+            .all(|s| *s == cdk_common::nuts::State::Spent));
+
+        let resp = rpc_check_state(&cdk, serde_json::json!({ "bogus": 1 })).await;
         assert_eq!(resp["code"], EHASH_ERR_INVALID_PARAMS);
 
         let _ = std::fs::remove_dir_all(dir);
