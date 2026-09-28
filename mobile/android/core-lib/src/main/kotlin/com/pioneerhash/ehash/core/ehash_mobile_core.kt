@@ -743,6 +743,8 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -766,6 +768,8 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_ehash_mobile_core_fn_func_get_local_balance(`storePath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    fun uniffi_ehash_mobile_core_fn_func_get_local_unit_balances(`mintNodeId`: RustBuffer.ByValue,`storePath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_ehash_mobile_core_fn_func_get_mining_status(`forgeNodeId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_ehash_mobile_core_fn_func_get_stored_proofs(`storePath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -910,6 +914,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_ehash_mobile_core_checksum_func_get_local_balance(
     ): Short
+    fun uniffi_ehash_mobile_core_checksum_func_get_local_unit_balances(
+    ): Short
     fun uniffi_ehash_mobile_core_checksum_func_get_mining_status(
     ): Short
     fun uniffi_ehash_mobile_core_checksum_func_get_stored_proofs(
@@ -960,7 +966,10 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ehash_mobile_core_checksum_func_generate_hpub() != 24100.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_ehash_mobile_core_checksum_func_get_local_balance() != 25558.toShort()) {
+    if (lib.uniffi_ehash_mobile_core_checksum_func_get_local_balance() != 7269.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ehash_mobile_core_checksum_func_get_local_unit_balances() != 56869.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ehash_mobile_core_checksum_func_get_mining_status() != 55760.toShort()) {
@@ -972,13 +981,13 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ehash_mobile_core_checksum_func_get_translator_sv1_address() != 14420.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_ehash_mobile_core_checksum_func_get_unswapped_balance() != 60760.toShort()) {
+    if (lib.uniffi_ehash_mobile_core_checksum_func_get_unswapped_balance() != 29703.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ehash_mobile_core_checksum_func_harvest_from_forge() != 1513.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_ehash_mobile_core_checksum_func_import_token() != 27880.toShort()) {
+    if (lib.uniffi_ehash_mobile_core_checksum_func_import_token() != 17584.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ehash_mobile_core_checksum_func_mint_create_melt_quote() != 4015.toShort()) {
@@ -996,7 +1005,7 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ehash_mobile_core_checksum_func_parse_connect_qr() != 55202.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_ehash_mobile_core_checksum_func_swap_pending_proofs() != 59520.toShort()) {
+    if (lib.uniffi_ehash_mobile_core_checksum_func_swap_pending_proofs() != 62457.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -1590,7 +1599,12 @@ data class ImportResult (
     /**
      * Number of proofs imported.
      */
-    var `proofCount`: kotlin.UInt
+    var `proofCount`: kotlin.UInt, 
+    /**
+     * Currency unit of the token (`ehash-t{i}`, legacy `ehash`, or empty
+     * when the token does not name one).
+     */
+    var `unit`: kotlin.String
 ) {
     
     companion object
@@ -1604,17 +1618,20 @@ public object FfiConverterTypeImportResult: FfiConverterRustBuffer<ImportResult>
         return ImportResult(
             FfiConverterULong.read(buf),
             FfiConverterUInt.read(buf),
+            FfiConverterString.read(buf),
         )
     }
 
     override fun allocationSize(value: ImportResult) = (
             FfiConverterULong.allocationSize(value.`amount`) +
-            FfiConverterUInt.allocationSize(value.`proofCount`)
+            FfiConverterUInt.allocationSize(value.`proofCount`) +
+            FfiConverterString.allocationSize(value.`unit`)
     )
 
     override fun write(value: ImportResult, buf: ByteBuffer) {
             FfiConverterULong.write(value.`amount`, buf)
             FfiConverterUInt.write(value.`proofCount`, buf)
+            FfiConverterString.write(value.`unit`, buf)
     }
 }
 
@@ -1655,6 +1672,69 @@ public object FfiConverterTypeKeysetDetail: FfiConverterRustBuffer<KeysetDetail>
             FfiConverterString.write(value.`keysetId`, buf)
             FfiConverterString.write(value.`state`, buf)
             FfiConverterOptionalULong.write(value.`activeSince`, buf)
+    }
+}
+
+
+
+/**
+ * Local balance of one unit.
+ */
+data class LocalUnitBalance (
+    /**
+     * `ehash-t{i}`, `ehash` (legacy) or `unknown`.
+     */
+    var `unit`: kotlin.String, 
+    /**
+     * Tranche of a tranche unit.
+     */
+    var `trancheIndex`: kotlin.UInt?, 
+    /**
+     * All proofs of the unit.
+     */
+    var `total`: kotlin.ULong, 
+    /**
+     * Proofs on the unit's active keyset (these can be swapped).
+     */
+    var `active`: kotlin.ULong, 
+    /**
+     * Proofs not yet swapped for freshness (the sender can still spend
+     * them). Unswapped proofs off the active keyset stay unswapped.
+     */
+    var `unswapped`: kotlin.ULong
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLocalUnitBalance: FfiConverterRustBuffer<LocalUnitBalance> {
+    override fun read(buf: ByteBuffer): LocalUnitBalance {
+        return LocalUnitBalance(
+            FfiConverterString.read(buf),
+            FfiConverterOptionalUInt.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: LocalUnitBalance) = (
+            FfiConverterString.allocationSize(value.`unit`) +
+            FfiConverterOptionalUInt.allocationSize(value.`trancheIndex`) +
+            FfiConverterULong.allocationSize(value.`total`) +
+            FfiConverterULong.allocationSize(value.`active`) +
+            FfiConverterULong.allocationSize(value.`unswapped`)
+    )
+
+    override fun write(value: LocalUnitBalance, buf: ByteBuffer) {
+            FfiConverterString.write(value.`unit`, buf)
+            FfiConverterOptionalUInt.write(value.`trancheIndex`, buf)
+            FfiConverterULong.write(value.`total`, buf)
+            FfiConverterULong.write(value.`active`, buf)
+            FfiConverterULong.write(value.`unswapped`, buf)
     }
 }
 
@@ -2019,7 +2099,17 @@ data class SwapResult (
     /**
      * Total amount of ehash swapped.
      */
-    var `totalAmount`: kotlin.ULong
+    var `totalAmount`: kotlin.ULong, 
+    /**
+     * Unswapped proofs left as they are because they are not on their
+     * unit's active keyset (the mint refuses to swap them), or their
+     * keyset is unknown to the mint.
+     */
+    var `skippedCount`: kotlin.UInt, 
+    /**
+     * Total amount of the skipped proofs.
+     */
+    var `skippedAmount`: kotlin.ULong
 ) {
     
     companion object
@@ -2033,17 +2123,23 @@ public object FfiConverterTypeSwapResult: FfiConverterRustBuffer<SwapResult> {
         return SwapResult(
             FfiConverterUInt.read(buf),
             FfiConverterULong.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterULong.read(buf),
         )
     }
 
     override fun allocationSize(value: SwapResult) = (
             FfiConverterUInt.allocationSize(value.`swappedCount`) +
-            FfiConverterULong.allocationSize(value.`totalAmount`)
+            FfiConverterULong.allocationSize(value.`totalAmount`) +
+            FfiConverterUInt.allocationSize(value.`skippedCount`) +
+            FfiConverterULong.allocationSize(value.`skippedAmount`)
     )
 
     override fun write(value: SwapResult, buf: ByteBuffer) {
             FfiConverterUInt.write(value.`swappedCount`, buf)
             FfiConverterULong.write(value.`totalAmount`, buf)
+            FfiConverterUInt.write(value.`skippedCount`, buf)
+            FfiConverterULong.write(value.`skippedAmount`, buf)
     }
 }
 
@@ -2051,8 +2147,16 @@ public object FfiConverterTypeSwapResult: FfiConverterRustBuffer<SwapResult> {
 
 data class TokenBalance (
     var `totalEhash`: kotlin.ULong, 
+    /**
+     * One entry per keyset that still carries value.
+     */
     var `tranches`: List<TrancheBalance>, 
-    var `estimatedSats`: kotlin.ULong
+    var `estimatedSats`: kotlin.ULong, 
+    /**
+     * `tranches` summed per currency unit, ordered by tranche with legacy
+     * `ehash` last.
+     */
+    var `units`: List<UnitBalance>
 ) {
     
     companion object
@@ -2067,19 +2171,22 @@ public object FfiConverterTypeTokenBalance: FfiConverterRustBuffer<TokenBalance>
             FfiConverterULong.read(buf),
             FfiConverterSequenceTypeTrancheBalance.read(buf),
             FfiConverterULong.read(buf),
+            FfiConverterSequenceTypeUnitBalance.read(buf),
         )
     }
 
     override fun allocationSize(value: TokenBalance) = (
             FfiConverterULong.allocationSize(value.`totalEhash`) +
             FfiConverterSequenceTypeTrancheBalance.allocationSize(value.`tranches`) +
-            FfiConverterULong.allocationSize(value.`estimatedSats`)
+            FfiConverterULong.allocationSize(value.`estimatedSats`) +
+            FfiConverterSequenceTypeUnitBalance.allocationSize(value.`units`)
     )
 
     override fun write(value: TokenBalance, buf: ByteBuffer) {
             FfiConverterULong.write(value.`totalEhash`, buf)
             FfiConverterSequenceTypeTrancheBalance.write(value.`tranches`, buf)
             FfiConverterULong.write(value.`estimatedSats`, buf)
+            FfiConverterSequenceTypeUnitBalance.write(value.`units`, buf)
     }
 }
 
@@ -2087,6 +2194,11 @@ public object FfiConverterTypeTokenBalance: FfiConverterRustBuffer<TokenBalance>
 
 data class TrancheBalance (
     var `trancheIndex`: kotlin.UInt, 
+    /**
+     * Cashu currency unit of the keyset (`ehash-t{i}`, or legacy `ehash`).
+     */
+    var `unit`: kotlin.String, 
+    var `keysetId`: kotlin.String, 
     var `ehash`: kotlin.ULong, 
     var `keysetState`: KeysetStateInfo, 
     var `estimatedSats`: kotlin.ULong
@@ -2102,6 +2214,8 @@ public object FfiConverterTypeTrancheBalance: FfiConverterRustBuffer<TrancheBala
     override fun read(buf: ByteBuffer): TrancheBalance {
         return TrancheBalance(
             FfiConverterUInt.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
             FfiConverterULong.read(buf),
             FfiConverterTypeKeysetStateInfo.read(buf),
             FfiConverterULong.read(buf),
@@ -2110,6 +2224,8 @@ public object FfiConverterTypeTrancheBalance: FfiConverterRustBuffer<TrancheBala
 
     override fun allocationSize(value: TrancheBalance) = (
             FfiConverterUInt.allocationSize(value.`trancheIndex`) +
+            FfiConverterString.allocationSize(value.`unit`) +
+            FfiConverterString.allocationSize(value.`keysetId`) +
             FfiConverterULong.allocationSize(value.`ehash`) +
             FfiConverterTypeKeysetStateInfo.allocationSize(value.`keysetState`) +
             FfiConverterULong.allocationSize(value.`estimatedSats`)
@@ -2117,6 +2233,8 @@ public object FfiConverterTypeTrancheBalance: FfiConverterRustBuffer<TrancheBala
 
     override fun write(value: TrancheBalance, buf: ByteBuffer) {
             FfiConverterUInt.write(value.`trancheIndex`, buf)
+            FfiConverterString.write(value.`unit`, buf)
+            FfiConverterString.write(value.`keysetId`, buf)
             FfiConverterULong.write(value.`ehash`, buf)
             FfiConverterTypeKeysetStateInfo.write(value.`keysetState`, buf)
             FfiConverterULong.write(value.`estimatedSats`, buf)
@@ -2159,6 +2277,59 @@ public object FfiConverterTypeTranslatorInfo: FfiConverterRustBuffer<TranslatorI
             FfiConverterString.write(value.`nodeId`, buf)
             FfiConverterString.write(value.`sv1Host`, buf)
             FfiConverterUShort.write(value.`sv1Port`, buf)
+    }
+}
+
+
+
+/**
+ * Balance of one currency unit across its keysets.
+ */
+data class UnitBalance (
+    var `unit`: kotlin.String, 
+    /**
+     * Tranche of a tranche unit; `None` for legacy `ehash`.
+     */
+    var `trancheIndex`: kotlin.UInt?, 
+    var `ehash`: kotlin.ULong, 
+    var `estimatedSats`: kotlin.ULong, 
+    /**
+     * Keysets of the unit that are in their melt window.
+     */
+    var `meltingKeysets`: kotlin.UInt
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeUnitBalance: FfiConverterRustBuffer<UnitBalance> {
+    override fun read(buf: ByteBuffer): UnitBalance {
+        return UnitBalance(
+            FfiConverterString.read(buf),
+            FfiConverterOptionalUInt.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: UnitBalance) = (
+            FfiConverterString.allocationSize(value.`unit`) +
+            FfiConverterOptionalUInt.allocationSize(value.`trancheIndex`) +
+            FfiConverterULong.allocationSize(value.`ehash`) +
+            FfiConverterULong.allocationSize(value.`estimatedSats`) +
+            FfiConverterUInt.allocationSize(value.`meltingKeysets`)
+    )
+
+    override fun write(value: UnitBalance, buf: ByteBuffer) {
+            FfiConverterString.write(value.`unit`, buf)
+            FfiConverterOptionalUInt.write(value.`trancheIndex`, buf)
+            FfiConverterULong.write(value.`ehash`, buf)
+            FfiConverterULong.write(value.`estimatedSats`, buf)
+            FfiConverterUInt.write(value.`meltingKeysets`, buf)
     }
 }
 
@@ -2497,6 +2668,38 @@ public object FfiConverterTypeKeysetStateInfo : FfiConverterRustBuffer<KeysetSta
 /**
  * @suppress
  */
+public object FfiConverterOptionalUInt: FfiConverterRustBuffer<kotlin.UInt?> {
+    override fun read(buf: ByteBuffer): kotlin.UInt? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterUInt.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.UInt?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterUInt.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.UInt?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterUInt.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalULong: FfiConverterRustBuffer<kotlin.ULong?> {
     override fun read(buf: ByteBuffer): kotlin.ULong? {
         if (buf.get().toInt() == 0) {
@@ -2621,6 +2824,34 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeLocalUnitBalance: FfiConverterRustBuffer<List<LocalUnitBalance>> {
+    override fun read(buf: ByteBuffer): List<LocalUnitBalance> {
+        val len = buf.getInt()
+        return List<LocalUnitBalance>(len) {
+            FfiConverterTypeLocalUnitBalance.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<LocalUnitBalance>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeLocalUnitBalance.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<LocalUnitBalance>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeLocalUnitBalance.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeStoredProof: FfiConverterRustBuffer<List<StoredProof>> {
     override fun read(buf: ByteBuffer): List<StoredProof> {
         val len = buf.getInt()
@@ -2667,6 +2898,34 @@ public object FfiConverterSequenceTypeTrancheBalance: FfiConverterRustBuffer<Lis
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeTrancheBalance.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeUnitBalance: FfiConverterRustBuffer<List<UnitBalance>> {
+    override fun read(buf: ByteBuffer): List<UnitBalance> {
+        val len = buf.getInt()
+        return List<UnitBalance>(len) {
+            FfiConverterTypeUnitBalance.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<UnitBalance>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeUnitBalance.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<UnitBalance>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeUnitBalance.write(it, buf)
         }
     }
 }
@@ -2720,11 +2979,29 @@ public object FfiConverterSequenceTypeTrancheBalance: FfiConverterRustBuffer<Lis
 
         /**
          * Get the total local balance from the proof store.
+         *
+         * Returns 0 if the store cannot be read (the error is logged; use
+         * [`get_stored_proofs`] to surface it).
          */ fun `getLocalBalance`(`storePath`: kotlin.String): kotlin.ULong {
             return FfiConverterULong.lift(
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_get_local_balance(
         FfiConverterString.lower(`storePath`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Local balance per unit (`ehash-t{i}`, legacy `ehash`, or `unknown` for
+         * keysets the mint does not list), with how much sits on each unit's
+         * active keyset and how much is still unswapped.
+         */
+    @Throws(Exception::class) fun `getLocalUnitBalances`(`mintNodeId`: kotlin.String, `storePath`: kotlin.String): List<LocalUnitBalance> {
+            return FfiConverterSequenceTypeLocalUnitBalance.lift(
+    uniffiRustCallWithError(Exception) { _status ->
+    UniffiLib.INSTANCE.uniffi_ehash_mobile_core_fn_func_get_local_unit_balances(
+        FfiConverterString.lower(`mintNodeId`),FfiConverterString.lower(`storePath`),_status)
 }
     )
     }
@@ -2782,6 +3059,8 @@ public object FfiConverterSequenceTypeTrancheBalance: FfiConverterRustBuffer<Lis
 
         /**
          * Get the balance of proofs that have not been swapped.
+         *
+         * Returns 0 if the store cannot be read (the error is logged).
          */ fun `getUnswappedBalance`(`storePath`: kotlin.String): kotlin.ULong {
             return FfiConverterULong.lift(
     uniffiRustCall() { _status ->
@@ -2813,7 +3092,10 @@ public object FfiConverterSequenceTypeTrancheBalance: FfiConverterRustBuffer<Lis
          *
          * Parses the token, extracts proofs, and persists them to the store file.
          * This is a simplified import that stores proofs directly without keyset
-         * verification or swap (the mobile app can swap later if needed).
+         * verification or swap. Every proof is stored unswapped; the mobile app
+         * then calls `swap_pending_proofs`, which swaps the proofs on their unit's
+         * active keyset and leaves the rest unswapped (the mint refuses to swap
+         * them). A token in a non-ehash unit (e.g. `sat`) is refused.
          */
     @Throws(Exception::class) fun `importToken`(`tokenStr`: kotlin.String, `storePath`: kotlin.String): ImportResult {
             return FfiConverterTypeImportResult.lift(
@@ -2885,10 +3167,13 @@ public object FfiConverterSequenceTypeTrancheBalance: FfiConverterRustBuffer<Lis
     
 
         /**
-         * Swap all unswapped proofs at the mint for fresh signatures.
+         * Swap unswapped proofs at the mint for fresh signatures.
          *
          * This prevents double-spend by exchanging harvested proofs for new ones
-         * that only the mobile wallet knows the secrets to.
+         * that only the mobile wallet knows the secrets to. Each tranche unit is
+         * swapped separately, onto its own active keyset. Proofs off their unit's
+         * active keyset (an older cohort, or the legacy `ehash` unit) cannot be
+         * swapped and stay unswapped; they are reported in `skipped_*`.
          */
     @Throws(Exception::class) fun `swapPendingProofs`(`mintNodeId`: kotlin.String, `storePath`: kotlin.String): SwapResult {
             return FfiConverterTypeSwapResult.lift(
