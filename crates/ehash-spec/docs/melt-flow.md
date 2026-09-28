@@ -15,6 +15,9 @@ Before a melt can succeed, all of the following must hold:
   channel (required for bolt11 payouts; internal swaps do not need LN).
 - The user holds ehash tokens issued under the target keyset and has a BOLT11
   invoice denominated in the correct sat amount.
+- The melt quote's `unit` is the keyset's own unit: `ehash-t{i}` for a tranche
+  keyset, `ehash` for a legacy keyset. Each keyset melts only in its unit, at its
+  own ratio and against its own slice of the payout.
 
 ## Sequence Diagram
 
@@ -150,6 +153,8 @@ JSON request format exclusively.
 | Condition                        | Error message                                     |
 |----------------------------------|---------------------------------------------------|
 | Keyset not in Melting state      | "Keyset {id} is not in Melting state"             |
+| Quote unit is not the keyset's   | "keyset {id} is in unit {u}, not the quote unit {q}" |
+| Input on an Expired keyset       | CDK `ExpiredKeyset` (refused at proof verification) |
 | Below minimum melt               | "Melt output N sats below minimum M sats"        |
 | Exceeds remaining liquidity      | "Melt output N sats exceeds remaining M sats"    |
 | Melt window expired              | "Keyset {id} melt window has expired"            |
@@ -167,9 +172,10 @@ LDK node and is variable-amount with no expiry.
 
 Any incoming BOLT12 payment to this offer triggers:
 
-1. Keyset rotation (current active keyset transitions toward Melting).
-2. Calculation of the `ehash_to_sat_ratio` based on total issued ehash and
-   received sats.
+1. Keyset rotation (the active keyset of every tranche unit transitions toward
+   Melting, and each unit gets a new active keyset).
+2. Calculation of each claimant's `ehash_to_sat_ratio`: the received sats (less
+   the fee) are split over the claimants' signed supply at their tranche weights.
 3. Immediate availability of the melt window for token holders.
 
 The offer is exposed at `GET /v1/info/bolt12` for wallets and funding sources

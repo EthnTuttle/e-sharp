@@ -291,11 +291,13 @@ authority for the coinbase address.
 
 ## Amount Calculation
 
-When processing a ShareReport or BlockFoundReport, the mint calculates the
-ecash token amount:
+When processing a ShareReport or BlockFoundReport, the mint looks up the
+difficulty tranche whose `[floor, ceiling)` band contains the ratio and
+calculates the ecash token amount in that tranche's unit (`ehash-t{i}`):
 
 ```
-amount = difficulty_ratio * base_reward * multiplier
+normalized = clamp((difficulty_ratio - floor) / (ceiling - floor), 0, 1)
+amount     = normalized * base_reward * multiplier
 ```
 
 Where:
@@ -303,20 +305,22 @@ Where:
 | Variable | Source | Description |
 |----------|--------|-------------|
 | `difficulty_ratio` | Wire message | Pre-computed by JDC |
-| `base_reward` | Mint config | Configurable base ehash per unit of work |
+| `floor`, `ceiling`, `base_reward` | Mint `[[tranches]]` config | The share's tranche band and its maximum ehash per share |
 | `multiplier` | Message type | `block_bonus_multiplier` for BlockFoundReport, 1 for ShareReport |
 
-The result is rounded to the nearest integer. A minimum of **1 ehash** is
-always issued per valid share, regardless of how small the difficulty ratio.
+A minimum of **1 ehash** is issued per share inside a band. Shares below the
+lowest floor are aggregated until they add up to a tranche-0 entry. See
+[token-economics.md](token-economics.md).
 
 ### Example
 
-A miner submitting shares at difficulty 1024 against network difficulty
-1,000,000:
+With the default tranches, a share at difficulty 0.05 of network difficulty
+lands halfway through tranche 2 (Silver, floor 1e-4, ceiling 1e-1,
+base_reward 25):
 
 ```
-difficulty_ratio = 1024 / 1_000_000 = 0.001024
-amount = 0.001024 * 1_000_000 * 1 = 1024 ehash
+normalized = (0.05 - 0.0001) / (0.1 - 0.0001) = 0.4995
+amount     = 0.4995 * 25 * 1 = 12 ehash-t2
 ```
 
 ## Design Rationale

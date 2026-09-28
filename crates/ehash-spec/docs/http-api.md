@@ -12,6 +12,11 @@ These are provided by `cdk-axum::create_mint_router` with the custom payment
 method `"ehash"` registered. The mint follows the Cashu protocol (NUTs 01-06)
 with `ehash` substituted wherever a payment method identifier appears.
 
+The method is always `ehash`; the **unit** is per tranche. Tranche `i` is unit
+`ehash-t{i}` (see `GET /v1/tranches`), and each unit has exactly one active
+keyset. The legacy `ehash` unit of mints that predate tranche units is melt
+only: its active keyset is an expired tombstone, so the mint signs nothing in it.
+
 ### GET /v1/info
 
 Mint information and supported features.
@@ -22,11 +27,27 @@ Mint information and supported features.
   "pubkey": "02abc...def",
   "version": "ehash-mint/0.1.0",
   "nuts": {
-    "4": { "methods": [{ "method": "ehash", "unit": "ehash" }], "disabled": false },
-    "5": { "methods": [{ "method": "ehash", "unit": "ehash" }], "disabled": false }
+    "4": {
+      "methods": [
+        { "method": "ehash", "unit": "ehash-t0" },
+        { "method": "ehash", "unit": "ehash-t1" }
+      ],
+      "disabled": false
+    },
+    "5": {
+      "methods": [
+        { "method": "ehash", "unit": "ehash-t0" },
+        { "method": "ehash", "unit": "ehash-t1" },
+        { "method": "ehash", "unit": "ehash" }
+      ],
+      "disabled": false
+    }
   }
 }
 ```
+
+NUT-04 (mint) lists the ehash method for the tranche units only. NUT-05 (melt)
+lists it for the tranche units plus the legacy `ehash` unit.
 
 ### GET /v1/keysets
 
@@ -35,11 +56,17 @@ List all keysets the mint has ever issued.
 ```json
 {
   "keysets": [
-    { "id": "00abc123", "unit": "ehash", "active": true },
-    { "id": "00def456", "unit": "ehash", "active": false }
+    { "id": "00abc123", "unit": "ehash-t0", "active": true },
+    { "id": "00abc789", "unit": "ehash-t1", "active": true },
+    { "id": "00def456", "unit": "ehash-t0", "active": false },
+    { "id": "00fed321", "unit": "ehash", "active": true, "final_expiry": 1790000000 }
   ]
 }
 ```
+
+One keyset per unit is active. Wallets map each proof to its unit through this
+list. The legacy tombstone is CDK-active but its `final_expiry` is in the past,
+so wallets must not treat it as active.
 
 ### GET /v1/keys
 
@@ -50,7 +77,7 @@ Return the public keys for all active keysets, indexed by denomination.
   "keysets": [
     {
       "id": "00abc123",
-      "unit": "ehash",
+      "unit": "ehash-t0",
       "keys": {
         "1": "02aaa...",
         "2": "02bbb...",
@@ -76,7 +103,7 @@ shares are reported; wallets do not typically call this endpoint directly.
 ```json
 {
   "amount": 1000,
-  "unit": "ehash"
+  "unit": "ehash-t0"
 }
 ```
 
@@ -95,7 +122,8 @@ shares are reported; wallets do not typically call this endpoint directly.
 ### POST /v1/mint/ehash
 
 Mint tokens from a paid quote. The wallet provides blinded messages and receives
-blinded signatures.
+blinded signatures. The outputs must be on the active keyset of the quote's unit;
+CDK refuses outputs in any other unit.
 
 **Request:**
 
@@ -122,7 +150,18 @@ blinded signatures.
 
 ### POST /v1/swap
 
-Swap tokens between denominations or keysets.
+Swap tokens between denominations. Inputs and outputs must be in the same unit.
+
+**Swap guard:** every input must be on the lifecycle-Active keyset of its unit.
+Inputs on a Calculating, Melting, Orphaned or Expired keyset, on a keyset without
+a lifecycle row, or in the legacy `ehash` unit are refused with HTTP 400:
+
+```json
+{ "code": 12002, "detail": "keyset inactive: melt or send exact" }
+```
+
+Such proofs can still be melted while their keyset is Melting, or sent in exact
+denominations. The guard buffers at most 64 KiB of request body (413 above).
 
 **Request:**
 
@@ -151,15 +190,19 @@ Swap tokens between denominations or keysets.
 
 ### POST /v1/melt/quote/ehash
 
-Create a melt quote. The wallet requests to convert ehash tokens back into sats
-via a Lightning invoice.
+Create a melt quote. The wallet requests to convert ehash tokens of one Melting
+keyset into sats via a Lightning invoice. `request` is a JSON string carrying the
+keyset, the ehash amount and the bolt11 invoice, whose amount must equal the
+preview's `sat_amount`. `unit` must be the keyset's own unit (`ehash-t{i}`, or
+`ehash` for a legacy keyset); any other unit is refused.
 
 **Request:**
 
 ```json
 {
-  "request": "lnbc10u1p...",
-  "unit": "ehash"
+  "method": "ehash",
+  "request": "{\"keyset_id\":\"00def456\",\"ehash_amount\":500,\"bolt11\":\"lnbc10u1p...\"}",
+  "unit": "ehash-t0"
 }
 ```
 
@@ -178,7 +221,8 @@ via a Lightning invoice.
 
 ### POST /v1/melt/ehash
 
-Execute a melt by providing token inputs to pay a Lightning invoice.
+Execute a melt by providing token inputs to pay a Lightning invoice. Inputs on a
+lifecycle-Expired keyset are refused (as on every path that verifies proofs).
 
 **Request:**
 
@@ -216,7 +260,7 @@ authentication. This prevents unauthorized enumeration of other miners' quotes.
   "pubkey": "02a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2",
   "timestamp": 1700000000,
   "signature": "a1b2c3...64-bytes-hex",
-  "unit": "ehash",
+  "unit": "ehash-t0",
   "state": "PAID"
 }
 ```
@@ -226,7 +270,7 @@ authentication. This prevents unauthorized enumeration of other miners' quotes.
 | `pubkey`    | string | yes      | Hex-encoded 33-byte compressed secp256k1 pubkey  |
 | `timestamp` | u64    | yes      | Unix timestamp (must be within 300s of server)   |
 | `signature` | string | yes      | BIP340 Schnorr signature (hex, 64 bytes)         |
-| `unit`      | string | no       | Filter by unit (only `"ehash"` supported)        |
+| `unit`      | string | no       | Filter by unit (`ehash-t{i}`; `"ehash"` matches every ehash unit) |
 | `state`     | string | no       | Filter by state: `UNPAID`, `PAID`, or `ISSUED`   |
 
 **Signature message construction:**
@@ -250,7 +294,7 @@ representation, and absent optional fields use an empty string.
       "state": "PAID",
       "expiry": 1700086400,
       "amount": 1000,
-      "unit": "ehash"
+      "unit": "ehash-t0"
     }
   ]
 }
@@ -284,15 +328,20 @@ List all keysets with their lifecycle state.
   "keysets": [
     {
       "keyset_id": "00abc123",
-      "state": "Active",
+      "unit": "ehash-t0",
+      "state": "active",
+      "tranche_index": 0,
       "total_issued_ehash": 50000,
-      "redeemed_ehash": 0,
-      "melt_info": null
+      "outstanding_ehash": 48000,
+      "redeemed_ehash": 0
     },
     {
       "keyset_id": "00def456",
-      "state": "Melting",
+      "unit": "ehash-t0",
+      "state": "melting",
+      "tranche_index": 0,
       "total_issued_ehash": 120000,
+      "outstanding_ehash": 75000,
       "redeemed_ehash": 45000,
       "melt_info": {
         "ehash_to_sat_ratio": 0.083,
@@ -317,8 +366,11 @@ Get detailed lifecycle state for a single keyset.
 ```json
 {
   "keyset_id": "00def456",
-  "state": "Melting",
+  "unit": "ehash-t0",
+  "state": "melting",
+  "tranche_index": 0,
   "total_issued_ehash": 120000,
+  "outstanding_ehash": 75000,
   "redeemed_ehash": 45000,
   "melt_info": {
     "ehash_to_sat_ratio": 0.083,
@@ -340,11 +392,23 @@ Get detailed lifecycle state for a single keyset.
 }
 ```
 
-**Keyset states:**
+**Fields:**
+
+| Field                | Description                                                  |
+|----------------------|--------------------------------------------------------------|
+| `unit`               | The keyset's unit: `ehash-t{i}`, or `ehash` for a legacy keyset |
+| `tranche_index`      | Index into `GET /v1/tranches`                                |
+| `total_issued_ehash` | Ehash credited at share time (informational)                 |
+| `outstanding_ehash`  | Signed supply still outstanding (CDK issued minus redeemed), the payout basis. Omitted if it cannot be read |
+| `melt_info.available_sats` | This keyset's own slice of its payout                  |
+| `melt_info.bucketed_keysets` | The other claimants of the same payout               |
+| `block_hash`         | Hex hash of the found block (Calculating on a block, or Orphaned) |
+
+**Keyset states** (serialized in lower case):
 
 | State         | Description                                                |
 |---------------|-----------------------------------------------------------|
-| `Active`      | Currently issuing tokens; shares are being accumulated     |
+| `Active`      | The one keyset of its unit that signs new tokens           |
 | `Calculating` | Rotation triggered; waiting for confirmation/maturity      |
 | `Melting`     | Funded and redeemable at fixed `ehash_to_sat_ratio`        |
 | `Expired`     | Melt window closed; unredeemed tokens are forfeit          |
@@ -399,13 +463,52 @@ Possible denial reasons:
 - `"Keyset not in Melting state"` -- the keyset has not been funded or its melt
   window has expired.
 
+## GET /v1/tranches
+
+Returns the tranche configuration, one entry per tranche unit, plus the global
+settings wallets need to display balances and payouts.
+
+**Response (200 OK):**
+
+```json
+{
+  "tranches": [
+    {
+      "index": 0,
+      "unit": "ehash-t0",
+      "raw": { "floor": 1e-10, "ceiling": 1e-7, "base_reward": 100, "weight": 1 },
+      "display": {
+        "tier_label": "Iron",
+        "payout_multiplier": 1.0,
+        "difficulty_min": 28147,
+        "difficulty_max": 28147497,
+        "range_fraction": 9.99e-8
+      }
+    }
+  ],
+  "global": {
+    "num_tranches": 5,
+    "mint_fee_percent": 2.0,
+    "melting_expiry_blocks": 2016,
+    "ln_liquidity_threshold_sats": 1000000,
+    "min_melt_sats": 1000,
+    "coinbase_maturity_blocks": 100
+  }
+}
+```
+
+`unit` is always `ehash-t{index}`. `payout_multiplier` is the tranche's weight
+relative to the lowest weight; it is the ratio of sats per ehash between tranches
+at the same payout.
+
 ## BOLT12 Offer Endpoint
 
 ### GET /v1/info/bolt12-offer
 
 Returns the mint's BOLT12 offer for funding miner payouts. Payments to this
-offer trigger keyset rotation: the active keyset transitions to `Melting` state
-and a new active keyset is created.
+offer trigger keyset rotation: the active keyset of every tranche unit transitions
+to `Melting` and each unit gets a new active keyset. The payment is one pool,
+split over the claimants' signed supply at their tranche weights.
 
 **Response (200 OK):**
 

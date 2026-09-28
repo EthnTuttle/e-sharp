@@ -78,7 +78,7 @@ ehash quotes list [--mint <URL>] [--state <STATE>] [--unit <UNIT>]
 |--------|---------|--------|
 | `--mint` | config/auto-detect | Mint base URL |
 | `--state` | `all` | `all`, `unpaid`, `paid`, `issued` |
-| `--unit` | (none) | `ehash`, `sat` |
+| `--unit` | (none) | `ehash-t{i}`, or `ehash` for every ehash unit |
 
 Authentication: the request includes a BIP-340 Schnorr signature over
 `SHA256("quote_lookup" || pubkey_bytes || timestamp || unit || state)`.
@@ -105,6 +105,7 @@ ehash mint <QUOTE_ID> [--mint <URL>]
 
 - `--all` -- Mint tokens from all quotes in PAID state.
 - `<QUOTE_ID>` -- Mint a single specific quote.
+- Each quote is minted on the active keyset of its own unit (its tranche).
 - Tokens are stored in `tokens.json` alongside the wallet file.
 
 Example:
@@ -127,16 +128,27 @@ Minting complete!
 
 ### `ehash balance`
 
-Show the total ehash token balance, broken down by mint.
+Show the total ehash token balance, broken down by mint, then per unit (with
+the tier label) and per keyset (with its lifecycle state). "Splittable" is the
+part of a unit's balance on its active keyset; the rest can be melted or sent
+exact only.
 
 ```
 $ ehash balance
 Token Balance
 --------------------------------------------------
 http://127.0.0.1:3338: 4096 ehash
+  ehash-t0   Iron                     4000 ehash (3000 splittable)
+    00abc123 active             3000 ehash
+    00def456 melting            1000 ehash
+  ehash-t1   Bronze                     96 ehash (96 splittable)
+    00abc789 active               96 ehash
 
 Total: 4096 ehash (5 proofs)
 ```
+
+Amounts in different units are not interchangeable: they redeem at different
+ratios.
 
 ## Send / Receive
 
@@ -147,12 +159,18 @@ producing a token for the recipient and change proofs retained locally.
 ### `ehash send`
 
 ```
-ehash send <AMOUNT> [--memo <TEXT>] [--mint <URL>]
+ehash send <AMOUNT> [--memo <TEXT>] [--mint <URL>] [--unit <UNIT>]
 ```
 
 - Outputs a Cashu token string to stdout.
 - Deducts the amount (plus any swap overhead) from the local token store.
-- The token encodes the mint URL, unit (`ehash`), and proofs.
+- The token encodes the mint URL, one unit (`ehash-t{i}`), and proofs.
+- `--unit` (alias `--tranche`) accepts `ehash-t2`, `t2` or `2`. It is required
+  when the wallet holds more than one unit.
+- Proofs on the unit's active keyset are split by a swap as needed. Proofs on a
+  non-active keyset (Calculating, Melting, legacy `ehash`) send **exact only**:
+  the mint refuses to swap them, so the amount must be an exact combination of
+  those proofs.
 
 Example:
 
@@ -174,8 +192,12 @@ ehash receive <TOKEN>
 ```
 
 - Accepts `cashuA...` (V3) or `cashuB...` (V4) token strings.
-- Always swaps at the mint to prevent double-spending; the sender's original
-  proofs are invalidated and fresh proofs are stored locally.
+- Swaps proofs on their unit's active keyset at the mint to prevent
+  double-spending (one swap per unit); the sender's original proofs are
+  invalidated and fresh proofs are stored locally.
+- Proofs on a non-active keyset cannot be swapped (the mint refuses them), so
+  they are stored as received. Until the receiver melts them, the sender could
+  still spend them first.
 
 Example:
 

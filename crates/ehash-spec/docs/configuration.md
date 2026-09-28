@@ -141,8 +141,9 @@ Leave `retarget_require_epoch_boundary = true` on mainnet and signet. Regtest ha
 ### Lifecycle Overview
 
 1. Keyset enters `Active` state; miners earn ehash tokens.
-2. When a block is found (solo) or LN payment arrives (pool), keyset
-   rotates to `Calculating` and a new keyset becomes active.
+2. When a block is found (solo) or LN payment arrives (pool), the active
+   keyset of every tranche unit rotates to `Calculating` and each unit gets a
+   new active keyset.
 3. After `coinbase_maturity_blocks` confirmations (or immediately for LN
    payments), keyset transitions to `Melting`.
 4. Miners have `melting_expiry_blocks` blocks to redeem tokens at the calculated ratio.
@@ -151,75 +152,83 @@ Leave `retarget_require_epoch_boundary = true` on mainnet and signet. Regtest ha
 If the backing block is orphaned, the keyset enters `Orphaned` state and is
 bucketed into the next confirmed keyset's payout.
 
-The payout ratio is: `(total_sats - fee) / total_ehash_issued`.
+Each tranche unit has its own active keyset, and a payout rotates all of them at
+once. One sat pool is split over the claimants' signed supply (CDK issued minus
+redeemed) at their tranche weights: claimant `k` in tranche `i` gets
+`floor(pool * w_i * S_k / sum_j(w_j * S_j))`, and its ratio is that slice over
+`S_k`. See [token-economics.md](token-economics.md).
 
 ## \[\[tranches\]\] Section
 
 Difficulty tranche configuration. An ordered array of bands partitioning the
-`[0.0, 1.0]` difficulty ratio space. Each share's `difficulty_ratio`
-(share_diff / network_diff) determines which tranche it falls into, and thus
-which active keyset receives the issued tokens.
+difficulty ratio space. Each share's `difficulty_ratio` (share_diff /
+network_diff) determines which tranche it falls into, and thus which unit its
+quote is issued in: tranche `i` is unit `ehash-t{i}`. The unit name is derived
+from the index and cannot be configured.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `floor` | f64 | — | Minimum difficulty ratio (inclusive) for this band |
 | `ceiling` | f64 | — | Maximum difficulty ratio (exclusive) for this band |
-| `base_reward` | u64 | — | Ehash minted per unit of delta above the floor |
-| `weight` | u64 | — | Redemption weight for weighted pool allocation at melt time |
+| `base_reward` | u64 | — | Maximum ehash per share in this band (at the ceiling) |
+| `weight` | u64 | — | Redemption weight for weighted pool allocation at payout time |
 
-Default (single tranche covering the full range):
-
-```toml
-[[tranches]]
-floor = 0.0
-ceiling = 1.0
-base_reward = 1000000
-weight = 1
-```
-
-### Multi-Tranche Example
+Default (five tranches, Iron to Firstfruit):
 
 ```toml
 [[tranches]]
-floor = 0.0001
-ceiling = 0.001
-base_reward = 1000000   # many tokens, low individual value
+floor = 1e-10
+ceiling = 1e-7
+base_reward = 100
 weight = 1
 
 [[tranches]]
-floor = 0.001
-ceiling = 0.01
-base_reward = 100000
+floor = 1e-7
+ceiling = 1e-4
+base_reward = 50
 weight = 10
 
 [[tranches]]
-floor = 0.01
-ceiling = 0.1
-base_reward = 10000
+floor = 1e-4
+ceiling = 1e-1
+base_reward = 25
 weight = 100
 
 [[tranches]]
-floor = 0.1
+floor = 1e-1
 ceiling = 1.0
-base_reward = 1000      # few tokens, high individual value
+base_reward = 10
 weight = 1000
+
+[[tranches]]
+floor = 1.0
+ceiling = 10.0
+base_reward = 5
+weight = 10000
 ```
 
 Supply compression at higher tiers means fewer tokens are issued per unit of
 high-difficulty work, but each token redeems for proportionally more sats due to
 the higher weight.
 
+Tranches may be appended, but startup refuses a config with fewer tranches than
+`1 + max(tranche_index)` over the lifecycle rows that have not expired, since
+those units still hold live tokens. Editing a band's fields only affects future
+quotes and payouts.
+
 ### Issuance Formula
 
 For a share with `difficulty_ratio` falling into tranche `t`:
 
 ```
-delta = difficulty_ratio - t.floor
-amount = max(1, delta * t.base_reward * multiplier)
+normalized = clamp((difficulty_ratio - t.floor) / (t.ceiling - t.floor), 0, 1)
+amount = max(1, normalized * t.base_reward * multiplier)
 ```
 
 Where `multiplier` is `block_bonus_multiplier` (default 100) if the share found
-a block, otherwise 1.
+a block, otherwise 1. A ratio above the top ceiling is clamped into the top
+tranche; shares below the lowest floor are aggregated by a sub-floor
+accumulator.
 
 ### Validation Rules
 
