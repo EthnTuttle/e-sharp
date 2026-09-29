@@ -5,3 +5,4 @@
 //! ehash-mint, miner).
 
 pub mod helpers;
+pub mod payouts;
