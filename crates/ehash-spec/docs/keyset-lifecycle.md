@@ -327,6 +327,8 @@ full and the mint would owe N× the sats it holds. Consequently:
 - A split whose slices exceed the pool is refused before anything is written.
 - A payout whose cohort has already left Calculating is ignored, so a second
   delivery of the same coinbase is not paid twice.
+- A payout whose cohort was orphaned after it matured is refused: that
+  coinbase is gone. The cohort stays in the orphan bucket for the next payout.
 - Each row's `total_ehash` is its **own** signed supply, matching its own slice, so
   `available_sats / total_ehash` equals the stored ratio and expiry reports correct
   unredeemed figures.

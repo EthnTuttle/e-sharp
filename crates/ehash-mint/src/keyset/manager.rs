@@ -957,12 +957,23 @@ impl KeysetLifecycleManager {
         // `check_confirmations`), so a second call for the same coinbase can
         // arrive after the first moved the cohort to Melting. Paying it again
         // would carry the whole pool forward and back it twice.
+        //
+        // A trigger that is Orphaned lost its block to a reorg between the
+        // caller's read and this lock (`check_for_orphans` runs from the tip
+        // event and from maintenance). Its coinbase no longer exists, so the
+        // payout is refused; the keyset stays in the orphan bucket and the next
+        // real payout pays it.
         for id in trigger_keyset_ids {
             if let Some(lc) = self.store.get(id).await {
-                if !matches!(
-                    lc.state,
-                    KeysetState::Calculating { .. } | KeysetState::Orphaned { .. }
-                ) {
+                if matches!(lc.state, KeysetState::Orphaned { .. }) {
+                    warn!(
+                        keyset_id = %id,
+                        payout_sats,
+                        "Payout trigger was orphaned — its coinbase is gone, refusing the payout"
+                    );
+                    return Ok(());
+                }
+                if !matches!(lc.state, KeysetState::Calculating { .. }) {
                     warn!(
                         keyset_id = %id,
                         state = %lc.state.name(),
@@ -2091,6 +2102,77 @@ mod tests {
         );
 
         // Orphan bucket should be cleared
+        assert!(manager.store.get_orphan_bucket().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_payout_for_orphaned_trigger_is_refused() {
+        // A matured block is orphaned between check_confirmations reading it and
+        // distribute_payout taking the lock. Its coinbase is gone: the payout must
+        // not pay anyone or move the carry-over, and the orphan stays bucketed.
+        let manager = test_manager().await;
+
+        setup_calculating(&manager, "keyset1", [0x11; 32], 100, 300_000).await;
+        manager
+            .mark_orphaned(&"keyset1".to_string(), [0x11; 32])
+            .await
+            .unwrap();
+
+        let lc2 = KeysetLifecycle::new_active("keyset2".to_string(), 0);
+        manager.store.upsert(lc2).await.unwrap();
+        manager.record_issued(400_000).await.unwrap();
+        let mut lc2 = manager.store.get(&"keyset2".to_string()).await.unwrap();
+        lc2.transition_to_calculating_block([0x22; 32], [0x00; 32], 101)
+            .unwrap();
+        manager.store.update(lc2).await.unwrap();
+        manager
+            .mark_orphaned(&"keyset2".to_string(), [0x22; 32])
+            .await
+            .unwrap();
+
+        manager
+            .distribute_payout(&["keyset2".to_string()], 1_000_000)
+            .await
+            .unwrap();
+
+        for id in ["keyset1", "keyset2"] {
+            let lc = manager.store.get(&id.to_string()).await.unwrap();
+            assert!(
+                matches!(lc.state, KeysetState::Orphaned { .. }),
+                "{id} must stay Orphaned, got {}",
+                lc.state.name()
+            );
+        }
+        let mut bucket = manager.store.get_orphan_bucket().await;
+        bucket.sort();
+        assert_eq!(bucket, vec!["keyset1".to_string(), "keyset2".to_string()]);
+        assert_eq!(manager.store.get_payout_carryover().await.unwrap(), 0);
+
+        // The next real payout pays both orphans, once.
+        let lc3 = KeysetLifecycle::new_active("keyset3".to_string(), 0);
+        manager.store.upsert(lc3).await.unwrap();
+        manager.record_issued(300_000).await.unwrap();
+        let mut lc3 = manager.store.get(&"keyset3".to_string()).await.unwrap();
+        lc3.transition_to_calculating_block([0x33; 32], [0x00; 32], 102)
+            .unwrap();
+        manager.store.update(lc3).await.unwrap();
+        manager
+            .distribute_payout(&["keyset3".to_string()], 1_000_000)
+            .await
+            .unwrap();
+
+        // 980k after the 2% fee, split 300k/400k/300k.
+        for (id, slice) in [
+            ("keyset1", 294_000),
+            ("keyset2", 392_000),
+            ("keyset3", 294_000),
+        ] {
+            let lc = manager.store.get(&id.to_string()).await.unwrap();
+            let KeysetState::Melting { available_sats, .. } = &lc.state else {
+                panic!("{id} should be Melting, got {}", lc.state.name());
+            };
+            assert_eq!(*available_sats, slice, "{id} slice of the pool");
+        }
         assert!(manager.store.get_orphan_bucket().await.is_empty());
     }
 
