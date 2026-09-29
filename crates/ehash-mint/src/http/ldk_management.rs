@@ -3,12 +3,15 @@
 //! Provides REST API for managing Lightning Network channels, peers,
 //! and on-chain wallet operations through the LDK node.
 
+use std::net::SocketAddr;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::extract::{Query, State};
+use axum::extract::{ConnectInfo, Query, Request, State};
 use axum::http::StatusCode;
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use ldk_node::bitcoin::secp256k1::PublicKey;
@@ -756,7 +759,28 @@ pub async fn post_wallet_send(
 
 // ─── Router ──────────────────────────────────────────────────────────────────
 
-/// Create the LDK management router mounted under /v1/ldk/.
+/// Refuse a request whose TCP peer is not a loopback address.
+///
+/// These routes move funds (on-chain send, channel open/close) and have no
+/// other authentication, while the mint's HTTP port is public. Operators
+/// reach them locally or through an SSH tunnel. A reverse proxy on the same
+/// host makes every request look local, so it must not forward `/v1/ldk/`.
+/// Needs the server to be run with `ConnectInfo<SocketAddr>`.
+async fn loopback_only(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if peer.ip().is_loopback() {
+        next.run(req).await
+    } else {
+        warn!(%peer, path = %req.uri().path(), "Refused non-loopback LDK management request");
+        StatusCode::FORBIDDEN.into_response()
+    }
+}
+
+/// Create the LDK management router mounted under /v1/ldk/, reachable only
+/// from loopback (see [`loopback_only`]).
 pub fn ldk_management_routes(state: LdkManagementState) -> Router {
     Router::new()
         .route("/v1/ldk/info", get(get_node_info))
@@ -772,4 +796,39 @@ pub fn ldk_management_routes(state: LdkManagementState) -> Router {
         .route("/v1/ldk/liquidity/summary", get(get_liquidity_summary))
         .route("/v1/ldk/wallet/send", post(post_wallet_send))
         .with_state(state)
+        .layer(axum::middleware::from_fn(loopback_only))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::extract::connect_info::MockConnectInfo;
+    use tower::ServiceExt;
+
+    async fn status_from(peer: &str) -> StatusCode {
+        let peer: SocketAddr = peer.parse().unwrap();
+        let app = Router::new()
+            .route("/v1/ldk/wallet/send", post(|| async { "sent" }))
+            .layer(axum::middleware::from_fn(loopback_only))
+            .layer(MockConnectInfo(peer));
+        let request = Request::builder()
+            .method("POST")
+            .uri("/v1/ldk/wallet/send")
+            .body(Body::empty())
+            .unwrap();
+        app.oneshot(request).await.unwrap().status()
+    }
+
+    #[tokio::test]
+    async fn test_loopback_only_admits_loopback_peers() {
+        assert_eq!(status_from("127.0.0.1:5000").await, StatusCode::OK);
+        assert_eq!(status_from("[::1]:5000").await, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn test_loopback_only_refuses_remote_peers() {
+        assert_eq!(status_from("192.168.1.20:5000").await, StatusCode::FORBIDDEN);
+        assert_eq!(status_from("[2001:db8::1]:5000").await, StatusCode::FORBIDDEN);
+    }
 }
