@@ -762,11 +762,13 @@ During MELTING (default 2016 blocks, ~2 weeks), miners burn tokens and receive s
 payout_sats = floor(ehash_amount * ehash_to_sat_ratio)
 ```
 
+The window opens and closes on the same clock: the Bitcoin node's block count. Tips reported by JDC (or any other Sv2 peer) never start or end it. A block payout waits while the node cannot be reached; an LN payout then starts its window at the last recorded tip.
+
 After expiry, unredeemed tokens are forfeited (sats remain with operator).
 
 ### Orphan handling
 
-The mint's node is the authority for the chain. Its tip poll deletes any recorded tip above the node's best tip, and a tip with a different hash at an already recorded height drops the rows above it, so the current height follows a reorg down.
+The mint's node is the authority for the chain. Its tip poll deletes any recorded tip above the node's best tip, so the current height follows a reorg down, and it is always accepted, so recorded tips that fell far behind (a long outage) catch up to the node. Tips from Sv2 peers are unauthenticated: with a node configured they are only added and can never lower the recorded height. Without a node (dev only), a peer tip with a different hash at an already recorded height drops the rows above it.
 
 If a block is reorged out (the node no longer has it on its best chain):
 - Keyset moves to ORPHANED
