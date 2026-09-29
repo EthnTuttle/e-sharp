@@ -38,11 +38,17 @@ impl JdcMode {
     }
 }
 
+/// Bitcoin Core IPC major version a new JDC config uses. Bitcoin Core 31
+/// no longer serves the version 30 mining interface.
+pub const DEFAULT_BITCOIN_CORE_IPC_VERSION: u8 = 31;
+
 /// Template provider type for JDC.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JdcTpType {
     Sv2Tp { address: String },
-    BitcoinCoreIpc { network: String, data_dir: String },
+    /// `version` is the Bitcoin Core IPC major version (30 or 31) and must
+    /// match the node.
+    BitcoinCoreIpc { version: u8, network: String, data_dir: String },
 }
 
 /// Result of checking whether a bitcoin node systemd service supports IPC.

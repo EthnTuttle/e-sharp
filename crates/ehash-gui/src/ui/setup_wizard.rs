@@ -1608,6 +1608,7 @@ impl SetupWizard {
                         JdcTpType::Sv2Tp { address: self.jdc_tp_address.clone() }
                     } else {
                         JdcTpType::BitcoinCoreIpc {
+                            version: crate::channels::DEFAULT_BITCOIN_CORE_IPC_VERSION,
                             network: self.jdc_tp_network.clone(),
                             data_dir: self.jdc_tp_data_dir.clone(),
                         }

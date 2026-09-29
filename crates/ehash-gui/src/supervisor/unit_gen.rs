@@ -352,8 +352,13 @@ pub fn generate_jdc_unit(config: &JdcConfig) -> GeneratedUnits {
             toml.push_str("[template_provider_type.Sv2Tp]\n");
             toml.push_str(&format!("address = \"{}\"\n", address));
         }
-        JdcTpType::BitcoinCoreIpc { network, data_dir } => {
+        JdcTpType::BitcoinCoreIpc {
+            version,
+            network,
+            data_dir,
+        } => {
             toml.push_str("[template_provider_type.BitcoinCoreIpc]\n");
+            toml.push_str(&format!("version = {}\n", version));
             toml.push_str(&format!("network = \"{}\"\n", network));
             let expanded = shellexpand_tilde(data_dir);
             toml.push_str(&format!("data_dir = \"{}\"\n", expanded));
@@ -633,5 +638,36 @@ fn format_tranche_float(v: f64) -> String {
         format!("{:e}", v)
     } else {
         format!("{}", v)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_jdc_ipc_config_carries_bitcoin_core_version() {
+        let config = JdcConfig {
+            jdc_binary: PathBuf::from("/usr/bin/ehash-jdc"),
+            listening_address: "127.0.0.1:34265".to_string(),
+            authority_public_key: "pub".to_string(),
+            authority_secret_key: "sec".to_string(),
+            mode: JdcMode::SoloMining,
+            tp_type: JdcTpType::BitcoinCoreIpc {
+                version: 31,
+                network: "regtest".to_string(),
+                data_dir: "/tmp/bitcoin".to_string(),
+            },
+            mint_address: "127.0.0.1".to_string(),
+            mint_port: 34266,
+            mint_authority_pubkey: "mint".to_string(),
+            upstreams: vec![],
+        };
+        let contents = generate_jdc_unit(&config).config_file.unwrap().contents;
+        let section = contents
+            .split("[template_provider_type.BitcoinCoreIpc]\n")
+            .nth(1)
+            .expect("IPC section");
+        assert!(section.starts_with("version = 31\n"), "{section}");
     }
 }
