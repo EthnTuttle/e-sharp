@@ -57,6 +57,9 @@ async fn test_melting_keyset_expires() -> anyhow::Result<()> {
         // Shorten keyset lifecycle timers so expiry happens within the test window
         config.ehash_mint.melting_expiry_blocks = Some(MELTING_EXPIRY_BLOCKS);
         config.ehash_mint.state_check_interval_secs = Some(CHECK_INTERVAL_SECS);
+        // JDC only reports chain tips in solo mode; here the mint learns the
+        // height from its own node, so poll it as often as maintenance runs.
+        config.ehash_mint.retarget_poll_interval_secs = Some(CHECK_INTERVAL_SECS);
 
         info!("Starting ehash-dev environment (with CLN, short melting window)...");
         let mut env = DevEnvironment::new(config);
