@@ -563,10 +563,6 @@ ehash is alpha; review the changelog before upgrading. Database migrations are n
 - JDC reports `RegisterChannelPubkey timeout` → translator is not parsing `hpub` from the SV1 `mining.authorize` username. Check the miner's username actually starts with `hpub1...`.
 - Mint logs no `ShareReport` → translator/JDC isn't getting valid SV2 shares; check downstream chain.
 
-### Mujina warns about non‑integer difficulty
-
-Cosmetic, see [`docs/known-issues.md`](https://github.com/PioneerHash/e-sharp/blob/master/docs/known-issues.md). Mining still works.
-
 ### Getting help
 
 1. **Logs first.** `.ehash-dev/logs/` in dev, `journalctl -u ehash-mint` in prod.
