@@ -1,7 +1,6 @@
 //! Test helper utilities.
 
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -33,6 +32,20 @@ pub async fn wait_for_mint_api(base_url: &str, timeout: Duration) -> Result<()> 
     anyhow::bail!("Timeout waiting for mint API at {}", base_url);
 }
 
+/// Open `<logs_dir>/mujina-<worker>.log` for a miner's stdout and stderr.
+///
+/// Nothing reads a piped miner's output, so a pipe would fill and stall it.
+fn mujina_log(config: &DevConfig, worker_name: &str) -> Result<std::fs::File> {
+    let dir = config.logs_dir();
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("mujina-{worker_name}.log"));
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .with_context(|| format!("open {}", path.display()))
+}
+
 /// Start the mujina miner process.
 pub async fn start_mujina(
     config: &DevConfig,
@@ -54,6 +67,7 @@ pub async fn start_mujina(
     // - MUJINA_POOL_FORCED_RATE: shares per minute
     // - MUJINA_CPUMINER_THREADS: CPU thread count
     // - MUJINA_API_LISTEN: API server listen addr (use 127.0.0.1:0 to avoid port conflicts)
+    let log = mujina_log(config, worker_name)?;
     let child = Command::new(&config.mujina.bin)
         .env("MUJINA_POOL_URL", &translator_url)
         .env("MUJINA_POOL_USER", &username)
@@ -61,8 +75,9 @@ pub async fn start_mujina(
         .env("MUJINA_POOL_FORCED_RATE", config.mujina.forced_rate.to_string())
         .env("MUJINA_CPUMINER_THREADS", config.mujina.threads.to_string())
         .env("MUJINA_API_LISTEN", "127.0.0.1:0")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .kill_on_drop(true)
         .spawn()
         .context("Failed to start mujina miner")?;
 
@@ -87,6 +102,7 @@ pub async fn start_mujina_cpu(
         config.mujina.threads, username
     );
 
+    let log = mujina_log(config, worker_name)?;
     let child = Command::new(&config.mujina.bin)
         .env("MUJINA_POOL_URL", &translator_url)
         .env("MUJINA_POOL_USER", &username)
@@ -94,8 +110,9 @@ pub async fn start_mujina_cpu(
         // No MUJINA_POOL_FORCED_RATE — mujina does actual PoW
         .env("MUJINA_CPUMINER_THREADS", config.mujina.threads.to_string())
         .env("MUJINA_API_LISTEN", "127.0.0.1:0")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .kill_on_drop(true)
         .spawn()
         .context("Failed to start mujina CPU miner")?;
 

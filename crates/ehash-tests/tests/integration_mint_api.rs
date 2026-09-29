@@ -5,7 +5,6 @@
 //! settings in `/v1/info`.
 //! It's a lighter-weight test that doesn't require the full mining stack.
 
-use std::process::Stdio;
 use std::time::Duration;
 
 use ehash_cli::{MintClient, QuoteState};
@@ -58,11 +57,15 @@ path = "{}"
     info!("Starting ehash-mint from: {}", mint_bin);
     info!("Config: {}", config_path.display());
 
+    // Nothing reads the mint's output, so send it to a file rather than a
+    // pipe that would fill and stall the mint.
+    let log = std::fs::File::create(data_dir.join("mint.log"))?;
     let child = Command::new(&mint_bin)
         .arg("--config")
         .arg(&config_path)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .kill_on_drop(true)
         .spawn()?;
 
     Ok(child)
