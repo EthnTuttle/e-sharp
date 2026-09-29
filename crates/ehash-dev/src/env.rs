@@ -146,7 +146,8 @@ impl DevEnvironment {
                 self.config.jds.port,
                 self.config.data_dir.clone(),
                 self.config.bitcoind_data_dir(),
-            );
+            )
+            .with_ipc_version(self.config.bitcoind.ipc_version);
             self.start_service(&pool).await?;
         }
 
@@ -157,7 +158,8 @@ impl DevEnvironment {
             self.config.pool.port,
             self.config.jds.port,
             self.config.bitcoind_data_dir(),
-        );
+        )
+        .with_ipc_version(self.config.bitcoind.ipc_version);
         if self.config.solo_mode {
             jdc = jdc.with_solo_mode();
         }

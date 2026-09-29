@@ -339,6 +339,11 @@ pub struct BitcoindConfig {
     /// RPC password
     #[serde(default = "default_rpc_password")]
     pub rpc_password: String,
+
+    /// Bitcoin Core IPC schema major version (30 or 31) that the pool and
+    /// JDC template providers speak. Must match the bitcoin-node binary.
+    #[serde(default = "default_bitcoind_ipc_version")]
+    pub ipc_version: u8,
 }
 
 impl Default for BitcoindConfig {
@@ -351,8 +356,17 @@ impl Default for BitcoindConfig {
             zmq_tx_port: default_zmq_tx_port(),
             rpc_user: default_rpc_user(),
             rpc_password: default_rpc_password(),
+            ipc_version: default_bitcoind_ipc_version(),
         }
     }
+}
+
+/// Bitcoin Core IPC major version used unless configured: the flake ships
+/// Bitcoin Core 31, which no longer serves the version 30 mining interface.
+pub const DEFAULT_BITCOIN_CORE_IPC_VERSION: u8 = 31;
+
+fn default_bitcoind_ipc_version() -> u8 {
+    DEFAULT_BITCOIN_CORE_IPC_VERSION
 }
 
 fn default_bitcoind_bin() -> String {

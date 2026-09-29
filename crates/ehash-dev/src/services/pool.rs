@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use tracing::info;
 
 use super::{Service, find_binary, write_config_file};
-use crate::config::PoolConfig;
+use crate::config::{PoolConfig, DEFAULT_BITCOIN_CORE_IPC_VERSION};
 use crate::polling::poll_tcp_port;
 use crate::process::ProcessManager;
 use crate::test_keys::{
@@ -25,6 +25,8 @@ pub struct PoolService {
     data_dir: PathBuf,
     /// Bitcoin data directory (contains regtest/node.sock for IPC)
     bitcoin_data_dir: PathBuf,
+    /// Bitcoin Core IPC schema major version.
+    ipc_version: u8,
 }
 
 impl PoolService {
@@ -40,7 +42,14 @@ impl PoolService {
             jds_port,
             data_dir,
             bitcoin_data_dir,
+            ipc_version: DEFAULT_BITCOIN_CORE_IPC_VERSION,
         }
+    }
+
+    /// Sets the Bitcoin Core IPC schema major version (30 or 31).
+    pub fn with_ipc_version(mut self, version: u8) -> Self {
+        self.ipc_version = version;
+        self
     }
 
     async fn write_pool_config(&self) -> anyhow::Result<PathBuf> {
@@ -75,7 +84,7 @@ developer_mode_warning_interval_mins = 5
 
 # Connect directly to bitcoin-node via IPC (no sv2-tp needed)
 [template_provider_type.BitcoinCoreIpc]
-version = 30
+version = {ipc_version}
 network = "regtest"
 data_dir = "{bitcoin_data_dir}"
 fee_threshold = 0
@@ -94,6 +103,7 @@ required_extensions = []
             coinbase = TEST_COINBASE_ADDRESS,
             bitcoin_data_dir = self.bitcoin_data_dir.display(),
             jds_port = self.jds_port,
+            ipc_version = self.ipc_version,
         )
     }
 }
@@ -151,9 +161,28 @@ mod tests {
             Some("127.0.0.1:45678")
         );
         // The embedded JDS needs the IPC template provider.
-        assert!(parsed["template_provider_type"].get("BitcoinCoreIpc").is_some());
+        assert_eq!(
+            parsed["template_provider_type"]["BitcoinCoreIpc"]["version"].as_integer(),
+            Some(i64::from(DEFAULT_BITCOIN_CORE_IPC_VERSION))
+        );
         // Shared JDS fields come from the top-level pool config.
         assert!(parsed.get("authority_public_key").is_some());
         assert!(parsed.get("coinbase_reward_script").is_some());
+    }
+
+    #[test]
+    fn pool_config_ipc_version_is_configurable() {
+        let pool = PoolService::new(
+            PoolConfig::default(),
+            45678,
+            PathBuf::from("/tmp/data"),
+            PathBuf::from("/tmp/bitcoin"),
+        )
+        .with_ipc_version(30);
+        let parsed: toml::Value = toml::from_str(&pool.pool_config_toml()).unwrap();
+        assert_eq!(
+            parsed["template_provider_type"]["BitcoinCoreIpc"]["version"].as_integer(),
+            Some(30)
+        );
     }
 }

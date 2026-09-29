@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use tracing::info;
 
 use super::{find_binary, write_config_file, Service};
-use crate::config::JdcConfig;
+use crate::config::{JdcConfig, DEFAULT_BITCOIN_CORE_IPC_VERSION};
 use crate::polling::poll_tcp_port;
 use crate::process::ProcessManager;
 use crate::test_keys::{
@@ -26,6 +26,8 @@ pub struct JdcService {
     mint_sv2_port: Option<u16>,
     /// Solo mining mode: omit [[upstreams]] so JDC stays in SoloMining mode.
     solo_mode: bool,
+    /// Bitcoin Core IPC schema major version.
+    ipc_version: u8,
 }
 
 impl JdcService {
@@ -45,7 +47,14 @@ impl JdcService {
             bitcoin_data_dir,
             mint_sv2_port: None,
             solo_mode: false,
+            ipc_version: DEFAULT_BITCOIN_CORE_IPC_VERSION,
         }
+    }
+
+    /// Sets the Bitcoin Core IPC schema major version (30 or 31).
+    pub fn with_ipc_version(mut self, version: u8) -> Self {
+        self.ipc_version = version;
+        self
     }
 
     /// Creates a new JDC service with ehash-mint integration.
@@ -148,7 +157,7 @@ developer_mode_warning_interval_mins = 5
 
 {upstreams_section}# Bitcoin Core IPC config (connects directly to bitcoin-node)
 [template_provider_type.BitcoinCoreIpc]
-version = 30
+version = {ipc_version}
 network = "regtest"
 data_dir = "{bitcoin_data_dir}"
 fee_threshold = 100
@@ -163,6 +172,7 @@ min_interval = {min_interval}
             mode = mode,
             developer_mode = developer_mode,
             ehash_mint_section = ehash_mint_section,
+            ipc_version = self.ipc_version,
         );
 
         write_config_file(&self.data_dir, "ehash-jdc", &config_content).await
