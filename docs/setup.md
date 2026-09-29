@@ -207,6 +207,8 @@ In production keep RPC/HTTP on `127.0.0.1` and put a reverse proxy (nginx, Caddy
 
 The LDK node is managed through the cdk-ldk-node web UI (dashboard and JSON `/api/*`), which `ehash-mint` binds to `127.0.0.1:[ldk].web_port` only. It can send on-chain funds and open or close channels, so never put it behind the reverse proxy. From another machine, use an SSH tunnel: `ssh -N -L 18093:127.0.0.1:8093 mint-host`, then open `http://127.0.0.1:18093/`. The hashboard GUI opens this tunnel itself for a remote mint. The web server rejects requests whose `Host` is not `localhost` or a loopback IP (DNS rebinding), whose `Origin` is another site, and mutating `/api/*` requests that are not `application/json`. The mint HTTP port has no LDK management routes.
 
+Iroh pair tokens (which admit a client to every Iroh RPC and to share submission over Iroh) are issued by `POST /v1/iroh/pair-token` only to callers that send `Authorization: Bearer <secret>` with `[iroh] pair_token_secret` (or `pair_token_secret_file`, at least 32 characters). Without a secret configured the route is not served. See the operators manual, "Iroh pairing".
+
 ---
 
 ## Quick start (dev environment)
@@ -588,6 +590,7 @@ Cosmetic, see [`docs/known-issues.md`](https://github.com/PioneerHash/e-sharp/bl
 
 - TLS terminate the Cashu HTTP API (port 8092) with nginx/Caddy/traefik; never expose it directly.
 - Never proxy or port-forward the LDK web UI (`[ldk].web_port`); reach it over an SSH tunnel.
+- Keep `[iroh] pair_token_secret` in a secret file or env var, not in a config file under version control or the Nix store; leave it unset if you do not pair clients through the mint.
 - Strict firewall rules: 34266 only from your JDC's IP, 9735 only to known channel peers.
 - Run `ehash-mint` as an unprivileged user with `ProtectSystem=strict` in systemd.
 - Aggregate JSON logs (`logging.format = "json"`) into Loki/ELK and alert on `ERROR` lines.

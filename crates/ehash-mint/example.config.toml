@@ -164,6 +164,19 @@ path = "./ehash-mint.db"
 # comment_allowed = 200               # LUD-12: max comment length (0 = disabled)
 
 # ============================================================================
+# Iroh Pairing (optional)
+# ============================================================================
+# POST /v1/iroh/pair-token issues one-time pair tokens. A paired node joins the
+# Iroh allowlist, which grants every Iroh RPC and SV2-over-Iroh share
+# submission, so the route needs an operator secret sent as
+# `Authorization: Bearer <secret>`. Without a secret the route is not served.
+# Use at least 32 characters, e.g. `openssl rand -hex 32`. Set one of:
+
+# [iroh]
+# pair_token_secret_file = "/run/secrets/ehash-pair-token-secret"
+# pair_token_secret = "..."           # or EHASH_MINT__IROH__PAIR_TOKEN_SECRET
+
+# ============================================================================
 # Tranche Configuration
 # ============================================================================
 # Difficulty bands for share classification and token issuance.

@@ -312,7 +312,7 @@ On first launch, ehash-forge needs to connect to your ehash-mint instance. There
 
 **Option A: QR code pairing**
 
-1. Your operator generates a pair token on the mint
+1. Your operator generates a pair token on the mint (this needs the mint's operator secret, so only the operator can do it)
 2. The mint displays a QR code (or text: `ehash://connect?ticket=<node_ticket>&pair=<token>`)
 3. Scan or paste it in the forge pairing dialog
 

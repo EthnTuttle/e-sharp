@@ -169,6 +169,7 @@ The canonical configuration reference is `crates/ehash-mint/example.config.toml`
 | `keyset.default_min_melt_sats` | 1,000 | Minimum melt amount |
 | `ldk.listen_port` | 9735 | Lightning P2P port |
 | `ldk.web_port` | unset | LDK web UI and `/api/*` on 127.0.0.1 (the GUI sets mint port + 2) |
+| `iroh.pair_token_secret` / `iroh.pair_token_secret_file` | unset | Operator secret for `POST /v1/iroh/pair-token`; route not served when unset |
 | `logging.format` | `"text"` | `"json"` for production (journald) |
 | `rate_limit.global_rpm` | 120 | HTTP requests per minute per IP |
 
@@ -185,6 +186,8 @@ The canonical configuration reference is `crates/ehash-mint/example.config.toml`
 **`[ldk]`** — Enables Lightning melt payouts. Without LDK, the mint can issue tokens but cannot settle them to sats. `fee_percent` is the LN routing fee budget. `storage_dir` is the highest-risk data directory (see Backups). `web_port` enables the node management web UI on `127.0.0.1` (see [LDK node management](#ldk-node-management)).
 
 **`[keyset]`** — State machine parameters. `melting_expiry_blocks` (2016 = ~2 weeks) controls how long miners have to redeem. `coinbase_maturity_blocks` (100) is Bitcoin consensus. `state_check_interval_secs` controls how frequently the mint checks for state transitions. `retarget_detection_enabled` (default true) rotates keysets forward at each difficulty retarget so pre- and post-retarget shares never share a payout pool; leave `retarget_require_epoch_boundary = true` on mainnet, and `retarget_poll_interval_secs` (600) is how often the mint polls `[bitcoin_rpc]` for the tip as a backstop when no JDC is connected.
+
+**`[iroh]`** — The operator secret for issuing Iroh pair tokens (see [Iroh pairing](#iroh-pairing)). Leave it unset unless you pair new clients through the mint; set `pair_token_secret_file` (or the `EHASH_MINT__IROH__PAIR_TOKEN_SECRET` env var) rather than putting the value in a config file.
 
 **`[[tranches]]`** — Difficulty bands for share classification. See [Tranche Configuration](#10-tranche-configuration).
 
@@ -220,6 +223,7 @@ The mint holds secrets whose disclosure or loss is catastrophic:
 | `mint_seed` | CDK token signing key derivation | All issued tokens become invalid |
 | `bitcoin_rpc.password` | RPC access to Bitcoin Core | Unauthorized node control |
 | `iroh.key` | P2P identity (Ed25519) | Loss of client connectivity |
+| `iroh.pair_token_secret` | Issuing Iroh pair tokens | Anyone holding it can admit their node to the Iroh allowlist (all RPCs, share submission) |
 | LDK seed (in `storage_dir`) | Lightning wallet keys | **Lost channel funds** |
 
 ### The threat: world-readable Nix store
@@ -249,6 +253,7 @@ The `.sops.yaml` `creation_rules` list recipients (machine SSH keys converted vi
 EHASH_MINT__SV2__AUTHORITY_SECRET_KEY=1b7e...
 EHASH_MINT__MINT__MINT_SEED=your-32-byte-hex
 EHASH_MINT__BITCOIN_RPC__PASSWORD=rpc-password
+EHASH_MINT__IROH__PAIR_TOKEN_SECRET=output-of-openssl-rand-hex-32
 ```
 
 ```ini
@@ -402,7 +407,7 @@ For maximum isolation, use `DynamicUser=yes` — systemd assigns an ephemeral UI
 | 443 | HTTPS | Caddy reverse proxy | Public | TLS + rate limit |
 | 9735 | TCP | LDK Lightning P2P | Public | Lightning protocol |
 | `ldk.web_port` | HTTP | LDK web UI + `/api/*` | 127.0.0.1 only (SSH tunnel) | Loopback bind + Host/Origin check, no credentials |
-| ephemeral | UDP (QUIC) | Iroh endpoint | NAT-traversing | NodeId + pair token |
+| ephemeral | UDP (QUIC) | Iroh endpoint | NAT-traversing | NodeId allowlist; pair tokens need the operator secret |
 
 ### Caddy TLS proxy for the HTTP API
 
@@ -440,6 +445,24 @@ The web UI has no login. It can send the on-chain balance anywhere and force-clo
   The hashboard GUI opens the same kind of forward for a remote mint (local port = remote port + 10000).
 - The server rejects requests whose `Host` is not `localhost` or a loopback IP, which stops DNS rebinding from a browser on the mint host. It also rejects a request whose `Origin` is not the server itself, and any mutating `/api/*` request that is not `application/json`, so a cross-site page cannot send one without a CORS preflight.
 - It does not authenticate local processes: any process on the mint host that can connect to the loopback port can use it. Do not run untrusted users or services on the mint host.
+
+### Iroh pairing
+
+The Iroh endpoint only serves NodeIds on its allowlist (`admission.json` next to the database). A new client joins it by presenting a one-time pair token over Iroh. Being on the allowlist grants every Iroh RPC and SV2-over-Iroh share submission, so tokens are issued only to the operator:
+
+- `POST /v1/iroh/pair-token` requires `Authorization: Bearer <secret>`, where the secret is `[iroh] pair_token_secret` or the contents of `pair_token_secret_file`. It must be at least 32 characters (`openssl rand -hex 32`). A missing or wrong secret gets 401.
+- With no secret configured the route is not served (404). An invalid secret config (both sources set, unreadable file, too short) stops the mint at startup.
+- A token is single-use and valid for 10 minutes. At most 32 are outstanding; issuing more evicts the oldest.
+
+Issue a token on the mint host, or through the Caddy proxy over TLS:
+
+```bash
+curl -s -X POST -H "Authorization: Bearer $(cat /run/secrets/ehash-pair-token-secret)" \
+  http://127.0.0.1:8092/v1/iroh/pair-token
+# {"pair_token":"<64 hex>","node_id":"<mint NodeId>","pairing_uri":"ehash://connect?ticket=...&pair=..."}
+```
+
+Give the `pairing_uri` (or the token) to the client, for example as `pair_token` in the `ehash-lnurl-proxy` config. You can also block the route at the proxy (`respond /v1/iroh/pair-token 404` in Caddy) and only issue tokens from the mint host.
 
 ### Sv2 Noise port
 
@@ -938,6 +961,7 @@ rm -rf /var/lib/ehash-mint/ldk-data/
 | Melt fails with "insufficient liquidity" | LDK channels lack outbound capacity | Open new channels or rebalance. Check `ldk.fee_percent` budget. |
 | Crash-loop on startup | Config error, missing database, permissions | Check `journalctl -u ehash-mint`. Verify config paths, file permissions, secret availability. |
 | GUI/mobile can't connect | Iroh discovery delay, pair token expired, wrong NodeId | Regenerate pair token. Verify `iroh.key` is present. Check that Iroh endpoint is binding. |
+| `POST /v1/iroh/pair-token` returns 404 or 401 | No `[iroh]` pair-token secret configured (404), or missing/wrong bearer secret (401) | Set `iroh.pair_token_secret_file` and send `Authorization: Bearer <secret>`. See [Iroh pairing](#iroh-pairing). |
 
 ### Diagnostic commands
 
