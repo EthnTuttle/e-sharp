@@ -33,8 +33,9 @@ use tracing::{info, warn};
 const TEST_TIMEOUT: Duration = Duration::from_secs(420);
 
 /// Use a larger BOLT12 payment so available_sats > 2 × min_melt_sats (2 × 1000 = 2000 sats).
-/// 5000 sats - 2% fee = 4900 sats available.
-const BOLT12_PAYMENT_MSAT: u64 = 5_000_000;
+/// 25k sats - 2% fee = 24.5k sats, split over every tranche keyset that signed;
+/// our keyset's slice has to clear 2000.
+const BOLT12_PAYMENT_MSAT: u64 = 25_000_000;
 
 /// E2E test: over-redemption is rejected; partial + final melts succeed and exhaust liquidity.
 #[tokio::test]
@@ -242,12 +243,24 @@ async fn test_melt_liquidity_exhaustion() -> anyhow::Result<()> {
             min_melt_sats,
         );
 
-        let ehash_1 = if ratio > 0.0 {
+        let target_ehash_1 = if ratio > 0.0 {
             (target_sats_1 as f64 / ratio).floor() as u64
         } else {
             total_minted / 2
         };
+        // Melts must be exact (no change), so melt whatever the selected
+        // proofs add up to.
+        let (indices_1, _) =
+            select_proofs_for_amount(&store, &melting.keyset_id, target_ehash_1)?;
+        let ehash_1: u64 = indices_1.iter().map(|&i| store.proofs[i].amount).sum();
         let sat_1 = (ehash_1 as f64 * ratio).floor() as u64;
+        assert!(
+            sat_1 <= available_sats,
+            "selected proofs ({} ehash → {} sats) exceed available_sats {}",
+            ehash_1,
+            sat_1,
+            available_sats
+        );
 
         assert!(
             ehash_1 > 0 && ehash_1 <= total_minted,
@@ -286,8 +299,6 @@ async fn test_melt_liquidity_exhaustion() -> anyhow::Result<()> {
             }
         };
 
-        let (indices_1, _) =
-            select_proofs_for_amount(&store, &melting.keyset_id, ehash_1)?;
         let proofs_1: Vec<_> = indices_1
             .iter()
             .map(|&i| stored_proof_to_melt(&store.proofs[i]))
@@ -344,20 +355,52 @@ async fn test_melt_liquidity_exhaustion() -> anyhow::Result<()> {
             );
         } else {
             // Recalculate ehash for the clamped sat amount.
-            let ehash_2 = if ratio > 0.0 {
+            let target_ehash_2 = if ratio > 0.0 {
                 (sat_2_clamped as f64 / ratio).floor() as u64
             } else {
                 ehash_remaining
             };
 
+            // Select from the proofs melt 1 did not spend, and melt exactly
+            // what they add up to (no change).
+            let spent_set: std::collections::HashSet<usize> = indices_1.iter().cloned().collect();
+            let mut rest = store.clone();
+            rest.proofs = (0..store.proofs.len())
+                .filter(|i| !spent_set.contains(i))
+                .map(|i| store.proofs[i].clone())
+                .collect();
+            let (indices_2, _) =
+                match select_proofs_for_amount(&rest, &melting.keyset_id, target_ehash_2) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        info!("Not enough unspent proofs for final melt ({e}) — skipping");
+                        env.stop().await?;
+                        return Ok(());
+                    }
+                };
+            let ehash_2: u64 = indices_2.iter().map(|&i| rest.proofs[i].amount).sum();
+            let sat_2_exact = (ehash_2 as f64 * ratio).floor() as u64;
+            if sat_2_exact > remaining_1 || sat_2_exact < min_melt_sats {
+                info!(
+                    "Selected proofs ({} ehash → {} sats) outside [{}, {}] — skipping",
+                    ehash_2, sat_2_exact, min_melt_sats, remaining_1
+                );
+                env.stop().await?;
+                return Ok(());
+            }
+            let proofs_2: Vec<_> = indices_2
+                .iter()
+                .map(|&i| stored_proof_to_melt(&rest.proofs[i]))
+                .collect();
+
             info!(
                 "Phase 4: final melt of {} ehash → {} sats (remaining={})",
-                ehash_2, sat_2_clamped, remaining_1
+                ehash_2, sat_2_exact, remaining_1
             );
 
             let invoice_2 = match create_lnd_invoice(
                 env.config(),
-                sat_2_clamped.saturating_mul(1000),
+                sat_2_exact.saturating_mul(1000),
                 "final-melt",
             )
             .await
@@ -379,24 +422,6 @@ async fn test_melt_liquidity_exhaustion() -> anyhow::Result<()> {
                     return Err(e);
                 }
             };
-
-            // Build proofs for the second melt from indices NOT already consumed in melt 1.
-            // select_proofs_for_amount returns the same greedy selection regardless of prior
-            // calls, so we must manually exclude indices_1 to avoid double-spent rejections.
-            let spent_set: std::collections::HashSet<usize> = indices_1.iter().cloned().collect();
-            let proofs_2: Vec<_> = (0..store.proofs.len())
-                .filter(|i| !spent_set.contains(i) && store.proofs[*i].keyset_id == melting.keyset_id)
-                .take(ehash_2 as usize)
-                .map(|i| stored_proof_to_melt(&store.proofs[i]))
-                .collect();
-            if proofs_2.len() < ehash_2 as usize {
-                info!(
-                    "Not enough unspent proofs for final melt ({} available, {} needed) — skipping",
-                    proofs_2.len(), ehash_2
-                );
-                env.stop().await?;
-                return Ok(());
-            }
 
             let result_2 = match client.execute_melt(&quote_2.quote, proofs_2).await {
                 Ok(r) => r,
