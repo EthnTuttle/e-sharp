@@ -556,11 +556,6 @@ impl EhashMintDaemon {
         if let Some(lnurl_state) = lnurl_state {
             http_server = http_server.with_lnurl_state(lnurl_state);
         }
-        if let Some(ref ldk) = ldk_node {
-            http_server = http_server.with_ldk_management_state(crate::http::LdkManagementState {
-                ldk_node: Arc::clone(ldk),
-            });
-        }
         if let Some(ref boltz) = boltz_service {
             http_server = http_server.with_boltz_state(crate::http::BoltzState {
                 service: Arc::clone(boltz),

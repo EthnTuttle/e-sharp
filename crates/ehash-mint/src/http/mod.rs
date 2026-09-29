@@ -257,14 +257,10 @@ impl HttpServer {
 
         info!("HTTP server listening on {}", self.addr);
 
-        // Serve with peer addresses, which the loopback guard on the LDK
-        // management routes reads.
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .map_err(|e| Error::Http(format!("HTTP server error: {}", e)))?;
+        // Serve
+        axum::serve(listener, app)
+            .await
+            .map_err(|e| Error::Http(format!("HTTP server error: {}", e)))?;
 
         Ok(())
     }
