@@ -159,6 +159,41 @@ impl KeysetStore {
         write_lifecycle(&conn, &lifecycle, true)
     }
 
+    /// Set the height and parent of a Calculating keyset's found block.
+    ///
+    /// Used once the mint's node can place the block: the found-block event
+    /// often arrives before the node has it, so the keyset is first recorded
+    /// with the height unknown. Only a row that is still Calculating on this
+    /// exact block is touched, so a keyset that has already moved on (orphaned,
+    /// melting) is never pulled back. Returns whether a row was updated.
+    pub async fn set_block_found_position(
+        &self,
+        keyset_id: &KeysetId,
+        block_hash: &[u8; 32],
+        found_at_height: u64,
+        prev_hash: &[u8; 32],
+    ) -> Result<bool, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        let rows = conn
+            .execute(
+                "UPDATE ehash_keyset_calculating
+                 SET found_at_height = ?1, started_at_height = ?1, prev_hash = ?2
+                 WHERE keyset_id = ?3
+                   AND trigger_type = 'block_found'
+                   AND block_hash = ?4
+                   AND EXISTS (SELECT 1 FROM ehash_keysets k
+                               WHERE k.keyset_id = ?3 AND k.state = 'calculating')",
+                params![
+                    found_at_height,
+                    prev_hash.as_slice(),
+                    keyset_id,
+                    block_hash.as_slice()
+                ],
+            )
+            .map_err(StoreError::from_db)?;
+        Ok(rows > 0)
+    }
+
     /// Increment `total_issued_ehash` for a keyset. Returns the new total.
     pub async fn record_issued(
         &self,
@@ -2238,6 +2273,54 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(store.get_chain_tip_n_bits(200).await, Some(0x1703_1abc));
+    }
+
+    #[tokio::test]
+    async fn test_set_block_found_position_only_touches_calculating_row() {
+        let store = in_memory_store();
+        let id: KeysetId = "ks".to_string();
+        let block = [0xf0u8; 32];
+        let mut lc = KeysetLifecycle::new_active(id.clone(), 0);
+        lc.transition_to_calculating_block(block, [0u8; 32], 0)
+            .unwrap();
+        store.upsert(lc).await.unwrap();
+
+        // Wrong block: untouched.
+        assert!(!store
+            .set_block_found_position(&id, &[0x01; 32], 500, &[0x02; 32])
+            .await
+            .unwrap());
+        assert!(store
+            .set_block_found_position(&id, &block, 500, &[0x02; 32])
+            .await
+            .unwrap());
+        let lc = store.get(&id).await.unwrap();
+        match lc.state {
+            KeysetState::Calculating {
+                trigger:
+                    PayoutTrigger::BlockFound {
+                        found_at_height,
+                        prev_hash,
+                        ..
+                    },
+                started_at_height,
+                ..
+            } => {
+                assert_eq!(found_at_height, 500);
+                assert_eq!(started_at_height, 500);
+                assert_eq!(prev_hash, [0x02; 32]);
+            }
+            other => panic!("unexpected state {}", other.name()),
+        }
+
+        // Once it has left Calculating, a late backfill is a no-op.
+        let mut lc = store.get(&id).await.unwrap();
+        lc.transition_to_orphaned(block).unwrap();
+        store.update(lc).await.unwrap();
+        assert!(!store
+            .set_block_found_position(&id, &block, 600, &[0x03; 32])
+            .await
+            .unwrap());
     }
 
     /// An existing mint DB predates `ehash_chain_tips.n_bits` and the

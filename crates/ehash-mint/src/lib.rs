@@ -989,13 +989,11 @@ impl EhashMintDaemon {
             // The share hash IS the block hash for a winning share that met the difficulty threshold.
             let block_hash = event.share_hash;
 
-            // Recorded tips are (tip height, tip hash); the found block usually
-            // extends the latest one, but a tip that already includes it may
-            // have been recorded first.
-            let (height, prev_hash) = keyset_manager
-                .found_block_position(&block_hash)
-                .await
-                .unwrap_or((0u64, [0u8; 32]));
+            // Height and parent come from the Bitcoin node. If it cannot place
+            // the block yet, the height is HEIGHT_UNKNOWN: the keysets still
+            // rotate now, but no confirmations are counted until the node
+            // answers (see `check_confirmations`).
+            let (height, prev_hash) = keyset_manager.found_block_position(&block_hash).await;
 
             match keyset_manager
                 .handle_block_found(block_hash, prev_hash, height)

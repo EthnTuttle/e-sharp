@@ -35,6 +35,82 @@ pub struct ChainTipInfo {
     pub difficulty: f64,
 }
 
+/// Where a block sits in the node's view of the chain, from `getblockheader`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockPosition {
+    /// Absolute height of the block.
+    pub height: u64,
+    /// Hash of the block's parent, in internal byte order. `None` only for genesis.
+    pub prev_hash: Option<[u8; 32]>,
+    /// Bitcoin Core's confirmation count: 1 for the best tip, 2 for the block
+    /// below it, and -1 for a block the node knows but that is not on its
+    /// best chain.
+    pub confirmations: i32,
+}
+
+impl BlockPosition {
+    /// Whether the block is on the node's best chain.
+    pub fn in_best_chain(&self) -> bool {
+        self.confirmations >= 1
+    }
+
+    /// Blocks mined on top of this one, or `None` when it is not on the best chain.
+    ///
+    /// This is `confirmations - 1`: the same count the mint used to derive as
+    /// `tip_height - found_at_height`.
+    pub fn blocks_on_top(&self) -> Option<u64> {
+        self.in_best_chain()
+            .then(|| u64::from(self.confirmations.unsigned_abs()) - 1)
+    }
+}
+
+/// The node queries the keyset lifecycle depends on.
+///
+/// [`BitcoinRpcClient`] is the real implementation. The trait lets the
+/// lifecycle tests drive a scripted node (lagging, reorging, unreachable)
+/// without a bitcoind.
+pub trait BitcoinNode: Send + Sync {
+    /// Height, hash, nBits and difficulty of the node's best tip.
+    fn get_chain_tip_info(&self) -> Result<ChainTipInfo, BitcoinRpcError>;
+    /// Current best-chain height.
+    fn get_block_count(&self) -> Result<u64, BitcoinRpcError>;
+    /// Position of a block by hash, or `None` if the node has never seen it.
+    fn get_block_position(
+        &self,
+        block_hash: &[u8; 32],
+    ) -> Result<Option<BlockPosition>, BitcoinRpcError>;
+    /// Whether the block is on the node's best chain. Unknown blocks count as
+    /// not in the chain.
+    fn is_block_in_chain(&self, block_hash: &[u8; 32]) -> Result<bool, BitcoinRpcError> {
+        Ok(self
+            .get_block_position(block_hash)?
+            .is_some_and(|p| p.in_best_chain()))
+    }
+    /// Total output value of the block's coinbase transaction.
+    fn get_coinbase_value(&self, block_hash: &[u8; 32]) -> Result<u64, BitcoinRpcError>;
+}
+
+impl BitcoinNode for BitcoinRpcClient {
+    fn get_chain_tip_info(&self) -> Result<ChainTipInfo, BitcoinRpcError> {
+        BitcoinRpcClient::get_chain_tip_info(self)
+    }
+
+    fn get_block_count(&self) -> Result<u64, BitcoinRpcError> {
+        BitcoinRpcClient::get_block_count(self)
+    }
+
+    fn get_block_position(
+        &self,
+        block_hash: &[u8; 32],
+    ) -> Result<Option<BlockPosition>, BitcoinRpcError> {
+        BitcoinRpcClient::get_block_position(self, block_hash)
+    }
+
+    fn get_coinbase_value(&self, block_hash: &[u8; 32]) -> Result<u64, BitcoinRpcError> {
+        BitcoinRpcClient::get_coinbase_value(self, block_hash)
+    }
+}
+
 /// Bitcoin RPC client for querying blockchain state.
 ///
 /// Used for:
@@ -108,6 +184,37 @@ impl BitcoinRpcClient {
         Ok(bytes)
     }
 
+    /// Look up a block by hash with `getblockheader`.
+    ///
+    /// Returns the node's height, parent and confirmation count for the block,
+    /// or `None` when the node does not know the block (RPC error -5). Any other
+    /// failure is an error, so callers can tell "not there" from "could not ask".
+    pub fn get_block_position(
+        &self,
+        block_hash: &[u8; 32],
+    ) -> Result<Option<BlockPosition>, BitcoinRpcError> {
+        let hash = bitcoin::BlockHash::from_raw_hash(
+            bitcoin::hashes::sha256d::Hash::from_byte_array(*block_hash),
+        );
+
+        match self.client.get_block_header_info(&hash) {
+            Ok(info) => Ok(Some(BlockPosition {
+                height: info.height as u64,
+                prev_hash: info
+                    .previous_block_hash
+                    .map(|h| *h.as_raw_hash().as_byte_array()),
+                confirmations: info.confirmations,
+            })),
+            Err(bitcoincore_rpc::Error::JsonRpc(bitcoincore_rpc::jsonrpc::Error::Rpc(ref e)))
+                if e.code == -5 =>
+            {
+                debug!(block_hash = %hash, "Block not known to the Bitcoin node");
+                Ok(None)
+            }
+            Err(e) => Err(BitcoinRpcError::Rpc(e)),
+        }
+    }
+
     /// Check whether a block hash exists in the canonical (main) chain.
     ///
     /// Uses `getblockheader` to look up the block by hash. Returns `true` if the block
@@ -115,33 +222,15 @@ impl BitcoinRpcClient {
     /// (confirmations = -1 in Bitcoin Core's encoding), and an error only for unexpected
     /// RPC failures.
     ///
-    /// This is used for orphan detection instead of `get_block_hash(height)` because
-    /// the height reported by JDC is a relative counter starting at 0, not the absolute
-    /// Bitcoin block height.
+    /// Used for orphan detection. It asks by hash rather than comparing
+    /// `get_block_hash(height)`, so it does not depend on the height the mint
+    /// recorded for the block being right.
     pub fn is_block_in_chain(&self, block_hash: &[u8; 32]) -> Result<bool, BitcoinRpcError> {
-        let hash = bitcoin::BlockHash::from_raw_hash(
-            bitcoin::hashes::sha256d::Hash::from_byte_array(*block_hash),
-        );
-
-        match self.client.get_block_header_info(&hash) {
-            Ok(info) => {
-                // confirmations == -1 means the block is not in the main chain (orphan).
-                // confirmations >= 1 means the block is confirmed in the main chain.
-                Ok(info.confirmations >= 1)
-            }
-            Err(bitcoincore_rpc::Error::JsonRpc(bitcoincore_rpc::jsonrpc::Error::Rpc(ref e)))
-                if e.code == -5 =>
-            {
-                // Error -5 = "Block not found" — block is neither in chain nor in orphan pool.
-                // Treat as orphaned.
-                debug!(
-                    block_hash = %hash,
-                    "Block not found in Bitcoin node — treating as orphaned"
-                );
-                Ok(false)
-            }
-            Err(e) => Err(BitcoinRpcError::Rpc(e)),
-        }
+        // confirmations == -1: known but not on the best chain (orphan).
+        // Unknown to the node (-5) is treated as orphaned too.
+        Ok(self
+            .get_block_position(block_hash)?
+            .is_some_and(|p| p.in_best_chain()))
     }
 
     /// Get the coinbase value from a block.
@@ -251,6 +340,22 @@ mod tests {
                 "bits {bits} parsed to 0"
             );
         }
+    }
+
+    #[test]
+    fn test_block_position_depth_matches_tip_arithmetic() {
+        let at = |confirmations| BlockPosition {
+            height: 100,
+            prev_hash: Some([0u8; 32]),
+            confirmations,
+        };
+        // The best tip has one confirmation and nothing on top of it.
+        assert_eq!(at(1).blocks_on_top(), Some(0));
+        assert_eq!(at(101).blocks_on_top(), Some(100));
+        // -1 is Core's encoding for "known, but not on the best chain".
+        assert!(!at(-1).in_best_chain());
+        assert_eq!(at(-1).blocks_on_top(), None);
+        assert_eq!(at(0).blocks_on_top(), None);
     }
 
     // The remaining tests require a running bitcoind, so they're ignored by default.

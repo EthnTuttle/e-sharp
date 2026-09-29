@@ -3,7 +3,7 @@
 use super::config::KeysetLifecycleConfig;
 use super::state::{KeysetId, KeysetLifecycle, KeysetState, PayoutTrigger, StateTransitionError};
 use super::store::{ExpireOutcome, KeysetStore, MeltRedemption, MeltReserveOutcome, StoreError};
-use crate::bitcoin::{BitcoinRpcClient, BitcoinRpcError, ChainTipInfo};
+use crate::bitcoin::{BitcoinNode, BitcoinRpcClient, BitcoinRpcError, BlockPosition, ChainTipInfo};
 use crate::config::TrancheConfig;
 use ehash_sv2::HEIGHT_UNKNOWN;
 use std::collections::HashMap;
@@ -61,7 +61,11 @@ pub struct KeysetLifecycleManager {
     /// `Arc` because `bitcoincore_rpc` is a *blocking* client: every call has to be
     /// handed to [`tokio::task::spawn_blocking`], which needs an owned `'static`
     /// handle. See [`Self::rpc_call`].
-    bitcoin_rpc: Option<Arc<BitcoinRpcClient>>,
+    ///
+    /// When present, the node is the authority for block heights and
+    /// confirmations: a found block's height, its maturity and the expiry clock
+    /// all come from it rather than from recorded tips.
+    bitcoin_rpc: Option<Arc<dyn BitcoinNode>>,
     /// Serializes issuance against rotation and payout.
     ///
     /// Share ingestion and block/LN/retarget handling run on separate tasks.
@@ -127,13 +131,23 @@ impl KeysetLifecycleManager {
         tranches: Vec<TrancheConfig>,
         bitcoin_rpc: BitcoinRpcClient,
     ) -> Self {
+        Self::with_bitcoin_node(config, store, tranches, Arc::new(bitcoin_rpc))
+    }
+
+    /// Create a new lifecycle manager backed by any [`BitcoinNode`].
+    pub fn with_bitcoin_node(
+        config: KeysetLifecycleConfig,
+        store: Arc<KeysetStore>,
+        tranches: Vec<TrancheConfig>,
+        node: Arc<dyn BitcoinNode>,
+    ) -> Self {
         Self {
             config,
             tranches,
             store,
             rotate_callback: Arc::new(RwLock::new(None)),
             supply_source: RwLock::new(None),
-            bitcoin_rpc: Some(Arc::new(bitcoin_rpc)),
+            bitcoin_rpc: Some(node),
             rotation_lock: Mutex::new(()),
         }
     }
@@ -689,7 +703,7 @@ impl KeysetLifecycleManager {
     /// on, since it must never fall back to a mock coinbase when RPC is present.
     async fn rpc_call<T, F>(&self, f: F) -> Option<Result<T, BitcoinRpcError>>
     where
-        F: FnOnce(&BitcoinRpcClient) -> Result<T, BitcoinRpcError> + Send + 'static,
+        F: FnOnce(&dyn BitcoinNode) -> Result<T, BitcoinRpcError> + Send + 'static,
         T: Send + 'static,
     {
         let rpc = self.bitcoin_rpc.clone()?;
@@ -749,9 +763,9 @@ impl KeysetLifecycleManager {
                 ..
             } = &lifecycle.state
             {
-                // Verify the block is still in the canonical chain by its hash.
-                // Note: `found_at_height` is JDC's internal relative counter (starting at 0),
-                // NOT the absolute Bitcoin block height, so we cannot use get_block_hash(height).
+                // Verify the block is still in the canonical chain by its hash,
+                // which does not depend on the recorded height being right (it
+                // is HEIGHT_UNKNOWN until the node has placed the block).
                 let block_hash = *block_hash;
                 let Some(status) = self
                     .rpc_call(move |rpc| rpc.is_block_in_chain(&block_hash))
@@ -800,19 +814,33 @@ impl KeysetLifecycleManager {
     /// that rotated on one block found share that block's single coinbase. Each
     /// group is paid out with one [`Self::distribute_payout`] call so the coinbase
     /// is split, not duplicated per keyset.
+    ///
+    /// With a node configured, maturity is the node's own confirmation count for
+    /// the block (`getblockheader`), and `current_height` is not used. A block
+    /// the node cannot place on its best chain, or a node that does not answer,
+    /// leaves the cohort in Calculating to be retried; orphans are
+    /// [`Self::check_for_orphans`]'s job. The node's answer also fills in the
+    /// block's real height and parent when the found event recorded them as
+    /// unknown.
+    ///
+    /// Without a node (dev and tests only: block payouts then need
+    /// `mock_coinbase_sats`), maturity is `current_height - found_at_height`,
+    /// and a block whose height is unknown never matures.
     async fn check_confirmations(&self, current_height: u64) -> Result<(), ManagerError> {
         let calculating = self.store.get_calculating().await;
 
-        // Group matured keysets by block hash, preserving discovery order.
-        let mut matured: Vec<([u8; 32], Vec<KeysetId>)> = Vec::new();
+        // Group by block hash, preserving discovery order:
+        // (block hash, recorded height, recorded parent, keyset ids).
+        type BlockGroup = ([u8; 32], u64, [u8; 32], Vec<KeysetId>);
+        let mut groups: Vec<BlockGroup> = Vec::new();
 
         for lifecycle in calculating {
             let KeysetState::Calculating {
                 trigger:
                     PayoutTrigger::BlockFound {
                         block_hash,
+                        prev_hash,
                         found_at_height,
-                        ..
                     },
                 ..
             } = &lifecycle.state
@@ -822,21 +850,80 @@ impl KeysetLifecycleManager {
                 continue;
             };
 
-            let confirmations = current_height.saturating_sub(*found_at_height);
-            if confirmations < self.config.coinbase_maturity_blocks {
+            match groups.iter_mut().find(|(hash, ..)| hash == block_hash) {
+                Some((.., ids)) => ids.push(lifecycle.keyset_id.clone()),
+                None => groups.push((
+                    *block_hash,
+                    *found_at_height,
+                    *prev_hash,
+                    vec![lifecycle.keyset_id.clone()],
+                )),
+            }
+        }
+
+        let mut matured: Vec<([u8; 32], Vec<KeysetId>)> = Vec::new();
+
+        for (block_hash, found_at_height, prev_hash, keyset_ids) in groups {
+            let blocks_on_top = match self
+                .rpc_call(move |node| node.get_block_position(&block_hash))
+                .await
+            {
+                Some(Ok(Some(pos))) if pos.in_best_chain() => {
+                    if pos.height != found_at_height
+                        || pos.prev_hash.unwrap_or([0u8; 32]) != prev_hash
+                    {
+                        self.backfill_block_position(
+                            &block_hash,
+                            &pos,
+                            &keyset_ids,
+                            found_at_height,
+                        )
+                        .await?;
+                    }
+                    pos.blocks_on_top().unwrap_or(0)
+                }
+                Some(Ok(_)) => {
+                    // Not (yet, or no longer) on the node's best chain. A block
+                    // the node has not received yet will appear; one that was
+                    // reorged out is orphaned by `check_for_orphans`.
+                    debug!(
+                        block_hash = %hex::encode(block_hash),
+                        "Found block is not on the node's best chain — not counting confirmations"
+                    );
+                    continue;
+                }
+                Some(Err(e)) => {
+                    warn!(
+                        block_hash = %hex::encode(block_hash),
+                        error = %e,
+                        "Could not read the found block's confirmations from the node — will retry"
+                    );
+                    continue;
+                }
+                None => {
+                    if found_at_height == HEIGHT_UNKNOWN {
+                        warn!(
+                            block_hash = %hex::encode(block_hash),
+                            "Found block height unknown and no Bitcoin node configured — \
+                             cannot count confirmations"
+                        );
+                        continue;
+                    }
+                    current_height.saturating_sub(found_at_height)
+                }
+            };
+
+            if blocks_on_top < self.config.coinbase_maturity_blocks {
                 continue;
             }
 
             info!(
-                keyset_id = %lifecycle.keyset_id,
-                confirmations = confirmations,
-                "Keyset reached maturity, ready for ratio calculation"
+                block_hash = %hex::encode(block_hash),
+                keysets = keyset_ids.len(),
+                confirmations = blocks_on_top,
+                "Found block reached maturity, ready for ratio calculation"
             );
-
-            match matured.iter_mut().find(|(hash, _)| hash == block_hash) {
-                Some((_, ids)) => ids.push(lifecycle.keyset_id.clone()),
-                None => matured.push((*block_hash, vec![lifecycle.keyset_id.clone()])),
-            }
+            matured.push((block_hash, keyset_ids));
         }
 
         for (block_hash, keyset_ids) in matured {
@@ -1191,9 +1278,16 @@ impl KeysetLifecycleManager {
     /// Check for expired keysets and transition them.
     /// Expiry is block-height-based: keysets expire after `melting_expiry_blocks`
     /// blocks have passed since they entered the Melting state.
+    ///
+    /// The height is the node's when a node is configured, so a peer-reported
+    /// tip cannot run the clock ahead; if the node cannot be reached nothing
+    /// expires this round.
     pub async fn check_expiry(&self) -> Result<Vec<KeysetId>, ManagerError> {
+        // Read before taking the lock: it may be an RPC call.
+        let Some(current_height) = self.chain_height().await else {
+            return Ok(Vec::new());
+        };
         let _guard = self.rotation_lock.lock().await;
-        let current_height = self.latest_chain_tip().await.map(|(h, _)| h).unwrap_or(0);
 
         let melting = self.store.get_melting().await;
         let mut expired = Vec::new();
@@ -1610,22 +1704,101 @@ impl KeysetLifecycleManager {
 
     /// Height and parent hash of a block just found by a miner.
     ///
-    /// Recorded tips are `(tip height, tip block hash)`, from both JDC and the
-    /// mint's own node. The block-found report usually arrives before any tip
-    /// that includes the block, so the block sits one above the latest tip and
-    /// its parent is that tip. If a tip naming the block itself was already
-    /// recorded, the block is at that tip's height and its parent is the tip
-    /// below it. `None` when no chain tip has been recorded yet.
-    pub async fn found_block_position(&self, block_hash: &[u8; 32]) -> Option<(u64, [u8; 32])> {
-        let (tip_height, tip_hash) = self.latest_chain_tip().await?;
+    /// With a node configured, both come from the node's `getblockheader` for
+    /// the block. The found-block report often arrives before the node has the
+    /// block; then, as when the node cannot be reached or places the block off
+    /// its best chain, the height is [`HEIGHT_UNKNOWN`] and the parent all
+    /// zeroes. No confirmations are counted for an unknown height:
+    /// [`Self::check_confirmations`] asks the node again and fills them in.
+    /// Recorded tips are never used for the height when a node is available,
+    /// since they can lag the chain (JDC down, mint restarted) or be stale
+    /// after a reorg.
+    ///
+    /// Without a node (dev and tests only), the block is placed relative to
+    /// the latest recorded tip, `(tip height, tip block hash)`: one above it
+    /// with that tip as parent, or at the tip's height if the tip already names
+    /// the block. With no recorded tip the height is unknown.
+    pub async fn found_block_position(&self, block_hash: &[u8; 32]) -> (u64, [u8; 32]) {
+        const UNKNOWN: (u64, [u8; 32]) = (HEIGHT_UNKNOWN, [0u8; 32]);
+
+        let hash = *block_hash;
+        if let Some(result) = self
+            .rpc_call(move |node| node.get_block_position(&hash))
+            .await
+        {
+            match result {
+                Ok(Some(pos)) if pos.in_best_chain() => {
+                    return (pos.height, pos.prev_hash.unwrap_or([0u8; 32]));
+                }
+                Ok(Some(_)) => warn!(
+                    block_hash = %hex::encode(block_hash),
+                    "Found block is not on the node's best chain — height left unknown"
+                ),
+                Ok(None) => info!(
+                    block_hash = %hex::encode(block_hash),
+                    "Node does not have the found block yet — height resolved on a later check"
+                ),
+                Err(e) => warn!(
+                    block_hash = %hex::encode(block_hash),
+                    error = %e,
+                    "Could not ask the node for the found block — height resolved on a later check"
+                ),
+            }
+            return UNKNOWN;
+        }
+
+        let Some((tip_height, tip_hash)) = self.latest_chain_tip().await else {
+            return UNKNOWN;
+        };
         if &tip_hash == block_hash {
             let parent = match tip_height.checked_sub(1) {
                 Some(h) => self.store.get_chain_tip(h).await.unwrap_or([0u8; 32]),
                 None => [0u8; 32],
             };
-            Some((tip_height, parent))
+            (tip_height, parent)
         } else {
-            Some((tip_height + 1, tip_hash))
+            (tip_height + 1, tip_hash)
+        }
+    }
+
+    /// Store the node's height and parent for a cohort's found block.
+    async fn backfill_block_position(
+        &self,
+        block_hash: &[u8; 32],
+        pos: &BlockPosition,
+        keyset_ids: &[KeysetId],
+        recorded_height: u64,
+    ) -> Result<(), ManagerError> {
+        let prev_hash = pos.prev_hash.unwrap_or([0u8; 32]);
+        for id in keyset_ids {
+            self.store
+                .set_block_found_position(id, block_hash, pos.height, &prev_hash)
+                .await?;
+        }
+        info!(
+            block_hash = %hex::encode(block_hash),
+            recorded_height,
+            node_height = pos.height,
+            prev_hash = %hex::encode(prev_hash),
+            keysets = keyset_ids.len(),
+            "Recorded the found block's position from the node"
+        );
+        Ok(())
+    }
+
+    /// Current chain height for the expiry clock and maintenance.
+    ///
+    /// The node's block count when a node is configured (`None` if it cannot
+    /// be reached, so nothing height-driven runs on a guess); otherwise the
+    /// latest recorded tip.
+    async fn chain_height(&self) -> Option<u64> {
+        match self.rpc_call(|node| node.get_block_count()).await {
+            Some(Ok(height)) => Some(height),
+            Some(Err(e)) => {
+                warn!(error = %e, "Could not read the block count from the node — skipping");
+                None
+            }
+            None => self.latest_chain_tip().await.map(|(h, _)| h),
         }
     }
 
@@ -1638,10 +1811,12 @@ impl KeysetLifecycleManager {
         let expired = self.check_expiry().await?;
         report.expired_keysets = expired.len();
 
-        // Re-check confirmations and orphan status using the latest stored chain tip.
-        // This ensures lifecycle transitions advance even when no new ChainTipUpdate
-        // has arrived (e.g., JDC-to-bitcoind IPC connection temporarily broken).
-        if let Some((height, _)) = self.latest_chain_tip().await {
+        // Re-check confirmations and orphan status against the node (or, without
+        // one, the latest stored chain tip). This ensures lifecycle transitions
+        // advance even when no new ChainTipUpdate has arrived (e.g.,
+        // JDC-to-bitcoind IPC connection temporarily broken), and resolves the
+        // height of a found block the node did not have when it was reported.
+        if let Some(height) = self.chain_height().await {
             self.check_for_orphans().await?;
             if let Err(e) = self.check_confirmations(height).await {
                 warn!(error = %e, "Maintenance: check_confirmations failed");
@@ -3025,9 +3200,14 @@ mod tests {
 
     #[tokio::test]
     async fn test_found_block_position_relative_to_recorded_tip() {
+        // No node: dev/test placement relative to recorded tips.
         let manager = test_manager().await;
         let found = [0xf0; 32];
-        assert_eq!(manager.found_block_position(&found).await, None);
+        // No tip at all: the height is unknown, never 0-as-a-real-height.
+        assert_eq!(
+            manager.found_block_position(&found).await,
+            (HEIGHT_UNKNOWN, [0u8; 32])
+        );
 
         manager
             .store
@@ -3042,7 +3222,7 @@ mod tests {
         // Report before the tip that includes the block: the block extends the tip.
         assert_eq!(
             manager.found_block_position(&found).await,
-            Some((101, [0xaa; 32]))
+            (101, [0xaa; 32])
         );
 
         // A tip naming the block itself was recorded first.
@@ -3053,8 +3233,383 @@ mod tests {
             .unwrap();
         assert_eq!(
             manager.found_block_position(&found).await,
-            Some((101, [0xaa; 32]))
+            (101, [0xaa; 32])
         );
+    }
+
+    #[tokio::test]
+    async fn test_unknown_height_without_node_never_matures() {
+        let mut config = test_config();
+        config.mock_coinbase_sats = Some(1_000_000);
+        config.coinbase_maturity_blocks = 5;
+        let manager = node_manager_with(config, None).await;
+        manager.record_issued(500_000).await.unwrap();
+
+        // Found before any tip was recorded.
+        let found = [0xf0; 32];
+        let (height, prev) = manager.found_block_position(&found).await;
+        manager
+            .handle_block_found(found, prev, height)
+            .await
+            .unwrap();
+
+        // The old fallback recorded height 0, so this tip was 900k
+        // "confirmations" and paid the mock coinbase at once.
+        manager
+            .record_chain_tip(900_000, [0x01; 32], None)
+            .await
+            .unwrap();
+        manager.run_maintenance().await.unwrap();
+        assert_eq!(calculating_ids(&manager.store.get_all().await).len(), 1);
+    }
+
+    // ---- Chain tracking against the node ----
+
+    /// A scripted [`BitcoinNode`]: one best chain of synthetic blocks, a set of
+    /// blocks reorged off it, and an outage switch.
+    struct MockNode {
+        /// Height of `chain[0]`.
+        base: u64,
+        chain: std::sync::Mutex<Vec<[u8; 32]>>,
+        stale: std::sync::Mutex<HashMap<[u8; 32], u64>>,
+        down: std::sync::atomic::AtomicBool,
+    }
+
+    const MOCK_N_BITS: u32 = 0x207f_ffff;
+
+    fn mock_hash(branch: u8, height: u64) -> [u8; 32] {
+        let mut h = [branch; 32];
+        h[..8].copy_from_slice(&height.to_le_bytes());
+        h
+    }
+
+    impl MockNode {
+        /// A chain from `base` up to `tip` on branch `0xa0`.
+        fn new(base: u64, tip: u64) -> Arc<Self> {
+            Arc::new(Self {
+                base,
+                chain: std::sync::Mutex::new((base..=tip).map(|h| mock_hash(0xa0, h)).collect()),
+                stale: Default::default(),
+                down: Default::default(),
+            })
+        }
+
+        fn tip_height(&self) -> u64 {
+            self.base + self.chain.lock().unwrap().len() as u64 - 1
+        }
+
+        fn hash_at(&self, height: u64) -> [u8; 32] {
+            self.chain.lock().unwrap()[(height - self.base) as usize]
+        }
+
+        /// Append a specific block (e.g. one a miner just found).
+        fn push(&self, hash: [u8; 32]) {
+            self.chain.lock().unwrap().push(hash);
+        }
+
+        /// Mine `n` blocks on `branch`.
+        fn mine(&self, n: u64, branch: u8) {
+            for _ in 0..n {
+                let next = self.tip_height() + 1;
+                self.push(mock_hash(branch, next));
+            }
+        }
+
+        /// Disconnect every block above `height`.
+        fn reorg_to(&self, height: u64) {
+            let mut chain = self.chain.lock().unwrap();
+            let keep = (height - self.base + 1) as usize;
+            let mut stale = self.stale.lock().unwrap();
+            for (i, h) in chain.drain(keep..).enumerate() {
+                stale.insert(h, height + 1 + i as u64);
+            }
+        }
+
+        fn set_down(&self, down: bool) {
+            self.down.store(down, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn check_up(&self) -> Result<(), BitcoinRpcError> {
+            if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+                Err(BitcoinRpcError::Connection("node down".into()))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    impl BitcoinNode for MockNode {
+        fn get_chain_tip_info(&self) -> Result<ChainTipInfo, BitcoinRpcError> {
+            self.check_up()?;
+            let height = self.tip_height();
+            Ok(ChainTipInfo {
+                height,
+                block_hash: self.hash_at(height),
+                n_bits: MOCK_N_BITS,
+                difficulty: 1.0,
+            })
+        }
+
+        fn get_block_count(&self) -> Result<u64, BitcoinRpcError> {
+            self.check_up()?;
+            Ok(self.tip_height())
+        }
+
+        fn get_block_position(
+            &self,
+            block_hash: &[u8; 32],
+        ) -> Result<Option<BlockPosition>, BitcoinRpcError> {
+            self.check_up()?;
+            let chain = self.chain.lock().unwrap();
+            if let Some(i) = chain.iter().position(|h| h == block_hash) {
+                return Ok(Some(BlockPosition {
+                    height: self.base + i as u64,
+                    prev_hash: i.checked_sub(1).map(|p| chain[p]),
+                    confirmations: (chain.len() - i) as i32,
+                }));
+            }
+            Ok(self
+                .stale
+                .lock()
+                .unwrap()
+                .get(block_hash)
+                .map(|&height| BlockPosition {
+                    height,
+                    prev_hash: None,
+                    confirmations: -1,
+                }))
+        }
+
+        fn get_coinbase_value(&self, _block_hash: &[u8; 32]) -> Result<u64, BitcoinRpcError> {
+            self.check_up()?;
+            Ok(5_000_000_000)
+        }
+    }
+
+    /// Single-tranche manager with an active keyset and a rotate callback,
+    /// optionally backed by `node`.
+    async fn node_manager_with(
+        config: KeysetLifecycleConfig,
+        node: Option<Arc<MockNode>>,
+    ) -> KeysetLifecycleManager {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let store = Arc::new(KeysetStore::new_in_memory());
+        let manager = match node {
+            Some(node) => {
+                KeysetLifecycleManager::with_bitcoin_node(config, store, single_tranche(), node)
+            }
+            None => KeysetLifecycleManager::new(config, store, single_tranche()),
+        };
+        let counter = Arc::new(AtomicU64::new(1));
+        let rotate_cb: RotateCallback = Box::new(move |_tranche| {
+            let counter = Arc::clone(&counter);
+            Box::pin(async move {
+                Ok(format!(
+                    "rotated_{}",
+                    counter.fetch_add(1, Ordering::SeqCst)
+                ))
+            })
+        });
+        manager.set_rotate_callback(rotate_cb).await;
+        manager
+            .initialize_active_keysets("keyset0".to_string())
+            .await
+            .unwrap();
+        manager
+    }
+
+    async fn node_manager(node: &Arc<MockNode>) -> KeysetLifecycleManager {
+        node_manager_with(test_config(), Some(Arc::clone(node))).await
+    }
+
+    fn block_found_position(lc: &KeysetLifecycle) -> (u64, [u8; 32]) {
+        match &lc.state {
+            KeysetState::Calculating {
+                trigger:
+                    PayoutTrigger::BlockFound {
+                        found_at_height,
+                        prev_hash,
+                        ..
+                    },
+                ..
+            } => (*found_at_height, *prev_hash),
+            other => panic!("expected Calculating(BlockFound), got {}", other.name()),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_found_block_height_comes_from_node_not_lagging_tips() {
+        // The node is at 1000 and the found block is its tip. The mint missed
+        // the last ten tips (JDC was down), so tip + 1 would say 991.
+        let node = MockNode::new(900, 1000);
+        let manager = node_manager(&node).await;
+        manager
+            .record_chain_tip(990, node.hash_at(990), None)
+            .await
+            .unwrap();
+        manager.record_issued(500_000).await.unwrap();
+
+        let found = node.hash_at(1000);
+        let (height, prev) = manager.found_block_position(&found).await;
+        assert_eq!((height, prev), (1000, node.hash_at(999)));
+        manager
+            .handle_block_found(found, prev, height)
+            .await
+            .unwrap();
+
+        // 99 blocks on top per the node. JDC now reports the node's real tip,
+        // 1099: tip arithmetic from 991 says 108 and would pay out early.
+        node.mine(99, 0xa0);
+        manager
+            .record_chain_tip(1099, node.hash_at(1099), None)
+            .await
+            .unwrap();
+        manager.run_maintenance().await.unwrap();
+        let all = manager.store.get_all().await;
+        assert_eq!(
+            calculating_ids(&all).len(),
+            1,
+            "matured on local tip arithmetic"
+        );
+
+        // The 100th block on top, per the node, matures it.
+        node.mine(1, 0xa0);
+        manager.poll_chain_tip().await.unwrap();
+        let lc = manager.store.get(&"keyset0".to_string()).await.unwrap();
+        let KeysetState::Melting {
+            entered_at_height, ..
+        } = lc.state
+        else {
+            panic!("expected Melting, got {}", lc.state.name());
+        };
+        assert_eq!(entered_at_height, 1100);
+        assert_eq!(manager.store.current_height().await, 1100);
+
+        // The expiry clock is the node's height too: a peer running the tip
+        // ahead cannot expire the melt window (10 blocks in test_config).
+        manager
+            .record_chain_tip(1100 + MAX_PLAUSIBLE_HEIGHT_JUMP, [0x13; 32], None)
+            .await
+            .unwrap();
+        assert!(manager.check_expiry().await.unwrap().is_empty());
+        node.mine(10, 0xa0);
+        assert_eq!(
+            manager.check_expiry().await.unwrap(),
+            vec!["keyset0".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_block_found_before_node_has_it_waits_then_backfills() {
+        // No tip recorded yet, and the found block has not reached the node.
+        let node = MockNode::new(900_000, 900_000);
+        let manager = node_manager(&node).await;
+        manager.record_issued(500_000).await.unwrap();
+
+        let found = mock_hash(0xf0, 900_001);
+        let (height, prev) = manager.found_block_position(&found).await;
+        assert_eq!((height, prev), (HEIGHT_UNKNOWN, [0u8; 32]));
+        manager
+            .handle_block_found(found, prev, height)
+            .await
+            .unwrap();
+
+        // The node accepts the block and JDC reports it as the new tip. With
+        // the old height-0 fallback this tip was 900k confirmations and paid
+        // out at once. Now the node's answer fills in the block's height and
+        // parent, and counting starts from there.
+        node.push(found);
+        manager
+            .record_chain_tip(900_001, found, None)
+            .await
+            .unwrap();
+        let lc = manager.store.get(&"keyset0".to_string()).await.unwrap();
+        assert_eq!(block_found_position(&lc), (900_001, node.hash_at(900_000)));
+
+        node.mine(99, 0xa0);
+        manager.run_maintenance().await.unwrap();
+        assert!(manager
+            .store
+            .get(&"keyset0".to_string())
+            .await
+            .unwrap()
+            .state
+            .is_calculating());
+        node.mine(1, 0xa0);
+        manager.run_maintenance().await.unwrap();
+        assert!(manager
+            .store
+            .get(&"keyset0".to_string())
+            .await
+            .unwrap()
+            .state
+            .is_melting());
+    }
+
+    #[tokio::test]
+    async fn test_node_unavailable_defers_maturity_and_expiry() {
+        let node = MockNode::new(1000, 1000);
+        let manager = node_manager(&node).await;
+        manager.record_issued(500_000).await.unwrap();
+        node.set_down(true);
+
+        let found = mock_hash(0xf0, 1001);
+        let (height, prev) = manager.found_block_position(&found).await;
+        assert_eq!(height, HEIGHT_UNKNOWN);
+        manager
+            .handle_block_found(found, prev, height)
+            .await
+            .unwrap();
+
+        // The block is deep on the node, but the node cannot be asked: no
+        // tip arithmetic stands in for it.
+        node.push(found);
+        node.mine(150, 0xa0);
+        manager
+            .record_chain_tip(1151, node.hash_at(1151), None)
+            .await
+            .unwrap();
+        manager.run_maintenance().await.unwrap();
+        assert!(manager.check_expiry().await.unwrap().is_empty());
+        let lc = manager.store.get(&"keyset0".to_string()).await.unwrap();
+        assert_eq!(block_found_position(&lc), (HEIGHT_UNKNOWN, [0u8; 32]));
+
+        // Back up: the next check places the block and pays it.
+        node.set_down(false);
+        manager.run_maintenance().await.unwrap();
+        assert!(manager
+            .store
+            .get(&"keyset0".to_string())
+            .await
+            .unwrap()
+            .state
+            .is_melting());
+    }
+
+    #[tokio::test]
+    async fn test_reorged_out_block_is_not_matured() {
+        let node = MockNode::new(1000, 1000);
+        let manager = node_manager(&node).await;
+        manager.record_issued(500_000).await.unwrap();
+        let found = mock_hash(0xf0, 1001);
+        node.push(found);
+        let (height, prev) = manager.found_block_position(&found).await;
+        manager
+            .handle_block_found(found, prev, height)
+            .await
+            .unwrap();
+
+        // Reorged out and replaced by a longer branch well past maturity.
+        node.reorg_to(1000);
+        node.mine(150, 0xb0);
+        manager.poll_chain_tip().await.unwrap();
+        let lc = manager.store.get(&"keyset0".to_string()).await.unwrap();
+        assert!(
+            matches!(lc.state, KeysetState::Orphaned { .. }),
+            "got {}",
+            lc.state.name()
+        );
+        assert!(manager.store.get_melting().await.is_empty());
     }
 
     // ---- Tranche units: per-unit rotation, supply basis, reconciliation ----

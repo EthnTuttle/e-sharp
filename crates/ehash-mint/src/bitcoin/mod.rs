@@ -9,5 +9,5 @@
 mod client;
 mod config;
 
-pub use client::{BitcoinRpcClient, BitcoinRpcError, ChainTipInfo};
+pub use client::{BitcoinNode, BitcoinRpcClient, BitcoinRpcError, BlockPosition, ChainTipInfo};
 pub use config::BitcoinRpcConfig;
