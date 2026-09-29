@@ -265,7 +265,8 @@ install-deps:
     #!/usr/bin/env bash
     set -euo pipefail
 
-    BITCOIN_VERSION="30.2"
+    # Keep in step with the flake and ehash-dev's default IPC version (31).
+    BITCOIN_VERSION="31.0"
     SV2_TP_VERSION="1.0.5"
     LND_VERSION="0.20.1-beta"
     CLN_VERSION="25.12.1"

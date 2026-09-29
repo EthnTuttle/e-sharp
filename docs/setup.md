@@ -160,7 +160,7 @@ The JDC switches modes automatically on connection loss/recovery; the mint detec
 ### Software
 
 - **Rust 1.85+** for building from source. The Nix flake at the repo root pins the exact toolchain — recommended.
-- **Bitcoin Core 30+** with multiprocess (IPC) support. The dev environment uses `bitcoin-node` and the embedded Sv2 Template Provider.
+- **Bitcoin Core 30+** with multiprocess (IPC) support. The dev environment uses `bitcoin-node` and the embedded Sv2 Template Provider. The pool and JDC `[template_provider_type.BitcoinCoreIpc]` `version` must match the node's major version: Bitcoin Core 31 no longer serves the version 30 mining interface ("Old mining interface (@2) no longer supported"). The Nix flake and `just install-deps` ship 31.0, and `ehash-dev` writes `version = 31`; to run it against a Bitcoin Core 30 `bitcoin-node`, set `ipc_version = 30` under `[bitcoind]` in the `ehash-dev` config.
 - **Optional Lightning channel partner.** The mint runs LDK internally, but for testing melt flows you'll want at least one peer (`lnd` 0.20+ or Core Lightning 25.12+).
 - **A miner.** Anything that speaks SV1 or SV2 works. The dev environment uses [mujina](https://github.com/PioneerHash/mujina) as a simulated miner.
 
