@@ -18,30 +18,80 @@
 //!
 //! Run with: cargo test -p ehash-tests --test e2e_ldk_management_api -- --nocapture --ignored
 
-use std::process::Stdio;
+use std::path::PathBuf;
 use std::time::Duration;
 
+use ehash_dev::config::BitcoindConfig;
+use ehash_dev::services::bitcoind::{generate_blocks, BitcoindService};
+use ehash_dev::services::Service;
+use ehash_dev::ProcessManager;
 use ehash_tests::helpers::{init_tracing, wait_for_mint_api};
 use portalloc::port_alloc;
-use tokio::process::{Child, Command};
+use tempfile::TempDir;
 use tokio::time::timeout;
 use tracing::info;
 
-const TEST_TIMEOUT: Duration = Duration::from_secs(90);
+const TEST_TIMEOUT: Duration = Duration::from_secs(120);
 
-async fn start_mint_with_ldk(
-    data_dir: &std::path::Path,
-    http_port: u16,
-    sv2_port: u16,
-    ldk_port: u16,
-    ldk_web_port: u16,
-) -> anyhow::Result<Child> {
-    let config_path = data_dir.join("mint.toml");
-    let ldk_storage = data_dir.join("ldk-data");
-    tokio::fs::create_dir_all(&ldk_storage).await?;
+/// Locate the ehash-mint binary: `EHASH_MINT_BIN`, then the workspace
+/// release/debug build, then `PATH`.
+fn mint_bin() -> String {
+    if let Ok(bin) = std::env::var("EHASH_MINT_BIN") {
+        return bin;
+    }
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for profile in ["release", "debug"] {
+        let path = root.join("target").join(profile).join("ehash-mint");
+        if path.exists() {
+            return path.to_string_lossy().into_owned();
+        }
+    }
+    "ehash-mint".to_string()
+}
 
-    let config_content = format!(
-        r#"
+/// A regtest bitcoind plus an LDK-enabled ehash-mint pointed at its RPC.
+///
+/// Both run under a [`ProcessManager`], so their output is drained to log
+/// files and they are killed when this value is dropped (including when a
+/// test times out or panics). Field order matters: the processes drop
+/// before the temp dir holding their data.
+struct LdkTestEnv {
+    procs: ProcessManager,
+    /// The mint's HTTP API. The `/v1/ldk/*` and `/v1/lnurl/*` management
+    /// routes are served here, not on LDK's own `web_port`.
+    url: String,
+    _dir: TempDir,
+}
+
+impl LdkTestEnv {
+    async fn start() -> anyhow::Result<Self> {
+        let dir = tempfile::tempdir()?;
+        let mut procs = ProcessManager::new(dir.path().join("logs"));
+
+        // bitcoin-node also binds p2p_port + 1 on localhost.
+        let btc_base = port_alloc(5)?;
+        let btc = BitcoindConfig {
+            rpc_port: btc_base,
+            p2p_port: btc_base + 1,
+            zmq_block_port: btc_base + 3,
+            zmq_tx_port: btc_base + 4,
+            ..BitcoindConfig::default()
+        };
+        let btc_dir = dir.path().join("bitcoind");
+        let bitcoind = BitcoindService::new(btc.clone(), btc_dir.clone());
+        bitcoind.start(&mut procs).await?;
+        bitcoind.wait_ready(Duration::from_secs(30)).await?;
+        generate_blocks(&btc, &btc_dir, 101).await?;
+
+        let http_port = port_alloc(1)?;
+        let sv2_port = port_alloc(1)?;
+        let ldk_port = port_alloc(1)?;
+        let ldk_web_port = port_alloc(1)?;
+        let ldk_storage = dir.path().join("ldk-data");
+        tokio::fs::create_dir_all(&ldk_storage).await?;
+
+        let config_content = format!(
+            r#"
 [sv2]
 listen_host = "127.0.0.1"
 listen_port = {sv2_port}
@@ -61,6 +111,12 @@ quote_expiry_secs = 86400
 type = "sqlite"
 path = "{db_path}"
 
+[bitcoin_rpc]
+host = "127.0.0.1"
+port = {btc_rpc_port}
+user = "{btc_rpc_user}"
+password = "{btc_rpc_pass}"
+
 [ldk]
 enabled = true
 storage_dir = "{ldk_storage}"
@@ -76,27 +132,48 @@ domain = "localhost"
 min_sendable_msat = 1000
 max_sendable_msat = 100000000
 "#,
-        sv2_port = sv2_port,
-        http_port = http_port,
-        db_path = data_dir.join("mint.db").display(),
-        ldk_storage = ldk_storage.display(),
-        ldk_port = ldk_port,
-        ldk_web_port = ldk_web_port,
-    );
-    tokio::fs::write(&config_path, &config_content).await?;
+            db_path = dir.path().join("mint.db").display(),
+            ldk_storage = ldk_storage.display(),
+            btc_rpc_port = btc.rpc_port,
+            btc_rpc_user = btc.rpc_user,
+            btc_rpc_pass = btc.rpc_password,
+        );
+        let config_path = dir.path().join("mint.toml");
+        tokio::fs::write(&config_path, &config_content).await?;
 
-    let mint_bin =
-        std::env::var("EHASH_MINT_BIN").unwrap_or_else(|_| "ehash-mint".to_string());
+        let bin = mint_bin();
+        info!("Starting ehash-mint with LDK enabled: {}", bin);
+        let config_arg = config_path.to_string_lossy().into_owned();
+        procs
+            .spawn("ehash-mint", &bin, &["--config", &config_arg], &[], None)
+            .await?;
 
-    info!("Starting ehash-mint with LDK enabled: {}", mint_bin);
-    let child = Command::new(&mint_bin)
-        .arg("--config")
-        .arg(&config_path)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+        let env = Self {
+            procs,
+            url: format!("http://127.0.0.1:{http_port}"),
+            _dir: dir,
+        };
+        let ready = async {
+            wait_for_mint_api(&env.url, Duration::from_secs(60)).await?;
+            wait_for_ldk_api(&env.url, Duration::from_secs(30)).await
+        };
+        if let Err(e) = ready.await {
+            // The temp dir (and its logs) goes away with `env`: surface the
+            // tail of the mint log in the error instead.
+            let log = env.procs.log_file("ehash-mint").unwrap_or_default();
+            let content = tokio::fs::read_to_string(&log).await.unwrap_or_default();
+            let lines: Vec<&str> = content.lines().collect();
+            let tail = lines[lines.len().saturating_sub(40)..].join("\n");
+            anyhow::bail!("{e}\n--- ehash-mint log tail ---\n{tail}");
+        }
+        Ok(env)
+    }
 
-    Ok(child)
+    async fn stop(mut self) {
+        if let Err(e) = self.procs.stop_all().await {
+            tracing::warn!("stopping test processes: {e}");
+        }
+    }
 }
 
 async fn wait_for_ldk_api(base_url: &str, timeout_dur: Duration) -> anyhow::Result<()> {
@@ -123,38 +200,23 @@ async fn wait_for_ldk_api(base_url: &str, timeout_dur: Duration) -> anyhow::Resu
 async fn test_ldk_info_endpoint() -> anyhow::Result<()> {
     init_tracing();
     timeout(TEST_TIMEOUT, async {
-        let temp_dir = tempfile::tempdir()?;
-        let http_port = port_alloc(1).expect("port");
-        let sv2_port = port_alloc(1).expect("port");
-        let ldk_port = port_alloc(1).expect("port");
-        let ldk_web_port = port_alloc(1).expect("port");
-
-        let mut mint = start_mint_with_ldk(
-            temp_dir.path(),
-            http_port,
-            sv2_port,
-            ldk_port,
-            ldk_web_port,
-        )
-        .await?;
-
-        let mint_url = format!("http://127.0.0.1:{}", http_port);
-        let ldk_url = format!("http://127.0.0.1:{}", ldk_web_port);
-
-        wait_for_mint_api(&mint_url, Duration::from_secs(30)).await?;
-        wait_for_ldk_api(&ldk_url, Duration::from_secs(15)).await?;
+        let env = LdkTestEnv::start().await?;
+        let ldk_url = &env.url;
 
         let client = reqwest::Client::new();
 
         // GET /v1/ldk/info
-        let resp = client.get(format!("{}/v1/ldk/info", ldk_url)).send().await?;
+        let resp = client
+            .get(format!("{}/v1/ldk/info", ldk_url))
+            .send()
+            .await?;
         assert!(resp.status().is_success(), "GET /v1/ldk/info failed");
         let body: serde_json::Value = resp.json().await?;
         assert!(body["node_id"].is_string(), "node_id missing");
         assert!(body["onchain_balance_sats"].is_number(), "balance missing");
         info!("LDK node_id: {}", body["node_id"]);
 
-        mint.kill().await.ok();
+        env.stop().await;
         Ok(())
     })
     .await
@@ -166,30 +228,16 @@ async fn test_ldk_info_endpoint() -> anyhow::Result<()> {
 async fn test_ldk_channels_and_peers() -> anyhow::Result<()> {
     init_tracing();
     timeout(TEST_TIMEOUT, async {
-        let temp_dir = tempfile::tempdir()?;
-        let http_port = port_alloc(1).expect("port");
-        let sv2_port = port_alloc(1).expect("port");
-        let ldk_port = port_alloc(1).expect("port");
-        let ldk_web_port = port_alloc(1).expect("port");
-
-        let mut mint = start_mint_with_ldk(
-            temp_dir.path(),
-            http_port,
-            sv2_port,
-            ldk_port,
-            ldk_web_port,
-        )
-        .await?;
-
-        let ldk_url = format!("http://127.0.0.1:{}", ldk_web_port);
-        let mint_url = format!("http://127.0.0.1:{}", http_port);
-        wait_for_mint_api(&mint_url, Duration::from_secs(30)).await?;
-        wait_for_ldk_api(&ldk_url, Duration::from_secs(15)).await?;
+        let env = LdkTestEnv::start().await?;
+        let ldk_url = &env.url;
 
         let client = reqwest::Client::new();
 
         // GET /v1/ldk/channels — should be empty
-        let resp = client.get(format!("{}/v1/ldk/channels", ldk_url)).send().await?;
+        let resp = client
+            .get(format!("{}/v1/ldk/channels", ldk_url))
+            .send()
+            .await?;
         assert!(resp.status().is_success());
         let body: serde_json::Value = resp.json().await?;
         let channels = body["channels"].as_array().expect("channels array");
@@ -197,13 +245,16 @@ async fn test_ldk_channels_and_peers() -> anyhow::Result<()> {
         assert_eq!(channels.len(), 0);
 
         // GET /v1/ldk/peers — should be empty
-        let resp = client.get(format!("{}/v1/ldk/peers", ldk_url)).send().await?;
+        let resp = client
+            .get(format!("{}/v1/ldk/peers", ldk_url))
+            .send()
+            .await?;
         assert!(resp.status().is_success());
         let body: serde_json::Value = resp.json().await?;
         let peers = body["peers"].as_array().expect("peers array");
         assert_eq!(peers.len(), 0);
 
-        mint.kill().await.ok();
+        env.stop().await;
         Ok(())
     })
     .await
@@ -215,30 +266,16 @@ async fn test_ldk_channels_and_peers() -> anyhow::Result<()> {
 async fn test_ldk_wallet_address_and_balance() -> anyhow::Result<()> {
     init_tracing();
     timeout(TEST_TIMEOUT, async {
-        let temp_dir = tempfile::tempdir()?;
-        let http_port = port_alloc(1).expect("port");
-        let sv2_port = port_alloc(1).expect("port");
-        let ldk_port = port_alloc(1).expect("port");
-        let ldk_web_port = port_alloc(1).expect("port");
-
-        let mut mint = start_mint_with_ldk(
-            temp_dir.path(),
-            http_port,
-            sv2_port,
-            ldk_port,
-            ldk_web_port,
-        )
-        .await?;
-
-        let ldk_url = format!("http://127.0.0.1:{}", ldk_web_port);
-        let mint_url = format!("http://127.0.0.1:{}", http_port);
-        wait_for_mint_api(&mint_url, Duration::from_secs(30)).await?;
-        wait_for_ldk_api(&ldk_url, Duration::from_secs(15)).await?;
+        let env = LdkTestEnv::start().await?;
+        let ldk_url = &env.url;
 
         let client = reqwest::Client::new();
 
         // GET /v1/ldk/wallet/address
-        let resp = client.get(format!("{}/v1/ldk/wallet/address", ldk_url)).send().await?;
+        let resp = client
+            .get(format!("{}/v1/ldk/wallet/address", ldk_url))
+            .send()
+            .await?;
         assert!(resp.status().is_success());
         let body: serde_json::Value = resp.json().await?;
         let address = body["address"].as_str().expect("address");
@@ -246,14 +283,17 @@ async fn test_ldk_wallet_address_and_balance() -> anyhow::Result<()> {
         info!("Funding address: {}", address);
 
         // GET /v1/ldk/wallet/balance
-        let resp = client.get(format!("{}/v1/ldk/wallet/balance", ldk_url)).send().await?;
+        let resp = client
+            .get(format!("{}/v1/ldk/wallet/balance", ldk_url))
+            .send()
+            .await?;
         assert!(resp.status().is_success());
         let body: serde_json::Value = resp.json().await?;
         assert!(body["spendable_onchain_sats"].is_number());
         assert_eq!(body["spendable_onchain_sats"].as_u64().unwrap(), 0);
         info!("On-chain balance: 0 (expected for fresh node)");
 
-        mint.kill().await.ok();
+        env.stop().await;
         Ok(())
     })
     .await
@@ -265,46 +305,42 @@ async fn test_ldk_wallet_address_and_balance() -> anyhow::Result<()> {
 async fn test_ldk_payments_endpoint() -> anyhow::Result<()> {
     init_tracing();
     timeout(TEST_TIMEOUT, async {
-        let temp_dir = tempfile::tempdir()?;
-        let http_port = port_alloc(1).expect("port");
-        let sv2_port = port_alloc(1).expect("port");
-        let ldk_port = port_alloc(1).expect("port");
-        let ldk_web_port = port_alloc(1).expect("port");
-
-        let mut mint = start_mint_with_ldk(
-            temp_dir.path(),
-            http_port,
-            sv2_port,
-            ldk_port,
-            ldk_web_port,
-        )
-        .await?;
-
-        let ldk_url = format!("http://127.0.0.1:{}", ldk_web_port);
-        let mint_url = format!("http://127.0.0.1:{}", http_port);
-        wait_for_mint_api(&mint_url, Duration::from_secs(30)).await?;
-        wait_for_ldk_api(&ldk_url, Duration::from_secs(15)).await?;
+        let env = LdkTestEnv::start().await?;
+        let ldk_url = &env.url;
 
         let client = reqwest::Client::new();
 
         // GET /v1/ldk/payments — no filter (all)
         let resp = client
-            .get(format!("{}/v1/ldk/payments?filter=all&page=1&per_page=25", ldk_url))
+            .get(format!(
+                "{}/v1/ldk/payments?filter=all&page=1&per_page=25",
+                ldk_url
+            ))
             .send()
             .await?;
-        assert!(resp.status().is_success(), "GET /v1/ldk/payments failed: {}", resp.status());
+        assert!(
+            resp.status().is_success(),
+            "GET /v1/ldk/payments failed: {}",
+            resp.status()
+        );
         let body: serde_json::Value = resp.json().await?;
         assert!(body["payments"].is_array());
         assert!(body["total_count"].is_number());
         assert!(body["page"].is_number());
         assert!(body["per_page"].is_number());
         let payments = body["payments"].as_array().unwrap();
-        info!("Payments (all): {} (expected 0 for fresh node)", payments.len());
+        info!(
+            "Payments (all): {} (expected 0 for fresh node)",
+            payments.len()
+        );
         assert_eq!(payments.len(), 0);
 
         // GET /v1/ldk/payments — inbound filter
         let resp = client
-            .get(format!("{}/v1/ldk/payments?filter=inbound&page=1&per_page=10", ldk_url))
+            .get(format!(
+                "{}/v1/ldk/payments?filter=inbound&page=1&per_page=10",
+                ldk_url
+            ))
             .send()
             .await?;
         assert!(resp.status().is_success());
@@ -313,19 +349,25 @@ async fn test_ldk_payments_endpoint() -> anyhow::Result<()> {
 
         // GET /v1/ldk/payments — outbound filter
         let resp = client
-            .get(format!("{}/v1/ldk/payments?filter=outbound&page=1&per_page=10", ldk_url))
+            .get(format!(
+                "{}/v1/ldk/payments?filter=outbound&page=1&per_page=10",
+                ldk_url
+            ))
             .send()
             .await?;
         assert!(resp.status().is_success());
 
         // GET /v1/ldk/payments — failed filter
         let resp = client
-            .get(format!("{}/v1/ldk/payments?filter=failed&page=1&per_page=10", ldk_url))
+            .get(format!(
+                "{}/v1/ldk/payments?filter=failed&page=1&per_page=10",
+                ldk_url
+            ))
             .send()
             .await?;
         assert!(resp.status().is_success());
 
-        mint.kill().await.ok();
+        env.stop().await;
         Ok(())
     })
     .await
@@ -337,25 +379,8 @@ async fn test_ldk_payments_endpoint() -> anyhow::Result<()> {
 async fn test_ldk_payments_summary() -> anyhow::Result<()> {
     init_tracing();
     timeout(TEST_TIMEOUT, async {
-        let temp_dir = tempfile::tempdir()?;
-        let http_port = port_alloc(1).expect("port");
-        let sv2_port = port_alloc(1).expect("port");
-        let ldk_port = port_alloc(1).expect("port");
-        let ldk_web_port = port_alloc(1).expect("port");
-
-        let mut mint = start_mint_with_ldk(
-            temp_dir.path(),
-            http_port,
-            sv2_port,
-            ldk_port,
-            ldk_web_port,
-        )
-        .await?;
-
-        let ldk_url = format!("http://127.0.0.1:{}", ldk_web_port);
-        let mint_url = format!("http://127.0.0.1:{}", http_port);
-        wait_for_mint_api(&mint_url, Duration::from_secs(30)).await?;
-        wait_for_ldk_api(&ldk_url, Duration::from_secs(15)).await?;
+        let env = LdkTestEnv::start().await?;
+        let ldk_url = &env.url;
 
         let client = reqwest::Client::new();
 
@@ -363,7 +388,10 @@ async fn test_ldk_payments_summary() -> anyhow::Result<()> {
             .get(format!("{}/v1/ldk/payments/summary", ldk_url))
             .send()
             .await?;
-        assert!(resp.status().is_success(), "GET /v1/ldk/payments/summary failed");
+        assert!(
+            resp.status().is_success(),
+            "GET /v1/ldk/payments/summary failed"
+        );
         let body: serde_json::Value = resp.json().await?;
         assert_eq!(body["inbound_24h_msat"].as_u64().unwrap(), 0);
         assert_eq!(body["outbound_24h_msat"].as_u64().unwrap(), 0);
@@ -372,7 +400,7 @@ async fn test_ldk_payments_summary() -> anyhow::Result<()> {
         assert_eq!(body["total_count"].as_u64().unwrap(), 0);
         info!("Payments summary: all zeros (expected for fresh node)");
 
-        mint.kill().await.ok();
+        env.stop().await;
         Ok(())
     })
     .await
@@ -384,25 +412,8 @@ async fn test_ldk_payments_summary() -> anyhow::Result<()> {
 async fn test_ldk_liquidity_summary() -> anyhow::Result<()> {
     init_tracing();
     timeout(TEST_TIMEOUT, async {
-        let temp_dir = tempfile::tempdir()?;
-        let http_port = port_alloc(1).expect("port");
-        let sv2_port = port_alloc(1).expect("port");
-        let ldk_port = port_alloc(1).expect("port");
-        let ldk_web_port = port_alloc(1).expect("port");
-
-        let mut mint = start_mint_with_ldk(
-            temp_dir.path(),
-            http_port,
-            sv2_port,
-            ldk_port,
-            ldk_web_port,
-        )
-        .await?;
-
-        let ldk_url = format!("http://127.0.0.1:{}", ldk_web_port);
-        let mint_url = format!("http://127.0.0.1:{}", http_port);
-        wait_for_mint_api(&mint_url, Duration::from_secs(30)).await?;
-        wait_for_ldk_api(&ldk_url, Duration::from_secs(15)).await?;
+        let env = LdkTestEnv::start().await?;
+        let ldk_url = &env.url;
 
         let client = reqwest::Client::new();
 
@@ -410,7 +421,10 @@ async fn test_ldk_liquidity_summary() -> anyhow::Result<()> {
             .get(format!("{}/v1/ldk/liquidity/summary", ldk_url))
             .send()
             .await?;
-        assert!(resp.status().is_success(), "GET /v1/ldk/liquidity/summary failed");
+        assert!(
+            resp.status().is_success(),
+            "GET /v1/ldk/liquidity/summary failed"
+        );
         let body: serde_json::Value = resp.json().await?;
         assert_eq!(body["total_capacity_sats"].as_u64().unwrap(), 0);
         assert_eq!(body["total_local_sats"].as_u64().unwrap(), 0);
@@ -419,7 +433,7 @@ async fn test_ldk_liquidity_summary() -> anyhow::Result<()> {
         assert_eq!(body["channels_low_remote"].as_u64().unwrap(), 0);
         info!("Liquidity summary: all zeros (no channels)");
 
-        mint.kill().await.ok();
+        env.stop().await;
         Ok(())
     })
     .await
@@ -431,25 +445,8 @@ async fn test_ldk_liquidity_summary() -> anyhow::Result<()> {
 async fn test_ldk_wallet_send_invalid_address() -> anyhow::Result<()> {
     init_tracing();
     timeout(TEST_TIMEOUT, async {
-        let temp_dir = tempfile::tempdir()?;
-        let http_port = port_alloc(1).expect("port");
-        let sv2_port = port_alloc(1).expect("port");
-        let ldk_port = port_alloc(1).expect("port");
-        let ldk_web_port = port_alloc(1).expect("port");
-
-        let mut mint = start_mint_with_ldk(
-            temp_dir.path(),
-            http_port,
-            sv2_port,
-            ldk_port,
-            ldk_web_port,
-        )
-        .await?;
-
-        let ldk_url = format!("http://127.0.0.1:{}", ldk_web_port);
-        let mint_url = format!("http://127.0.0.1:{}", http_port);
-        wait_for_mint_api(&mint_url, Duration::from_secs(30)).await?;
-        wait_for_ldk_api(&ldk_url, Duration::from_secs(15)).await?;
+        let env = LdkTestEnv::start().await?;
+        let ldk_url = &env.url;
 
         let client = reqwest::Client::new();
 
@@ -469,9 +466,12 @@ async fn test_ldk_wallet_send_invalid_address() -> anyhow::Result<()> {
         );
         let body: serde_json::Value = resp.json().await?;
         assert!(body["error"].is_string(), "Error message expected");
-        info!("Send with invalid address correctly rejected: {}", body["error"]);
+        info!(
+            "Send with invalid address correctly rejected: {}",
+            body["error"]
+        );
 
-        mint.kill().await.ok();
+        env.stop().await;
         Ok(())
     })
     .await
@@ -483,25 +483,8 @@ async fn test_ldk_wallet_send_invalid_address() -> anyhow::Result<()> {
 async fn test_ldk_peer_connect_invalid() -> anyhow::Result<()> {
     init_tracing();
     timeout(TEST_TIMEOUT, async {
-        let temp_dir = tempfile::tempdir()?;
-        let http_port = port_alloc(1).expect("port");
-        let sv2_port = port_alloc(1).expect("port");
-        let ldk_port = port_alloc(1).expect("port");
-        let ldk_web_port = port_alloc(1).expect("port");
-
-        let mut mint = start_mint_with_ldk(
-            temp_dir.path(),
-            http_port,
-            sv2_port,
-            ldk_port,
-            ldk_web_port,
-        )
-        .await?;
-
-        let ldk_url = format!("http://127.0.0.1:{}", ldk_web_port);
-        let mint_url = format!("http://127.0.0.1:{}", http_port);
-        wait_for_mint_api(&mint_url, Duration::from_secs(30)).await?;
-        wait_for_ldk_api(&ldk_url, Duration::from_secs(15)).await?;
+        let env = LdkTestEnv::start().await?;
+        let ldk_url = &env.url;
 
         let client = reqwest::Client::new();
 
@@ -520,7 +503,7 @@ async fn test_ldk_peer_connect_invalid() -> anyhow::Result<()> {
         );
         info!("Connect with invalid node_id correctly rejected");
 
-        mint.kill().await.ok();
+        env.stop().await;
         Ok(())
     })
     .await
@@ -532,25 +515,8 @@ async fn test_ldk_peer_connect_invalid() -> anyhow::Result<()> {
 async fn test_lnurl_status_endpoint() -> anyhow::Result<()> {
     init_tracing();
     timeout(TEST_TIMEOUT, async {
-        let temp_dir = tempfile::tempdir()?;
-        let http_port = port_alloc(1).expect("port");
-        let sv2_port = port_alloc(1).expect("port");
-        let ldk_port = port_alloc(1).expect("port");
-        let ldk_web_port = port_alloc(1).expect("port");
-
-        let mut mint = start_mint_with_ldk(
-            temp_dir.path(),
-            http_port,
-            sv2_port,
-            ldk_port,
-            ldk_web_port,
-        )
-        .await?;
-
-        let ldk_url = format!("http://127.0.0.1:{}", ldk_web_port);
-        let mint_url = format!("http://127.0.0.1:{}", http_port);
-        wait_for_mint_api(&mint_url, Duration::from_secs(30)).await?;
-        wait_for_ldk_api(&ldk_url, Duration::from_secs(15)).await?;
+        let env = LdkTestEnv::start().await?;
+        let ldk_url = &env.url;
 
         let client = reqwest::Client::new();
 
@@ -559,10 +525,17 @@ async fn test_lnurl_status_endpoint() -> anyhow::Result<()> {
             .get(format!("{}/v1/lnurl/status", ldk_url))
             .send()
             .await?;
-        assert!(resp.status().is_success(), "GET /v1/lnurl/status failed: {}", resp.status());
+        assert!(
+            resp.status().is_success(),
+            "GET /v1/lnurl/status failed: {}",
+            resp.status()
+        );
         let body: serde_json::Value = resp.json().await?;
         assert_eq!(body["enabled"].as_bool().unwrap(), true);
-        assert_eq!(body["lightning_address"].as_str().unwrap(), "mint@localhost");
+        assert_eq!(
+            body["lightning_address"].as_str().unwrap(),
+            "mint@localhost"
+        );
         assert_eq!(body["domain"].as_str().unwrap(), "localhost");
         assert_eq!(body["min_sendable_msat"].as_u64().unwrap(), 1000);
         assert_eq!(body["max_sendable_msat"].as_u64().unwrap(), 100000000);
@@ -570,7 +543,7 @@ async fn test_lnurl_status_endpoint() -> anyhow::Result<()> {
         assert_eq!(body["invoices_paid"].as_u64().unwrap(), 0);
         info!("LNURL status: enabled, mint@localhost");
 
-        mint.kill().await.ok();
+        env.stop().await;
         Ok(())
     })
     .await
@@ -582,25 +555,8 @@ async fn test_lnurl_status_endpoint() -> anyhow::Result<()> {
 async fn test_lnurl_invoices_endpoint() -> anyhow::Result<()> {
     init_tracing();
     timeout(TEST_TIMEOUT, async {
-        let temp_dir = tempfile::tempdir()?;
-        let http_port = port_alloc(1).expect("port");
-        let sv2_port = port_alloc(1).expect("port");
-        let ldk_port = port_alloc(1).expect("port");
-        let ldk_web_port = port_alloc(1).expect("port");
-
-        let mut mint = start_mint_with_ldk(
-            temp_dir.path(),
-            http_port,
-            sv2_port,
-            ldk_port,
-            ldk_web_port,
-        )
-        .await?;
-
-        let ldk_url = format!("http://127.0.0.1:{}", ldk_web_port);
-        let mint_url = format!("http://127.0.0.1:{}", http_port);
-        wait_for_mint_api(&mint_url, Duration::from_secs(30)).await?;
-        wait_for_ldk_api(&ldk_url, Duration::from_secs(15)).await?;
+        let env = LdkTestEnv::start().await?;
+        let ldk_url = &env.url;
 
         let client = reqwest::Client::new();
 
@@ -609,14 +565,18 @@ async fn test_lnurl_invoices_endpoint() -> anyhow::Result<()> {
             .get(format!("{}/v1/lnurl/invoices?limit=50", ldk_url))
             .send()
             .await?;
-        assert!(resp.status().is_success(), "GET /v1/lnurl/invoices failed: {}", resp.status());
+        assert!(
+            resp.status().is_success(),
+            "GET /v1/lnurl/invoices failed: {}",
+            resp.status()
+        );
         let body: serde_json::Value = resp.json().await?;
         assert!(body["invoices"].is_array());
         let invoices = body["invoices"].as_array().unwrap();
         assert_eq!(invoices.len(), 0);
         info!("LNURL invoices: 0 (expected for fresh mint)");
 
-        mint.kill().await.ok();
+        env.stop().await;
         Ok(())
     })
     .await
@@ -628,83 +588,100 @@ async fn test_lnurl_invoices_endpoint() -> anyhow::Result<()> {
 async fn test_ldk_management_api_blanket() -> anyhow::Result<()> {
     init_tracing();
     timeout(TEST_TIMEOUT, async {
-        let temp_dir = tempfile::tempdir()?;
-        let http_port = port_alloc(1).expect("port");
-        let sv2_port = port_alloc(1).expect("port");
-        let ldk_port = port_alloc(1).expect("port");
-        let ldk_web_port = port_alloc(1).expect("port");
-
-        let mut mint = start_mint_with_ldk(
-            temp_dir.path(),
-            http_port,
-            sv2_port,
-            ldk_port,
-            ldk_web_port,
-        )
-        .await?;
-
-        let ldk_url = format!("http://127.0.0.1:{}", ldk_web_port);
-        let mint_url = format!("http://127.0.0.1:{}", http_port);
-        wait_for_mint_api(&mint_url, Duration::from_secs(30)).await?;
-        wait_for_ldk_api(&ldk_url, Duration::from_secs(15)).await?;
+        let env = LdkTestEnv::start().await?;
+        let ldk_url = &env.url;
 
         let client = reqwest::Client::new();
         info!("Running blanket test against all LDK management endpoints...");
 
         // 1. Node info
-        let resp = client.get(format!("{}/v1/ldk/info", ldk_url)).send().await?;
+        let resp = client
+            .get(format!("{}/v1/ldk/info", ldk_url))
+            .send()
+            .await?;
         assert!(resp.status().is_success(), "/v1/ldk/info");
         let info: serde_json::Value = resp.json().await?;
         let node_id = info["node_id"].as_str().unwrap();
         info!("[1/12] /v1/ldk/info OK — node_id={}", &node_id[..16]);
 
         // 2. Channels
-        let resp = client.get(format!("{}/v1/ldk/channels", ldk_url)).send().await?;
+        let resp = client
+            .get(format!("{}/v1/ldk/channels", ldk_url))
+            .send()
+            .await?;
         assert!(resp.status().is_success(), "/v1/ldk/channels");
         info!("[2/12] /v1/ldk/channels OK");
 
         // 3. Peers
-        let resp = client.get(format!("{}/v1/ldk/peers", ldk_url)).send().await?;
+        let resp = client
+            .get(format!("{}/v1/ldk/peers", ldk_url))
+            .send()
+            .await?;
         assert!(resp.status().is_success(), "/v1/ldk/peers");
         info!("[3/12] /v1/ldk/peers OK");
 
         // 4. Wallet address
-        let resp = client.get(format!("{}/v1/ldk/wallet/address", ldk_url)).send().await?;
+        let resp = client
+            .get(format!("{}/v1/ldk/wallet/address", ldk_url))
+            .send()
+            .await?;
         assert!(resp.status().is_success(), "/v1/ldk/wallet/address");
         info!("[4/12] /v1/ldk/wallet/address OK");
 
         // 5. Wallet balance
-        let resp = client.get(format!("{}/v1/ldk/wallet/balance", ldk_url)).send().await?;
+        let resp = client
+            .get(format!("{}/v1/ldk/wallet/balance", ldk_url))
+            .send()
+            .await?;
         assert!(resp.status().is_success(), "/v1/ldk/wallet/balance");
         info!("[5/12] /v1/ldk/wallet/balance OK");
 
         // 6. Payments (all filters)
         for filter in &["all", "inbound", "outbound", "failed"] {
             let resp = client
-                .get(format!("{}/v1/ldk/payments?filter={}&page=1&per_page=25", ldk_url, filter))
+                .get(format!(
+                    "{}/v1/ldk/payments?filter={}&page=1&per_page=25",
+                    ldk_url, filter
+                ))
                 .send()
                 .await?;
-            assert!(resp.status().is_success(), "/v1/ldk/payments?filter={}", filter);
+            assert!(
+                resp.status().is_success(),
+                "/v1/ldk/payments?filter={}",
+                filter
+            );
         }
         info!("[6/12] /v1/ldk/payments OK (all 4 filters)");
 
         // 7. Payments summary
-        let resp = client.get(format!("{}/v1/ldk/payments/summary", ldk_url)).send().await?;
+        let resp = client
+            .get(format!("{}/v1/ldk/payments/summary", ldk_url))
+            .send()
+            .await?;
         assert!(resp.status().is_success(), "/v1/ldk/payments/summary");
         info!("[7/12] /v1/ldk/payments/summary OK");
 
         // 8. Liquidity summary
-        let resp = client.get(format!("{}/v1/ldk/liquidity/summary", ldk_url)).send().await?;
+        let resp = client
+            .get(format!("{}/v1/ldk/liquidity/summary", ldk_url))
+            .send()
+            .await?;
         assert!(resp.status().is_success(), "/v1/ldk/liquidity/summary");
         info!("[8/12] /v1/ldk/liquidity/summary OK");
 
         // 9. LNURL status
-        let resp = client.get(format!("{}/v1/lnurl/status", ldk_url)).send().await?;
+        let resp = client
+            .get(format!("{}/v1/lnurl/status", ldk_url))
+            .send()
+            .await?;
         assert!(resp.status().is_success(), "/v1/lnurl/status");
         info!("[9/12] /v1/lnurl/status OK");
 
         // 10. LNURL invoices
-        let resp = client.get(format!("{}/v1/lnurl/invoices?limit=50", ldk_url)).send().await?;
+        let resp = client
+            .get(format!("{}/v1/lnurl/invoices?limit=50", ldk_url))
+            .send()
+            .await?;
         assert!(resp.status().is_success(), "/v1/lnurl/invoices");
         info!("[10/12] /v1/lnurl/invoices OK");
 
@@ -725,7 +702,7 @@ async fn test_ldk_management_api_blanket() -> anyhow::Result<()> {
         info!("[11/12] /v1/ldk/wallet/send OK (correctly rejects: no funds)");
 
         // 12. Peer connect — error case (unreachable)
-        let resp = client
+        let _resp = client
             .post(format!("{}/v1/ldk/peers/connect", ldk_url))
             .json(&serde_json::json!({
                 "node_id": "03864ef025fde8fb587d989186ce6a4a186895ee44a926bfc370e2c366597a3f8f",
@@ -738,7 +715,7 @@ async fn test_ldk_management_api_blanket() -> anyhow::Result<()> {
 
         info!("All 12 endpoints responded correctly!");
 
-        mint.kill().await.ok();
+        env.stop().await;
         Ok(())
     })
     .await
