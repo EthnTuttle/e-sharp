@@ -744,7 +744,7 @@ ACTIVE ────────────────────────�
 
 **BlockFound (solo mode):**
 1. JDC sends `BlockFoundReport`
-2. Mint waits 100 confirmations
+2. Mint asks its Bitcoin node (`getblockheader`) for the block's height and parent, then waits until the node reports 100 blocks on top of it. If the node does not have the block yet or cannot be reached, the height stays unknown and no confirmations are counted until it answers; tips reported by JDC are never used to count confirmations
 3. Queries coinbase value via Bitcoin RPC
 4. Computes per-tranche ratios: `available_sats = coinbase_sats - fee_sats`
 5. Transitions to MELTING
@@ -766,7 +766,9 @@ After expiry, unredeemed tokens are forfeited (sats remain with operator).
 
 ### Orphan handling
 
-If a block is reorged (detected via `ChainTipUpdate.prev_hash` mismatch):
+The mint's node is the authority for the chain. Its tip poll deletes any recorded tip above the node's best tip, and a tip with a different hash at an already recorded height drops the rows above it, so the current height follows a reorg down.
+
+If a block is reorged out (the node no longer has it on its best chain):
 - Keyset moves to ORPHANED
 - Tokens are bucketed
 - When the next block confirms, all bucketed orphans share that block's payout
