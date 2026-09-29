@@ -205,6 +205,74 @@ impl Default for BoltzConfig {
     }
 }
 
+/// Minimum length of the operator pair-token secret.
+pub const MIN_PAIR_TOKEN_SECRET_LEN: usize = 32;
+
+/// Iroh transport configuration.
+#[derive(Clone, Default, Deserialize, Serialize)]
+pub struct IrohConfig {
+    /// Operator secret for `POST /v1/iroh/pair-token`. Callers must send it
+    /// as `Authorization: Bearer <secret>`. At least 32 characters; generate
+    /// one with `openssl rand -hex 32`.
+    ///
+    /// If neither this nor `pair_token_secret_file` is set, the pair-token
+    /// route is not served at all.
+    #[serde(default)]
+    pub pair_token_secret: Option<String>,
+
+    /// File holding the operator pair-token secret (surrounding whitespace is
+    /// trimmed). Mutually exclusive with `pair_token_secret`.
+    #[serde(default)]
+    pub pair_token_secret_file: Option<PathBuf>,
+}
+
+impl std::fmt::Debug for IrohConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IrohConfig")
+            .field(
+                "pair_token_secret",
+                &self.pair_token_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .field("pair_token_secret_file", &self.pair_token_secret_file)
+            .finish()
+    }
+}
+
+impl IrohConfig {
+    /// Resolve the operator pair-token secret.
+    ///
+    /// Returns `Ok(None)` when none is configured (the route stays unmounted)
+    /// and an error when both sources are set, the file cannot be read, or the
+    /// secret is shorter than [`MIN_PAIR_TOKEN_SECRET_LEN`].
+    pub fn resolve_pair_token_secret(&self) -> Result<Option<String>, String> {
+        let secret = match (&self.pair_token_secret, &self.pair_token_secret_file) {
+            (Some(_), Some(_)) => {
+                return Err(
+                    "set only one of iroh.pair_token_secret and iroh.pair_token_secret_file"
+                        .to_string(),
+                )
+            }
+            (Some(secret), None) => secret.trim().to_string(),
+            (None, Some(path)) => std::fs::read_to_string(path)
+                .map_err(|e| {
+                    format!(
+                        "reading iroh.pair_token_secret_file {}: {e}",
+                        path.display()
+                    )
+                })?
+                .trim()
+                .to_string(),
+            (None, None) => return Ok(None),
+        };
+        if secret.len() < MIN_PAIR_TOKEN_SECRET_LEN {
+            return Err(format!(
+                "iroh pair-token secret must be at least {MIN_PAIR_TOKEN_SECRET_LEN} characters"
+            ));
+        }
+        Ok(Some(secret))
+    }
+}
+
 /// Main configuration structure for ehash-mint
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Settings {
@@ -232,6 +300,10 @@ pub struct Settings {
     /// Boltz atomic swap configuration (optional, enables liquidity management)
     #[serde(default)]
     pub boltz: Option<BoltzConfig>,
+
+    /// Iroh transport configuration (operator pairing secret)
+    #[serde(default)]
+    pub iroh: IrohConfig,
 
     /// Keyset lifecycle configuration
     #[serde(default)]
@@ -662,5 +734,68 @@ impl Settings {
     /// Load settings with environment variable overrides
     pub fn from_env(path: &std::path::Path) -> Result<Self, config::ConfigError> {
         Self::from_file(path)
+    }
+}
+
+#[cfg(test)]
+mod iroh_config_tests {
+    use super::*;
+
+    #[test]
+    fn no_secret_configured_resolves_to_none() {
+        assert_eq!(IrohConfig::default().resolve_pair_token_secret(), Ok(None));
+    }
+
+    #[test]
+    fn inline_secret_is_trimmed_and_length_checked() {
+        let cfg = IrohConfig {
+            pair_token_secret: Some(format!("  {}  ", "a".repeat(32))),
+            pair_token_secret_file: None,
+        };
+        assert_eq!(cfg.resolve_pair_token_secret(), Ok(Some("a".repeat(32))));
+
+        let short = IrohConfig {
+            pair_token_secret: Some("short".to_string()),
+            pair_token_secret_file: None,
+        };
+        assert!(short.resolve_pair_token_secret().is_err());
+    }
+
+    #[test]
+    fn secret_file_is_read_and_both_sources_conflict() {
+        let dir = std::env::temp_dir().join(format!(
+            "ehash-mint-pair-secret-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pair_secret");
+        std::fs::write(&path, format!("{}\n", "b".repeat(40))).unwrap();
+        let cfg = IrohConfig {
+            pair_token_secret: None,
+            pair_token_secret_file: Some(path.clone()),
+        };
+        assert_eq!(cfg.resolve_pair_token_secret(), Ok(Some("b".repeat(40))));
+
+        let both = IrohConfig {
+            pair_token_secret: Some("c".repeat(32)),
+            pair_token_secret_file: Some(path),
+        };
+        assert!(both.resolve_pair_token_secret().is_err());
+
+        let missing = IrohConfig {
+            pair_token_secret: None,
+            pair_token_secret_file: Some(dir.join("absent")),
+        };
+        assert!(missing.resolve_pair_token_secret().is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn debug_redacts_the_secret() {
+        let cfg = IrohConfig {
+            pair_token_secret: Some("d".repeat(32)),
+            pair_token_secret_file: None,
+        };
+        assert!(!format!("{cfg:?}").contains(&"d".repeat(32)));
     }
 }

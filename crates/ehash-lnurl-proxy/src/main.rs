@@ -45,7 +45,8 @@ struct Config {
     /// a fresh throwaway key and must pair again.
     #[serde(default)]
     iroh_config_dir: Option<PathBuf>,
-    /// One-time pair token (from the mint's `POST /v1/iroh/pair-token`) used to
+    /// One-time pair token (from the mint's `POST /v1/iroh/pair-token`, which
+    /// needs the operator's `[iroh] pair_token_secret` as a bearer token) used to
     /// get admitted at startup. Tokens are single-use and short-lived: pair
     /// once with `iroh_config_dir` set, then remove it from the config.
     #[serde(default)]

@@ -508,6 +508,16 @@ impl EhashMintDaemon {
         // A pair token minted via POST /v1/iroh/pair-token is therefore the same
         // token the accept loop's `pair` handler validates. (The tokens live in
         // memory only, so the minting surface must be in-process with the loop.)
+        //
+        // A pair token admits its holder to every Iroh RPC and to SV2 share
+        // submission, so the route requires the operator secret and is not
+        // mounted at all without one.
+        #[cfg(feature = "iroh-transport")]
+        let pair_token_secret = self
+            .settings
+            .iroh
+            .resolve_pair_token_secret()
+            .map_err(crate::Error::InvalidConfig)?;
         let iroh_info_state = IrohInfoState::new();
         let iroh_info_state_setter = iroh_info_state.clone();
         #[cfg(feature = "iroh-transport")]
@@ -526,11 +536,24 @@ impl EhashMintDaemon {
                         .await;
                     let (ep, admission) = endpoint.into_parts();
                     let admission = Arc::new(tokio::sync::Mutex::new(admission));
-                    let pairing_state = crate::http::IrohPairingState::new(
-                        Arc::clone(&admission),
-                        iroh_info_state.clone(),
-                    );
-                    (Some((ep, admission)), Some(pairing_state))
+                    let pairing_state = match &pair_token_secret {
+                        Some(secret) => {
+                            info!("Iroh pair-token endpoint enabled (operator secret required)");
+                            Some(crate::http::IrohPairingState::new(
+                                Arc::clone(&admission),
+                                iroh_info_state.clone(),
+                                secret,
+                            ))
+                        }
+                        None => {
+                            info!(
+                                "No [iroh] pair_token_secret configured - \
+                                 POST /v1/iroh/pair-token is not served"
+                            );
+                            None
+                        }
+                    };
+                    (Some((ep, admission)), pairing_state)
                 }
                 Err(e) => {
                     warn!(error = %e, "Failed to start Iroh endpoint - remote RPC disabled");

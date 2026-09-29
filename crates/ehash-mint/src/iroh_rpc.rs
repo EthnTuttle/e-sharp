@@ -339,7 +339,8 @@ pub async fn start_iroh_endpoint(config_dir: &Path) -> Result<IrohEndpoint> {
 ///
 /// The `admission` policy is the single source of truth for who may connect;
 /// it is shared (via `Arc<Mutex<..>>`) with the operator surface that mints
-/// pair tokens (e.g. the HTTP `POST /v1/iroh/pair-token` endpoint), so tokens
+/// pair tokens (the operator-secret-guarded HTTP `POST /v1/iroh/pair-token`
+/// endpoint), so tokens
 /// generated there are the same tokens this loop's `pair` path validates.
 ///
 /// Each connection is dispatched based on its negotiated ALPN protocol.
