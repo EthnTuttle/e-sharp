@@ -125,3 +125,30 @@ per-unit NUT-05 methods in `/v1/info` are correct.
   iroh fail (this predates tranche units).
 - The Android UI still shows one card per keyset and does not use the per-unit
   balances yet.
+
+## LDK management: web UI only, no local authentication
+
+**Status**: Open (by design for now)  
+**Severity**: Low  
+**Impact**: Any process on the mint host can manage the LDK node
+
+The mint no longer serves a `/v1/ldk/*` API. Its loopback check trusted the
+TCP peer address, so a same-host reverse proxy made every Internet request look
+local. LDK is managed only through the cdk-ldk-node web UI (dashboard and JSON
+`/api/*`) on `127.0.0.1:[ldk].web_port`, locally or over an SSH tunnel. That
+server rejects non-loopback `Host` values (DNS rebinding), foreign `Origin`
+headers, and mutating `/api/*` requests that are not `application/json`.
+
+What remains: there is no API token, so any local process or user that can
+connect to the loopback port can send funds or close channels. A token file is
+not used because the GUI reaches a remote mint through an SSH forward and does
+not know the remote LDK storage directory, and processes running as the
+operator's user could read the file anyway. Keep the mint host single-purpose.
+The `/v1/ldk/liquidity/summary` aggregate has no `/api/*` equivalent; the GUI
+does not use it.
+
+### Key Files
+
+- `forks/cdk/crates/cdk-ldk-node/src/web/guard.rs` - Host, Origin and content-type checks
+- `crates/ehash-mint/src/ldk/mod.rs` - binds the web UI to 127.0.0.1
+- `crates/ehash-gui/src/supervisor/tunnel.rs` - SSH forward for a remote mint

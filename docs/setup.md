@@ -205,6 +205,8 @@ Miner (SV1)           Translator             JDC                 Pool
 
 In production keep RPC/HTTP on `127.0.0.1` and put a reverse proxy (nginx, Caddy, traefik) in front of the Cashu HTTP API for TLS. Sv2 and Lightning need to be reachable from the JDC and channel peers respectively.
 
+The LDK node is managed through the cdk-ldk-node web UI (dashboard and JSON `/api/*`), which `ehash-mint` binds to `127.0.0.1:[ldk].web_port` only. It can send on-chain funds and open or close channels, so never put it behind the reverse proxy. From another machine, use an SSH tunnel: `ssh -N -L 18093:127.0.0.1:8093 mint-host`, then open `http://127.0.0.1:18093/`. The hashboard GUI opens this tunnel itself for a remote mint. The web server rejects requests whose `Host` is not `localhost` or a loopback IP (DNS rebinding), whose `Origin` is another site, and mutating `/api/*` requests that are not `application/json`. The mint HTTP port has no LDK management routes.
+
 ---
 
 ## Quick start (dev environment)
@@ -334,7 +336,7 @@ listen_port  = 9735
 network      = "bitcoin"      # "bitcoin" | "testnet" | "signet" | "regtest"
 fee_percent  = 0.01           # decimal — 0.01 = 1% fee reserve on outbound
 min_fee      = 10             # absolute minimum fee in sats
-# web_port   = 8093           # uncomment to expose the LDK management REST API
+# web_port   = 8093           # LDK web UI + /api/* on 127.0.0.1 only (see below)
 
 # === Keyset lifecycle ========================================================
 [keyset]
@@ -585,6 +587,7 @@ Cosmetic, see [`docs/known-issues.md`](https://github.com/PioneerHash/e-sharp/bl
 ### Production hardening
 
 - TLS terminate the Cashu HTTP API (port 8092) with nginx/Caddy/traefik; never expose it directly.
+- Never proxy or port-forward the LDK web UI (`[ldk].web_port`); reach it over an SSH tunnel.
 - Strict firewall rules: 34266 only from your JDC's IP, 9735 only to known channel peers.
 - Run `ehash-mint` as an unprivileged user with `ProtectSystem=strict` in systemd.
 - Aggregate JSON logs (`logging.format = "json"`) into Loki/ELK and alert on `ERROR` lines.

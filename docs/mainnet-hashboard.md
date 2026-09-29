@@ -210,8 +210,8 @@ curl -s http://127.0.0.1:8092/v1/keysets/lifecycle | jq .
 # BOLT12 offer (share for inbound liquidity)
 curl -s http://127.0.0.1:8092/v1/info/bolt12-offer | jq -r .offer
 
-# LDK node info (if web_port enabled)
-# curl -s http://127.0.0.1:9736/v1/node/info
+# LDK node status (if [ldk].web_port is set; loopback only, use an SSH tunnel remotely)
+# curl -s http://127.0.0.1:<web_port>/api/status | jq .
 ```
 
 ## Backups

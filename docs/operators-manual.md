@@ -168,6 +168,7 @@ The canonical configuration reference is `crates/ehash-mint/example.config.toml`
 | `keyset.mint_fee_percent` | 2.0 | Operator fee on payouts |
 | `keyset.default_min_melt_sats` | 1,000 | Minimum melt amount |
 | `ldk.listen_port` | 9735 | Lightning P2P port |
+| `ldk.web_port` | unset | LDK web UI and `/api/*` on 127.0.0.1 (the GUI sets mint port + 2) |
 | `logging.format` | `"text"` | `"json"` for production (journald) |
 | `rate_limit.global_rpm` | 120 | HTTP requests per minute per IP |
 
@@ -181,7 +182,7 @@ The canonical configuration reference is `crates/ehash-mint/example.config.toml`
 
 **`[bitcoin_rpc]`** — Required for solo mining mode (orphan detection, coinbase value queries, confirmation counting). Not needed in pure pool mode. Use the cookie file for auth when co-located; otherwise use rpcauth with a strong password.
 
-**`[ldk]`** — Enables Lightning melt payouts. Without LDK, the mint can issue tokens but cannot settle them to sats. `fee_percent` is the LN routing fee budget. `storage_dir` is the highest-risk data directory (see Backups).
+**`[ldk]`** — Enables Lightning melt payouts. Without LDK, the mint can issue tokens but cannot settle them to sats. `fee_percent` is the LN routing fee budget. `storage_dir` is the highest-risk data directory (see Backups). `web_port` enables the node management web UI on `127.0.0.1` (see [LDK node management](#ldk-node-management)).
 
 **`[keyset]`** — State machine parameters. `melting_expiry_blocks` (2016 = ~2 weeks) controls how long miners have to redeem. `coinbase_maturity_blocks` (100) is Bitcoin consensus. `state_check_interval_secs` controls how frequently the mint checks for state transitions. `retarget_detection_enabled` (default true) rotates keysets forward at each difficulty retarget so pre- and post-retarget shares never share a payout pool; leave `retarget_require_epoch_boundary = true` on mainnet, and `retarget_poll_interval_secs` (600) is how often the mint polls `[bitcoin_rpc]` for the tip as a backstop when no JDC is connected.
 
@@ -400,6 +401,7 @@ For maximum isolation, use `DynamicUser=yes` — systemd assigns an ephemeral UI
 | 34266 | TCP (Sv2 Noise) | Mint Sv2 listener | localhost | Noise authority key |
 | 443 | HTTPS | Caddy reverse proxy | Public | TLS + rate limit |
 | 9735 | TCP | LDK Lightning P2P | Public | Lightning protocol |
+| `ldk.web_port` | HTTP | LDK web UI + `/api/*` | 127.0.0.1 only (SSH tunnel) | Loopback bind + Host/Origin check, no credentials |
 | ephemeral | UDP (QUIC) | Iroh endpoint | NAT-traversing | NodeId + pair token |
 
 ### Caddy TLS proxy for the HTTP API
@@ -420,6 +422,24 @@ mint.yourdomain.com {
 ```
 
 Caddy auto-provisions and renews Let's Encrypt certificates.
+
+### LDK node management
+
+Channels, peers and the on-chain wallet are managed through the cdk-ldk-node web UI: an HTML dashboard plus the JSON `/api/*` routes that the hashboard GUI uses. `ehash-mint` serves it on `127.0.0.1:<ldk.web_port>` and never on a public address. The mint HTTP API (8092) has no LDK management routes, so the Caddy config above exposes none.
+
+The web UI has no login. It can send the on-chain balance anywhere and force-close channels, so:
+
+- Do not reverse-proxy it or forward its port with a firewall rule.
+- From another machine, use an SSH tunnel:
+
+  ```
+  ssh -N -L 18094:127.0.0.1:8094 operator@mint-host
+  # then browse or curl http://127.0.0.1:18094/
+  ```
+
+  The hashboard GUI opens the same kind of forward for a remote mint (local port = remote port + 10000).
+- The server rejects requests whose `Host` is not `localhost` or a loopback IP, which stops DNS rebinding from a browser on the mint host. It also rejects a request whose `Origin` is not the server itself, and any mutating `/api/*` request that is not `application/json`, so a cross-site page cannot send one without a CORS preflight.
+- It does not authenticate local processes: any process on the mint host that can connect to the loopback port can use it. Do not run untrusted users or services on the mint host.
 
 ### Sv2 Noise port
 
