@@ -372,6 +372,23 @@ impl KeysetLifecycleManager {
             "Handling LN payment event - triggering keyset rotation"
         );
 
+        // Read before taking the lock: it may be an RPC call. The payment is
+        // not redelivered, so a node that cannot be reached falls back to the
+        // recorded tip (which the node poll keeps within one poll interval)
+        // rather than dropping the payout.
+        let entered_at_height = match self.payout_height().await {
+            Ok(height) => height,
+            Err(e) => {
+                let recorded = self.latest_chain_tip().await.map(|(h, _)| h).unwrap_or(0);
+                warn!(
+                    error = %e,
+                    recorded_height = recorded,
+                    "Could not read the node's height for the LN payout — \
+                     starting the melt window at the recorded tip"
+                );
+                recorded
+            }
+        };
         let _guard = self.rotation_lock.lock().await;
         let actives = self.cohort().await;
         if actives.is_empty() {
@@ -422,7 +439,7 @@ impl KeysetLifecycleManager {
 
         // The LN amount is known up front, so the cohort melts immediately —
         // one pool, split across the whole cohort plus any bucketed keysets.
-        self.distribute_payout_locked(&rotated_ids, amount_sats, Some(supplies))
+        self.distribute_payout_locked(&rotated_ids, amount_sats, Some(supplies), entered_at_height)
             .await?;
 
         info!("LN payment rotation complete");
@@ -538,8 +555,17 @@ impl KeysetLifecycleManager {
     /// node. The node's best tip is authoritative: any recorded tip above it
     /// is from a branch the node has left (or was claimed by a peer ahead of
     /// it) and is deleted, so the current height follows the node down after
-    /// a reorg. A peer tip only prunes rows when it contradicts the hash
-    /// already recorded at its height, since a lower peer tip may just be late.
+    /// a reorg. It also skips [`Self::is_plausible_height`], so recorded tips
+    /// that fell far behind (a long outage) are brought back to the node's
+    /// height instead of staying stale for good.
+    ///
+    /// Peer tips are unauthenticated. With a node configured they are only
+    /// upserted and can never lower the recorded height: letting a peer claim
+    /// a fork far below the tip would otherwise truncate the table to any
+    /// height it likes. Without a node (dev and tests) the peer is the only
+    /// source, and a tip that contradicts the hash already recorded at its
+    /// height prunes the rows above it; a lower peer tip that matches is
+    /// just late.
     async fn record_tip(
         &self,
         height: u64,
@@ -557,13 +583,14 @@ impl KeysetLifecycleManager {
             return Ok(());
         }
 
-        if !self.is_plausible_height(height).await {
+        if !from_node && !self.is_plausible_height(height).await {
             return Ok(());
         }
 
+        let prune_on_fork = from_node || self.bitcoin_rpc.is_none();
         let mut removed = self
             .store
-            .record_chain_tip(height, prev_hash, n_bits)
+            .record_chain_tip(height, prev_hash, n_bits, prune_on_fork)
             .await?;
         if from_node {
             removed += self.store.truncate_chain_tips_above(height).await?;
@@ -1050,8 +1077,10 @@ impl KeysetLifecycleManager {
         trigger_keyset_ids: &[KeysetId],
         payout_sats: u64,
     ) -> Result<(), ManagerError> {
+        // Read before taking the lock: it may be an RPC call.
+        let entered_at_height = self.payout_height().await?;
         let _guard = self.rotation_lock.lock().await;
-        self.distribute_payout_locked(trigger_keyset_ids, payout_sats, None)
+        self.distribute_payout_locked(trigger_keyset_ids, payout_sats, None, entered_at_height)
             .await
     }
 
@@ -1060,12 +1089,14 @@ impl KeysetLifecycleManager {
     /// Claimants are read under the lock. Each slice is sized by the
     /// keyset's outstanding signed supply `S_k` (see [`SupplySource`]), read
     /// here unless the caller already read it (`supplies`, covering every
-    /// claimant) before moving any state.
+    /// claimant) before moving any state. `entered_at_height` starts the melt
+    /// window and comes from [`Self::payout_height`], read before the lock.
     async fn distribute_payout_locked(
         &self,
         trigger_keyset_ids: &[KeysetId],
         payout_sats: u64,
         supplies: Option<HashMap<KeysetId, u64>>,
+        entered_at_height: u64,
     ) -> Result<(), ManagerError> {
         // A payout is paid once. Callers read the cohort outside the lock (the
         // chain-tip event, the node poll and maintenance all run
@@ -1154,8 +1185,8 @@ impl KeysetLifecycleManager {
         let allocations =
             KeysetLifecycleConfig::split_weighted_pool(pool_sats, &issuances, &weights);
 
-        // Current chain tip height anchors block-based expiry.
-        let current_height = self.latest_chain_tip().await.map(|(h, _)| h).unwrap_or(0);
+        // The same clock `check_expiry` counts on anchors the melt window.
+        let current_height = entered_at_height;
 
         let pool_ehash: u64 = issuances.iter().map(|(_, supply)| *supply).sum();
         let allocated_sats: u64 = allocations.iter().map(|(_, sats)| *sats).sum();
@@ -1830,6 +1861,24 @@ impl KeysetLifecycleManager {
         }
     }
 
+    /// Height a payout's melt window starts at: the same clock
+    /// [`Self::check_expiry`] counts on, so the window is always
+    /// `melting_expiry_blocks` long.
+    ///
+    /// The node's block count when a node is configured. Recorded tips are
+    /// not used then: they lag the node, and a height behind the node's
+    /// would shorten the window, or expire the payout at the next
+    /// maintenance. A node that cannot be reached is an error, so the payout
+    /// is retried (block payouts stay in Calculating) instead of being
+    /// anchored on a guess. Without a node, the latest recorded tip (0 if
+    /// none).
+    async fn payout_height(&self) -> Result<u64, ManagerError> {
+        match self.rpc_call(|node| node.get_block_count()).await {
+            Some(result) => Ok(result?),
+            None => Ok(self.latest_chain_tip().await.map(|(h, _)| h).unwrap_or(0)),
+        }
+    }
+
     /// Run periodic maintenance tasks.
     /// Should be called from a background task.
     pub async fn run_maintenance(&self) -> Result<MaintenanceReport, ManagerError> {
@@ -2074,7 +2123,10 @@ mod tests {
             .unwrap();
         manager.mark_melt_dispatching("q1").await.unwrap();
         // entered at 100 with a 10-block window: 200 is well past expiry.
-        store.record_chain_tip(200, [9u8; 32], None).await.unwrap();
+        store
+            .record_chain_tip(200, [9u8; 32], None, true)
+            .await
+            .unwrap();
 
         assert!(manager.check_expiry().await.unwrap().is_empty());
         assert!(store.get(&ks).await.unwrap().state.is_melting());
@@ -3239,12 +3291,12 @@ mod tests {
 
         manager
             .store
-            .record_chain_tip(99, [0x99; 32], None)
+            .record_chain_tip(99, [0x99; 32], None, true)
             .await
             .unwrap();
         manager
             .store
-            .record_chain_tip(100, [0xaa; 32], None)
+            .record_chain_tip(100, [0xaa; 32], None, true)
             .await
             .unwrap();
         // Report before the tip that includes the block: the block extends the tip.
@@ -3256,7 +3308,7 @@ mod tests {
         // A tip naming the block itself was recorded first.
         manager
             .store
-            .record_chain_tip(101, found, None)
+            .record_chain_tip(101, found, None, true)
             .await
             .unwrap();
         assert_eq!(
@@ -3680,6 +3732,122 @@ mod tests {
             manager.found_block_position(&found).await,
             (101, node.hash_at(100))
         );
+    }
+
+    fn melting_entered_at(lc: &KeysetLifecycle) -> u64 {
+        match &lc.state {
+            KeysetState::Melting {
+                entered_at_height, ..
+            } => *entered_at_height,
+            other => panic!("expected Melting, got {}", other.name()),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_peer_fork_claim_cannot_lower_height_or_expire_payout() {
+        let node = MockNode::new(900, 1000);
+        let manager = node_manager(&node).await;
+        for h in 998..=1000 {
+            manager
+                .record_chain_tip(h, node.hash_at(h), None)
+                .await
+                .unwrap();
+        }
+        manager.record_issued(500_000).await.unwrap();
+        let found = mock_hash(0xf0, 1001);
+        node.push(found);
+        let (height, prev) = manager.found_block_position(&found).await;
+        manager
+            .handle_block_found(found, prev, height)
+            .await
+            .unwrap();
+        node.mine(100, 0xa0);
+
+        // An unauthenticated peer claims a fork at height 1: a tip, then a
+        // different block at the same height.
+        manager.record_chain_tip(1, [0x01; 32], None).await.unwrap();
+        manager.record_chain_tip(1, [0x02; 32], None).await.unwrap();
+        assert_eq!(
+            manager.store.current_height().await,
+            1000,
+            "a peer tip must not truncate the recorded tips"
+        );
+
+        // The cohort matures on the node's count; its melt window starts at
+        // the node's height, the clock check_expiry counts on.
+        manager.run_maintenance().await.unwrap();
+        let lc = manager.store.get(&"keyset0".to_string()).await.unwrap();
+        assert_eq!(melting_entered_at(&lc), 1101);
+        manager.run_maintenance().await.unwrap();
+        assert!(manager
+            .store
+            .get(&"keyset0".to_string())
+            .await
+            .unwrap()
+            .state
+            .is_melting());
+    }
+
+    #[tokio::test]
+    async fn test_payout_after_long_gap_uses_node_height_and_node_resyncs_tips() {
+        // Recorded tips stopped at 100; the node is now far past the
+        // plausibility window.
+        let node = MockNode::new(100, 100 + 3 * MAX_PLAUSIBLE_HEIGHT_JUMP);
+        let tip = node.tip_height();
+        let manager = node_manager(&node).await;
+        manager
+            .record_chain_tip(100, node.hash_at(100), None)
+            .await
+            .unwrap();
+        // A peer's real tip is still refused as a jump.
+        manager
+            .record_chain_tip(tip, node.hash_at(tip), None)
+            .await
+            .unwrap();
+        assert_eq!(manager.store.current_height().await, 100);
+
+        manager.record_issued(500_000).await.unwrap();
+        manager.handle_ln_payment([7; 32], 10_000).await.unwrap();
+        let lc = manager.store.get(&"keyset0".to_string()).await.unwrap();
+        assert_eq!(
+            melting_entered_at(&lc),
+            tip,
+            "window starts at the node's height"
+        );
+        assert!(manager.check_expiry().await.unwrap().is_empty());
+
+        // The node's own tip is authoritative and is not refused as a jump.
+        manager.poll_chain_tip().await.unwrap();
+        assert_eq!(manager.store.current_height().await, tip);
+    }
+
+    #[tokio::test]
+    async fn test_block_payout_waits_for_node_height() {
+        let node = MockNode::new(900, 1000);
+        let manager = node_manager(&node).await;
+        manager.record_issued(500_000).await.unwrap();
+        let found = node.hash_at(1000);
+        manager
+            .handle_block_found(found, node.hash_at(999), 1000)
+            .await
+            .unwrap();
+        let ids = vec!["keyset0".to_string()];
+
+        // No node height, no payout: it is retried rather than anchored on
+        // the recorded tips.
+        node.set_down(true);
+        assert!(manager.distribute_payout(&ids, 1_000_000).await.is_err());
+        assert!(manager
+            .store
+            .get(&ids[0])
+            .await
+            .unwrap()
+            .state
+            .is_calculating());
+        node.set_down(false);
+        manager.distribute_payout(&ids, 1_000_000).await.unwrap();
+        let lc = manager.store.get(&ids[0]).await.unwrap();
+        assert_eq!(melting_entered_at(&lc), 1000);
     }
 
     #[tokio::test]

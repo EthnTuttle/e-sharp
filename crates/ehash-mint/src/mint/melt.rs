@@ -1605,7 +1605,7 @@ mod tests {
 
         // entered_at_height 100 + 144 expiry blocks: height 300 is past the window.
         fx.store
-            .record_chain_tip(300, [9u8; 32], None)
+            .record_chain_tip(300, [9u8; 32], None, true)
             .await
             .unwrap();
         let q = cdk_common::QuoteId::new();

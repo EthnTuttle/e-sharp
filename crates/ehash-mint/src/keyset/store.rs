@@ -685,16 +685,20 @@ impl KeysetStore {
     /// Record a chain tip. `n_bits` is `None` when the sender did not supply one.
     ///
     /// The `prev_hash` column holds the tip's own block hash (the hash new work
-    /// builds on). A tip whose hash differs from the one already recorded at the
-    /// same height is a reorg: every row above it belongs to the abandoned
-    /// branch and is deleted in the same transaction, so `MAX(height)` never
-    /// reports a tip from a branch the sender has left. Returns the number of
-    /// stale rows removed.
+    /// builds on). With `prune_on_fork`, a tip whose hash differs from the one
+    /// already recorded at the same height is a reorg: every row above it
+    /// belongs to the abandoned branch and is deleted in the same transaction,
+    /// so `MAX(height)` never reports a tip from a branch the sender has left.
+    /// Without it the tip is only upserted and `MAX(height)` cannot go down;
+    /// the manager passes `false` for unauthenticated peer tips when the
+    /// mint's own node is the authority. Returns the number of stale rows
+    /// removed.
     pub async fn record_chain_tip(
         &self,
         height: u64,
         prev_hash: [u8; 32],
         n_bits: Option<u32>,
+        prune_on_fork: bool,
     ) -> Result<usize, StoreError> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction().map_err(StoreError::from_db)?;
@@ -706,7 +710,8 @@ impl KeysetStore {
             )
             .optional()
             .map_err(StoreError::from_db)?;
-        let forked = existing.is_some_and(|h| h.as_slice() != prev_hash.as_slice());
+        let forked =
+            prune_on_fork && existing.is_some_and(|h| h.as_slice() != prev_hash.as_slice());
 
         let removed = if forked {
             tx.execute(
@@ -2268,10 +2273,13 @@ mod tests {
         let hash2 = [0x42u8; 32];
 
         store
-            .record_chain_tip(100, hash1, Some(0x1703_1abc))
+            .record_chain_tip(100, hash1, Some(0x1703_1abc), true)
             .await
             .unwrap();
-        store.record_chain_tip(101, hash2, None).await.unwrap();
+        store
+            .record_chain_tip(101, hash2, None, true)
+            .await
+            .unwrap();
 
         assert_eq!(store.current_height().await, 101);
         assert_eq!(store.get_chain_tip(100).await, Some(hash1));
@@ -2291,13 +2299,13 @@ mod tests {
 
         // RPC poller sees the tip with nBits.
         store
-            .record_chain_tip(100, hash, Some(0x1703_1abc))
+            .record_chain_tip(100, hash, Some(0x1703_1abc), true)
             .await
             .unwrap();
         assert_eq!(store.get_chain_tip_n_bits(100).await, Some(0x1703_1abc));
 
         // Old JDC re-reports the same tip with no nBits: value must survive.
-        store.record_chain_tip(100, hash, None).await.unwrap();
+        store.record_chain_tip(100, hash, None, true).await.unwrap();
         assert_eq!(
             store.get_chain_tip_n_bits(100).await,
             Some(0x1703_1abc),
@@ -2307,7 +2315,7 @@ mod tests {
         // A genuinely new nBits for that height does replace it (reorg to a
         // different block at the same height).
         store
-            .record_chain_tip(100, hash, Some(0x1702_f0d1))
+            .record_chain_tip(100, hash, Some(0x1702_f0d1), true)
             .await
             .unwrap();
         assert_eq!(store.get_chain_tip_n_bits(100).await, Some(0x1702_f0d1));
@@ -2319,11 +2327,11 @@ mod tests {
         let store = in_memory_store();
         let hash = [0x42u8; 32];
 
-        store.record_chain_tip(200, hash, None).await.unwrap();
+        store.record_chain_tip(200, hash, None, true).await.unwrap();
         assert_eq!(store.get_chain_tip_n_bits(200).await, None);
 
         store
-            .record_chain_tip(200, hash, Some(0x1703_1abc))
+            .record_chain_tip(200, hash, Some(0x1703_1abc), true)
             .await
             .unwrap();
         assert_eq!(store.get_chain_tip_n_bits(200).await, Some(0x1703_1abc));
@@ -2334,7 +2342,7 @@ mod tests {
         let store = in_memory_store();
         for h in 100..=103u64 {
             store
-                .record_chain_tip(h, [h as u8; 32], Some(0x1703_1abc))
+                .record_chain_tip(h, [h as u8; 32], Some(0x1703_1abc), true)
                 .await
                 .unwrap();
         }
@@ -2342,7 +2350,7 @@ mod tests {
         // Same block again: nothing removed, nBits kept.
         assert_eq!(
             store
-                .record_chain_tip(101, [101u8; 32], None)
+                .record_chain_tip(101, [101u8; 32], None, true)
                 .await
                 .unwrap(),
             0
@@ -2352,7 +2360,10 @@ mod tests {
         // A different block at 101 abandons 102 and 103, and the old nBits
         // (which described the replaced block) is not carried over.
         assert_eq!(
-            store.record_chain_tip(101, [0xbb; 32], None).await.unwrap(),
+            store
+                .record_chain_tip(101, [0xbb; 32], None, true)
+                .await
+                .unwrap(),
             2
         );
         assert_eq!(store.current_height().await, 101);
@@ -2362,6 +2373,40 @@ mod tests {
 
         assert_eq!(store.truncate_chain_tips_above(100).await.unwrap(), 1);
         assert_eq!(store.current_height().await, 100);
+    }
+
+    #[tokio::test]
+    async fn test_record_chain_tip_without_pruning_never_lowers_height() {
+        let store = in_memory_store();
+        for h in 100..=103u64 {
+            store
+                .record_chain_tip(h, [h as u8; 32], None, true)
+                .await
+                .unwrap();
+        }
+
+        // A conflicting hash at 101 is stored, but nothing above it is
+        // dropped: an upsert-only tip cannot pull MAX(height) down.
+        assert_eq!(
+            store
+                .record_chain_tip(101, [0xbb; 32], None, false)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(store.current_height().await, 103);
+        assert_eq!(store.get_chain_tip(101).await, Some([0xbb; 32]));
+
+        // Same for a claimed fork far below the recorded tips.
+        store
+            .record_chain_tip(1, [0x01; 32], None, false)
+            .await
+            .unwrap();
+        store
+            .record_chain_tip(1, [0x02; 32], None, false)
+            .await
+            .unwrap();
+        assert_eq!(store.current_height().await, 103);
     }
 
     #[tokio::test]
@@ -2481,7 +2526,7 @@ mod tests {
             conn: Mutex::new(conn),
         };
         store
-            .record_chain_tip(100, [0x42u8; 32], Some(0x1703_1abc))
+            .record_chain_tip(100, [0x42u8; 32], Some(0x1703_1abc), true)
             .await
             .unwrap();
         assert_eq!(store.get_chain_tip_n_bits(100).await, Some(0x1703_1abc));
@@ -2513,7 +2558,7 @@ mod tests {
     async fn test_find_block_in_chain() {
         let store = in_memory_store();
         let hash = [0x42u8; 32];
-        store.record_chain_tip(100, hash, None).await.unwrap();
+        store.record_chain_tip(100, hash, None, true).await.unwrap();
 
         assert_eq!(store.find_block_in_chain(&hash).await, Some(100));
         assert_eq!(store.find_block_in_chain(&[0x00u8; 32]).await, None);
@@ -2524,7 +2569,7 @@ mod tests {
         let store = in_memory_store();
         for i in 100u64..=110 {
             store
-                .record_chain_tip(i, [i as u8; 32], None)
+                .record_chain_tip(i, [i as u8; 32], None, true)
                 .await
                 .unwrap();
         }
@@ -2548,7 +2593,7 @@ mod tests {
             .await
             .unwrap();
         store
-            .record_chain_tip(100, [0x42u8; 32], None)
+            .record_chain_tip(100, [0x42u8; 32], None, true)
             .await
             .unwrap();
 
