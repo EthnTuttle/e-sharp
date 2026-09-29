@@ -531,6 +531,22 @@ impl KeysetLifecycleManager {
         prev_hash: [u8; 32],
         n_bits: Option<u32>,
     ) -> Result<(), ManagerError> {
+        self.record_tip(height, prev_hash, n_bits, false).await
+    }
+
+    /// [`Self::record_chain_tip`], with `from_node` set for the mint's own
+    /// node. The node's best tip is authoritative: any recorded tip above it
+    /// is from a branch the node has left (or was claimed by a peer ahead of
+    /// it) and is deleted, so the current height follows the node down after
+    /// a reorg. A peer tip only prunes rows when it contradicts the hash
+    /// already recorded at its height, since a lower peer tip may just be late.
+    async fn record_tip(
+        &self,
+        height: u64,
+        prev_hash: [u8; 32],
+        n_bits: Option<u32>,
+        from_node: bool,
+    ) -> Result<(), ManagerError> {
         if height == HEIGHT_UNKNOWN {
             // Without an absolute height, confirmation counts and expiry windows
             // would both be nonsense. Note the gap and do nothing else.
@@ -545,9 +561,21 @@ impl KeysetLifecycleManager {
             return Ok(());
         }
 
-        self.store
+        let mut removed = self
+            .store
             .record_chain_tip(height, prev_hash, n_bits)
             .await?;
+        if from_node {
+            removed += self.store.truncate_chain_tips_above(height).await?;
+        }
+        if removed > 0 {
+            info!(
+                height,
+                removed,
+                from_node,
+                "Chain reorganised below recorded tips — dropped tips above the new tip"
+            );
+        }
 
         // Retarget first: a keyset that crosses an epoch boundary must stop
         // accruing before anything else looks at the payout pools.
@@ -734,7 +762,7 @@ impl KeysetLifecycleManager {
 
         let tip = result?;
 
-        self.record_chain_tip(tip.height, tip.block_hash, Some(tip.n_bits))
+        self.record_tip(tip.height, tip.block_hash, Some(tip.n_bits), true)
             .await?;
 
         Ok(Some(tip))
@@ -3584,6 +3612,74 @@ mod tests {
             .unwrap()
             .state
             .is_melting());
+    }
+
+    #[tokio::test]
+    async fn test_reorg_to_lower_height_drops_stale_tips() {
+        let manager = test_manager().await;
+        for h in 100..=102 {
+            manager
+                .record_chain_tip(h, mock_hash(0xa0, h), None)
+                .await
+                .unwrap();
+        }
+        assert_eq!(manager.store.current_height().await, 102);
+
+        // A late, lower tip on the same chain is not a reorg: keep what we have.
+        manager
+            .record_chain_tip(101, mock_hash(0xa0, 101), None)
+            .await
+            .unwrap();
+        assert_eq!(manager.store.current_height().await, 102);
+
+        // A different block at 101: 102 was on the abandoned branch.
+        manager
+            .record_chain_tip(101, mock_hash(0xb0, 101), None)
+            .await
+            .unwrap();
+        assert_eq!(manager.store.current_height().await, 101);
+        assert!(manager.store.get_chain_tip(102).await.is_none());
+        assert_eq!(
+            manager.latest_chain_tip().await,
+            Some((101, mock_hash(0xb0, 101)))
+        );
+
+        // #16: a block found now is placed on the new branch, not on the
+        // orphaned 102.
+        assert_eq!(
+            manager.found_block_position(&[0xf0; 32]).await,
+            (102, mock_hash(0xb0, 101))
+        );
+    }
+
+    #[tokio::test]
+    async fn test_node_poll_after_reorg_to_lower_height_drops_stale_tips() {
+        // invalidateblock-style reorg: the node goes back to 100 with no
+        // competing block at 101 yet, so no peer tip contradicts the old rows.
+        let node = MockNode::new(90, 102);
+        let manager = node_manager(&node).await;
+        for h in 100..=102 {
+            manager
+                .record_chain_tip(h, node.hash_at(h), None)
+                .await
+                .unwrap();
+        }
+        node.reorg_to(100);
+        manager.poll_chain_tip().await.unwrap();
+        assert_eq!(manager.store.current_height().await, 100);
+        assert_eq!(
+            manager.latest_chain_tip().await,
+            Some((100, node.hash_at(100)))
+        );
+
+        // A block found on top of the new tip gets the node's height and
+        // parent, not stale 102 + 1 with the orphaned 102 as parent.
+        let found = mock_hash(0xb0, 101);
+        node.push(found);
+        assert_eq!(
+            manager.found_block_position(&found).await,
+            (101, node.hash_at(100))
+        );
     }
 
     #[tokio::test]

@@ -683,23 +683,77 @@ impl KeysetStore {
     // -----------------------------------------------------------------------
 
     /// Record a chain tip. `n_bits` is `None` when the sender did not supply one.
+    ///
+    /// The `prev_hash` column holds the tip's own block hash (the hash new work
+    /// builds on). A tip whose hash differs from the one already recorded at the
+    /// same height is a reorg: every row above it belongs to the abandoned
+    /// branch and is deleted in the same transaction, so `MAX(height)` never
+    /// reports a tip from a branch the sender has left. Returns the number of
+    /// stale rows removed.
     pub async fn record_chain_tip(
         &self,
         height: u64,
         prev_hash: [u8; 32],
         n_bits: Option<u32>,
-    ) -> Result<(), StoreError> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
+    ) -> Result<usize, StoreError> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction().map_err(StoreError::from_db)?;
+        let existing: Option<Vec<u8>> = tx
+            .query_row(
+                "SELECT prev_hash FROM ehash_chain_tips WHERE height = ?1",
+                params![height],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(StoreError::from_db)?;
+        let forked = existing.is_some_and(|h| h.as_slice() != prev_hash.as_slice());
+
+        let removed = if forked {
+            tx.execute(
+                "DELETE FROM ehash_chain_tips WHERE height > ?1",
+                params![height],
+            )
+            .map_err(StoreError::from_db)?
+        } else {
+            0
+        };
+
+        tx.execute(
             "INSERT INTO ehash_chain_tips (height, prev_hash, n_bits) VALUES (?1, ?2, ?3)
              ON CONFLICT(height) DO UPDATE SET
-                 prev_hash = excluded.prev_hash,
-                 -- Never overwrite a known nBits with NULL.
-                 n_bits = COALESCE(excluded.n_bits, ehash_chain_tips.n_bits)",
+                 -- Same block: never overwrite a known nBits with NULL.
+                 -- A different block: the old nBits belonged to it, not this one.
+                 n_bits = CASE WHEN ehash_chain_tips.prev_hash = excluded.prev_hash
+                               THEN COALESCE(excluded.n_bits, ehash_chain_tips.n_bits)
+                               ELSE excluded.n_bits END,
+                 prev_hash = excluded.prev_hash",
             params![height, prev_hash.as_slice(), n_bits],
         )
         .map_err(StoreError::from_db)?;
-        Ok(())
+        tx.commit().map_err(StoreError::from_db)?;
+
+        if removed > 0 {
+            debug!(
+                height,
+                removed, "Reorg at recorded tip height: dropped stale tips above it"
+            );
+        }
+        Ok(removed)
+    }
+
+    /// Delete every recorded tip above `height`.
+    ///
+    /// Called when the mint's own node reports its best tip at `height`: rows
+    /// above it are from a branch the node no longer follows (or were claimed
+    /// by a peer ahead of the node), and must not count towards the current
+    /// height. Returns the number of rows removed.
+    pub async fn truncate_chain_tips_above(&self, height: u64) -> Result<usize, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM ehash_chain_tips WHERE height > ?1",
+            params![height],
+        )
+        .map_err(StoreError::from_db)
     }
 
     // -----------------------------------------------------------------------
@@ -2273,6 +2327,41 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(store.get_chain_tip_n_bits(200).await, Some(0x1703_1abc));
+    }
+
+    #[tokio::test]
+    async fn test_record_chain_tip_conflicting_hash_drops_rows_above() {
+        let store = in_memory_store();
+        for h in 100..=103u64 {
+            store
+                .record_chain_tip(h, [h as u8; 32], Some(0x1703_1abc))
+                .await
+                .unwrap();
+        }
+
+        // Same block again: nothing removed, nBits kept.
+        assert_eq!(
+            store
+                .record_chain_tip(101, [101u8; 32], None)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(store.current_height().await, 103);
+
+        // A different block at 101 abandons 102 and 103, and the old nBits
+        // (which described the replaced block) is not carried over.
+        assert_eq!(
+            store.record_chain_tip(101, [0xbb; 32], None).await.unwrap(),
+            2
+        );
+        assert_eq!(store.current_height().await, 101);
+        assert_eq!(store.get_chain_tip(101).await, Some([0xbb; 32]));
+        assert_eq!(store.get_chain_tip_n_bits(101).await, None);
+        assert_eq!(store.get_chain_tip(100).await, Some([100u8; 32]));
+
+        assert_eq!(store.truncate_chain_tips_above(100).await.unwrap(), 1);
+        assert_eq!(store.current_height().await, 100);
     }
 
     #[tokio::test]
