@@ -22,10 +22,10 @@ use tracing::info;
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(420);
 
-// 25k sats → ~24.5k after the 2% fee, split over every tranche keyset that
-// signed; our keyset's slice must still give each of two melts ≥ 1000
-// min_melt_sats.
-const BOLT12_PAYMENT_MSAT: u64 = 25_000_000;
+// 50k sats → ~49k after the 2% fee, split over every tranche keyset that
+// signed. Our keyset may hold only a few proofs (e.g. 4 + 1 ehash), so even
+// the smaller of the two melt pools must clear the 1000 min_melt_sats.
+const BOLT12_PAYMENT_MSAT: u64 = 50_000_000;
 
 #[tokio::test]
 #[ignore]
@@ -164,9 +164,21 @@ async fn test_concurrent_melts_no_overpayment() -> anyhow::Result<()> {
         let keyset_id = melting_keyset.keyset_id.clone();
 
         // Phase 4: Split proofs into two disjoint pools
-        let mid = store.proofs.len() / 2;
-        let proofs1 = store.proofs[..mid].to_vec();
-        let proofs2 = store.proofs[mid..].to_vec();
+        // Balance the pools by amount, not count: a count split can put two
+        // small proofs on one side and leave it under min_melt_sats.
+        let mut sorted = store.proofs.clone();
+        sorted.sort_by(|a, b| b.amount.cmp(&a.amount));
+        let (mut proofs1, mut proofs2) = (Vec::new(), Vec::new());
+        let (mut sum1, mut sum2) = (0u64, 0u64);
+        for proof in sorted {
+            if sum1 <= sum2 {
+                sum1 += proof.amount;
+                proofs1.push(proof);
+            } else {
+                sum2 += proof.amount;
+                proofs2.push(proof);
+            }
+        }
         let ehash1: u64 = proofs1.iter().map(|p| p.amount).sum();
         let ehash2: u64 = proofs2.iter().map(|p| p.amount).sum();
         // The invoices must be for exactly the mint's payout of each pool.
