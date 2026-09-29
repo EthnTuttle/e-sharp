@@ -11,6 +11,12 @@ use serde::{Deserialize, Serialize};
 /// Duration after which a pair token expires (10 minutes).
 const PAIR_TOKEN_TTL_SECS: u64 = 600;
 
+/// Maximum number of unexpired pair tokens held at once.
+///
+/// Generating a token past this cap evicts the oldest outstanding one, so the
+/// in-memory map stays bounded however often tokens are requested.
+pub const MAX_PENDING_PAIR_TOKENS: usize = 32;
+
 /// Admission mode controlling how connections are authorized.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -134,13 +140,37 @@ impl AdmissionPolicy {
     }
 
     /// Generate a new pair token (32 random bytes, hex-encoded).
+    ///
+    /// Expired tokens are dropped first. If [`MAX_PENDING_PAIR_TOKENS`] are
+    /// still outstanding, the oldest is evicted to make room.
     pub fn generate_pair_token(&mut self) -> String {
+        self.cleanup_expired_tokens();
+        while self.pair_tokens.len() >= MAX_PENDING_PAIR_TOKENS {
+            let oldest = self
+                .pair_tokens
+                .iter()
+                .min_by_key(|(_, created_at)| **created_at)
+                .map(|(token, _)| token.clone());
+            match oldest {
+                Some(token) => {
+                    self.pair_tokens.remove(&token);
+                }
+                None => break,
+            }
+        }
+
         let mut rng = rand::thread_rng();
         let mut bytes = [0u8; 32];
         rng.fill(&mut bytes);
         let token = hex_encode(&bytes);
         self.pair_tokens.insert(token.clone(), Instant::now());
         token
+    }
+
+    /// Number of pair tokens currently held (expired ones included until the
+    /// next cleanup).
+    pub fn pending_pair_tokens(&self) -> usize {
+        self.pair_tokens.len()
     }
 
     /// Remove expired pair tokens from the in-memory map.
@@ -195,6 +225,34 @@ mod tests {
         let token = policy.generate_pair_token();
         // 32 bytes = 64 hex chars
         assert_eq!(token.len(), 64);
+    }
+
+    #[test]
+    fn test_pending_tokens_are_capped() {
+        let mut policy = AdmissionPolicy::new(AdmissionMode::PairThenAllowlist, vec![]);
+        let first = policy.generate_pair_token();
+        let mut last = String::new();
+        for _ in 0..(MAX_PENDING_PAIR_TOKENS * 4) {
+            last = policy.generate_pair_token();
+        }
+        assert_eq!(policy.pending_pair_tokens(), MAX_PENDING_PAIR_TOKENS);
+        // The oldest token was evicted; the newest is still valid.
+        assert!(!policy.validate_pair_token(&first, "peer_a"));
+        assert!(policy.validate_pair_token(&last, "peer_b"));
+    }
+
+    #[test]
+    fn test_expired_tokens_are_dropped_on_generate() {
+        let mut policy = AdmissionPolicy::new(AdmissionMode::PairThenAllowlist, vec![]);
+        let stale = policy.generate_pair_token();
+        let backdated = Instant::now()
+            .checked_sub(std::time::Duration::from_secs(PAIR_TOKEN_TTL_SECS + 1))
+            .expect("monotonic clock far enough from its origin");
+        policy.pair_tokens.insert(stale.clone(), backdated);
+
+        policy.generate_pair_token();
+        assert_eq!(policy.pending_pair_tokens(), 1);
+        assert!(!policy.validate_pair_token(&stale, "peer"));
     }
 
     #[test]
