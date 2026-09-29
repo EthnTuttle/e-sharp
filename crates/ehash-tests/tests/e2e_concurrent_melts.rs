@@ -22,8 +22,10 @@ use tracing::info;
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(420);
 
-// 2500 sats → ~2450 available after 2% fee → ~1225 sats per melt (≥ 1000 min_melt_sats)
-const BOLT12_PAYMENT_MSAT: u64 = 2_500_000;
+// 25k sats → ~24.5k after the 2% fee, split over every tranche keyset that
+// signed; our keyset's slice must still give each of two melts ≥ 1000
+// min_melt_sats.
+const BOLT12_PAYMENT_MSAT: u64 = 25_000_000;
 
 #[tokio::test]
 #[ignore]
