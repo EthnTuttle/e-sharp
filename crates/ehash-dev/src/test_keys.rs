@@ -17,6 +17,11 @@ pub const TEST_AUTHORITY_SECRET_KEY: &str = "mkDLTBBRxdBv998612qipDYoTK3YUrqLe8u
 /// This is a well-known test address for regtest.
 pub const TEST_COINBASE_ADDRESS: &str = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
 
+/// Operator secret for the dev mint's `POST /v1/iroh/pair-token` route
+/// (`[iroh] pair_token_secret`). Send it as `Authorization: Bearer <secret>`.
+pub const TEST_IROH_PAIR_TOKEN_SECRET: &str =
+    "ehash-dev-pair-token-secret-0000000000000000000000000000000000000";
+
 /// Decodes a base58check-encoded secret key to raw 32 bytes.
 pub fn decode_secret_key(encoded: &str) -> [u8; 32] {
     let decoded = bs58::decode(encoded)

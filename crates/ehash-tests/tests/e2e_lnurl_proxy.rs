@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use ehash_dev::config::DevConfig;
+use ehash_dev::test_keys::TEST_IROH_PAIR_TOKEN_SECRET;
 use ehash_dev::env::DevEnvironment;
 use ehash_tests::helpers::{init_tracing, wait_for_mint_api};
 use tokio::process::{Child, Command};
@@ -59,9 +60,31 @@ async fn wait_for_http(url: &str, deadline: Duration) -> Result<()> {
 }
 
 /// Mint a one-time Iroh pair token via the mint's operator HTTP endpoint.
+///
+/// The route requires the operator secret; first confirm that a request
+/// without it is refused.
 async fn mint_pair_token(mint_url: &str) -> Result<String> {
-    let resp: serde_json::Value = reqwest::Client::new()
-        .post(format!("{mint_url}/v1/iroh/pair-token"))
+    let url = format!("{mint_url}/v1/iroh/pair-token");
+    let client = reqwest::Client::new();
+    let unauthenticated = client.post(&url).send().await?.status();
+    anyhow::ensure!(
+        unauthenticated == reqwest::StatusCode::UNAUTHORIZED,
+        "pair-token without the operator secret returned {unauthenticated}, expected 401"
+    );
+    let wrong = client
+        .post(&url)
+        .bearer_auth("not-the-secret")
+        .send()
+        .await?
+        .status();
+    anyhow::ensure!(
+        wrong == reqwest::StatusCode::UNAUTHORIZED,
+        "pair-token with a wrong secret returned {wrong}, expected 401"
+    );
+
+    let resp: serde_json::Value = client
+        .post(&url)
+        .bearer_auth(TEST_IROH_PAIR_TOKEN_SECRET)
         .send()
         .await?
         .error_for_status()?

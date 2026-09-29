@@ -10,7 +10,9 @@ use super::{find_binary, write_config_file, Service};
 use crate::config::{BitcoindConfig, EhashMintConfig};
 use crate::polling::poll_tcp_port;
 use crate::process::ProcessManager;
-use crate::test_keys::{test_authority_public_key_hex, test_authority_secret_key_hex};
+use crate::test_keys::{
+    test_authority_public_key_hex, test_authority_secret_key_hex, TEST_IROH_PAIR_TOKEN_SECRET,
+};
 
 /// ehash-mint service.
 pub struct EhashMintService {
@@ -74,6 +76,9 @@ port = {btc_rpc_port}
 user = "{btc_rpc_user}"
 password = "{btc_rpc_pass}"
 
+[iroh]
+pair_token_secret = "{pair_token_secret}"
+
 [logging]
 level = "debug"
 format = "text"
@@ -86,6 +91,7 @@ format = "text"
             btc_rpc_port = self.bitcoind_config.rpc_port,
             btc_rpc_user = self.bitcoind_config.rpc_user,
             btc_rpc_pass = self.bitcoind_config.rpc_password,
+            pair_token_secret = TEST_IROH_PAIR_TOKEN_SECRET,
         );
 
         // Add keyset lifecycle overrides if configured (used in tests to shorten expiry/maturity)
