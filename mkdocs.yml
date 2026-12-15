@@ -1,8 +1,8 @@
 site_name: ehash
 site_description: A primer on running an ehash mint — issuing ecash to miners for their work.
-site_url: https://pioneerhash.github.io/e-sharp/
-repo_url: https://github.com/PioneerHash/e-sharp
-repo_name: PioneerHash/e-sharp
+site_url: https://ethantuttle.github.io/e-sharp/
+repo_url: https://github.com/EthnTuttle/e-sharp
+repo_name: EthnTuttle/e-sharp
 edit_uri: edit/master/docs/
 
 docs_dir: docs
@@ -73,4 +73,4 @@ plugins:
 extra:
   social:
     - icon: fontawesome/brands/github
-      link: https://github.com/PioneerHash/e-sharp
+      link: https://github.com/EthnTuttle/e-sharp

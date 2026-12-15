@@ -54,7 +54,7 @@ The mint never custodies miners' tokens (Cashu proofs live in the miners' wallet
 
 ## Architecture
 
-Before configuring, it helps to understand the moving parts. The full system design is in [`docs/architecture.md`](https://github.com/PioneerHash/e-sharp/blob/master/docs/architecture.md); this section is the operator‑level summary.
+Before configuring, it helps to understand the moving parts. The full system design is in [`docs/architecture.md`](https://github.com/EthnTuttle/e-sharp/blob/master/docs/architecture.md); this section is the operator‑level summary.
 
 ### Components
 
@@ -68,7 +68,7 @@ Before configuring, it helps to understand the moving parts. The full system des
 | **sv2-tp** *(opt.)* | `bitcoin-node` (IPC) | Bitcoin Core's Sv2 Template Provider. Used in solo‑mining fallback mode.     |
 | **LDK node**      | embedded           | Lightning node compiled into `ehash-mint` for melt payouts and BOLT12 inbound.|
 
-The JDC and the mint speak a small set of [Sv2 extension messages](https://github.com/PioneerHash/e-sharp/blob/master/specs/sv2-messages.md) over an authenticated Noise channel:
+The JDC and the mint speak a small set of [Sv2 extension messages](https://github.com/EthnTuttle/e-sharp/blob/master/specs/sv2-messages.md) over an authenticated Noise channel:
 
 | Code | Name                    | Direction   | Purpose                                                       |
 | ---- | ----------------------- | ----------- | ------------------------------------------------------------- |
@@ -125,7 +125,7 @@ In solo mode:
 
 - On every Noise handshake the **mint sends `MintConnectionSetup`** with the `scriptPubKey` of an LDK on‑chain address. The JDC uses that as the coinbase output of every template it builds. The static `coinbase_reward_script` field in the JDC config is *ignored* when `[ehash_mint]` is enabled — the mint is the sole authority for the coinbase address.
 - The JDC sends `BlockFoundReport` when a share meets network difficulty, and `ChainTipUpdate` on every `SetNewPrevHash` from the TP. The mint counts confirmations and triggers payout after 100 blocks. `ChainTipUpdate` also carries the tip's `n_bits`, which the mint uses to rotate keysets at a difficulty retarget so pre- and post-retarget shares never share a payout pool.
-- See [Keyset Lifecycle Specification](https://github.com/PioneerHash/e-sharp/blob/master/specs/keyset-lifecycle.md) for the full state machine, including orphan bucketing.
+- See [Keyset Lifecycle Specification](https://github.com/EthnTuttle/e-sharp/blob/master/specs/keyset-lifecycle.md) for the full state machine, including orphan bucketing.
 
 The JDC switches modes automatically on connection loss/recovery; the mint detects the mode from the message stream it sees.
 
@@ -145,7 +145,7 @@ The JDC switches modes automatically on connection loss/recovery; the mint detec
    - **`MELTING`** — `ehash_to_sat_ratio` is fixed; miners can redeem until the window closes (default: 2 weeks).
    - **`EXPIRED`** — window closed. Unredeemed ehash is forfeited.
 
-   Full state machine, orphan bucketing rules, and the BOLT12 trigger logic: [`specs/keyset-lifecycle.md`](https://github.com/PioneerHash/e-sharp/blob/master/specs/keyset-lifecycle.md).
+   Full state machine, orphan bucketing rules, and the BOLT12 trigger logic: [`specs/keyset-lifecycle.md`](https://github.com/EthnTuttle/e-sharp/blob/master/specs/keyset-lifecycle.md).
 
 ---
 
@@ -162,7 +162,7 @@ The JDC switches modes automatically on connection loss/recovery; the mint detec
 - **Rust 1.85+** for building from source. The Nix flake at the repo root pins the exact toolchain — recommended.
 - **Bitcoin Core 30+** with multiprocess (IPC) support. The dev environment uses `bitcoin-node` and the embedded Sv2 Template Provider. The pool and JDC `[template_provider_type.BitcoinCoreIpc]` `version` must match the node's major version: Bitcoin Core 31 no longer serves the version 30 mining interface ("Old mining interface (@2) no longer supported"). The Nix flake and `just install-deps` ship 31.0, and `ehash-dev` writes `version = 31`; to run it against a Bitcoin Core 30 `bitcoin-node`, set `ipc_version = 30` under `[bitcoind]` in the `ehash-dev` config.
 - **Optional Lightning channel partner.** The mint runs LDK internally, but for testing melt flows you'll want at least one peer (`lnd` 0.20+ or Core Lightning 25.12+).
-- **A miner.** Anything that speaks SV1 or SV2 works. The dev environment uses [mujina](https://github.com/PioneerHash/mujina) as a simulated miner.
+- **A miner.** Anything that speaks SV1 or SV2 works. The dev environment uses [mujina](https://github.com/EthnTuttle/mujina) as a simulated miner.
 
 ### Network ports
 
@@ -269,7 +269,7 @@ ehash balance             # local balance
 
 ## Production configuration
 
-For a real deployment you'll write your own `ehash-mint.toml`. The annotated reference is at [`crates/ehash-mint/example.config.toml`](https://github.com/PioneerHash/e-sharp/blob/master/crates/ehash-mint/example.config.toml).
+For a real deployment you'll write your own `ehash-mint.toml`. The annotated reference is at [`crates/ehash-mint/example.config.toml`](https://github.com/EthnTuttle/e-sharp/blob/master/crates/ehash-mint/example.config.toml).
 
 ### Generating Noise keys
 
@@ -287,7 +287,7 @@ The CDK signing seed for issuing Cashu tokens is *separate* from this Noise key.
 
 ### `ehash-mint.toml`
 
-Below is a production‑oriented configuration. All keys match the Rust structs in [`crates/ehash-mint/src/config.rs`](https://github.com/PioneerHash/e-sharp/blob/master/crates/ehash-mint/src/config.rs); environment overrides use the `EHASH_MINT__SECTION__KEY` pattern (double underscore as the separator).
+Below is a production‑oriented configuration. All keys match the Rust structs in [`crates/ehash-mint/src/config.rs`](https://github.com/EthnTuttle/e-sharp/blob/master/crates/ehash-mint/src/config.rs); environment overrides use the `EHASH_MINT__SECTION__KEY` pattern (double underscore as the separator).
 
 ```toml
 # === Sv2 listener (JDC → mint) ==============================================
@@ -394,7 +394,7 @@ WantedBy=multi-user.target
 
 ### JDC configuration
 
-The JDC is configured **via TOML, not command‑line flags.** The full set of upstream / Template Provider options lives in [`forks/sv2-apps/miner-apps/jd-client/config-examples`](https://github.com/PioneerHash/sv2-apps/tree/main/miner-apps/jd-client/config-examples). The piece that ties it to your mint is the `[ehash_mint]` table:
+The JDC is configured **via TOML, not command‑line flags.** The full set of upstream / Template Provider options lives in [`forks/sv2-apps/miner-apps/jd-client/config-examples`](https://github.com/EthnTuttle/sv2-apps/tree/ehash-dev/miner-apps/jd-client/config-examples). The piece that ties it to your mint is the `[ehash_mint]` table:
 
 ```toml
 [ehash_mint]
@@ -507,7 +507,7 @@ OFFER=$(curl -s http://127.0.0.1:8092/v1/info/bolt12-offer | jq -r .offer)
 
 The mint receives the payment, freezes the active keyset, computes the ratio, and rotates to a new keyset — all miners with proofs from the closing keyset can now `ehash melt pay <bolt11>` for the duration of `melting_duration_secs`.
 
-In **solo mode**, payouts are triggered automatically when a block found by your miners reaches 100 confirmations. Orphan handling is built in (see [`specs/keyset-lifecycle.md`](https://github.com/PioneerHash/e-sharp/blob/master/specs/keyset-lifecycle.md)).
+In **solo mode**, payouts are triggered automatically when a block found by your miners reaches 100 confirmations. Orphan handling is built in (see [`specs/keyset-lifecycle.md`](https://github.com/EthnTuttle/e-sharp/blob/master/specs/keyset-lifecycle.md)).
 
 ### Backups
 
@@ -566,8 +566,8 @@ ehash is alpha; review the changelog before upgrading. Database migrations are n
 ### Getting help
 
 1. **Logs first.** `.ehash-dev/logs/` in dev, `journalctl -u ehash-mint` in prod.
-2. **Specs.** [`specs/`](https://github.com/PioneerHash/e-sharp/tree/master/specs) for protocol‑level questions.
-3. **Issues.** [github.com/PioneerHash/e-sharp/issues](https://github.com/PioneerHash/e-sharp/issues).
+2. **Specs.** [`specs/`](https://github.com/EthnTuttle/e-sharp/tree/master/specs) for protocol‑level questions.
+3. **Issues.** [github.com/EthnTuttle/e-sharp/issues](https://github.com/EthnTuttle/e-sharp/issues).
 4. **Roadmap.** [PioneerHash project board](https://github.com/orgs/PioneerHash/projects/2).
 
 ---
@@ -576,11 +576,11 @@ ehash is alpha; review the changelog before upgrading. Database migrations are n
 
 ### Deep dives
 
-- [Architecture](https://github.com/PioneerHash/e-sharp/blob/master/docs/architecture.md) — crate map, fork dependencies, Pool vs. Solo data flow.
-- [Sv2 messages](https://github.com/PioneerHash/e-sharp/blob/master/specs/sv2-messages.md) — wire formats, design rationale.
-- [Keyset lifecycle](https://github.com/PioneerHash/e-sharp/blob/master/specs/keyset-lifecycle.md) — state machine, payout calculation, orphan bucketing.
-- [JDC state machine](https://github.com/PioneerHash/e-sharp/blob/master/docs/jdc-state-machine-plan.md) — pool/solo fallback internals.
-- [Test coverage](https://github.com/PioneerHash/e-sharp/blob/master/docs/test-coverage.md) — what the E2E suite exercises today, what's still missing.
+- [Architecture](https://github.com/EthnTuttle/e-sharp/blob/master/docs/architecture.md) — crate map, fork dependencies, Pool vs. Solo data flow.
+- [Sv2 messages](https://github.com/EthnTuttle/e-sharp/blob/master/specs/sv2-messages.md) — wire formats, design rationale.
+- [Keyset lifecycle](https://github.com/EthnTuttle/e-sharp/blob/master/specs/keyset-lifecycle.md) — state machine, payout calculation, orphan bucketing.
+- [JDC state machine](https://github.com/EthnTuttle/e-sharp/blob/master/docs/jdc-state-machine-plan.md) — pool/solo fallback internals.
+- [Test coverage](https://github.com/EthnTuttle/e-sharp/blob/master/docs/test-coverage.md) — what the E2E suite exercises today, what's still missing.
 
 ### Production hardening
 
@@ -595,7 +595,7 @@ ehash is alpha; review the changelog before upgrading. Database migrations are n
 
 ### Contributing
 
-ehash is open source and small. Bug reports, RFCs, and PRs are all welcome at [github.com/PioneerHash/e-sharp](https://github.com/PioneerHash/e-sharp).
+ehash is open source and small. Bug reports, RFCs, and PRs are all welcome at [github.com/EthnTuttle/e-sharp](https://github.com/EthnTuttle/e-sharp).
 
 ---
 

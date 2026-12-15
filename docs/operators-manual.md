@@ -108,7 +108,7 @@ nix build .#ehash-mint
 nix build .#ehash-stack
 
 # Add to your NixOS configuration flake inputs
-inputs.ehash.url = "github:PioneerHash/e-sharp";
+inputs.ehash.url = "github:EthnTuttle/e-sharp";
 ```
 
 In your NixOS configuration:

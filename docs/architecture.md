@@ -111,9 +111,9 @@ The workspace uses `[patch]` in the root `Cargo.toml` to redirect dependencies t
 
 | Fork | Purpose |
 |------|---------|
-| **PioneerHash/stratum** | Sv2 protocol crates (binary_sv2, framing_sv2, codec_sv2, noise_sv2, parsers_sv2) |
-| **PioneerHash/sv2-apps** | JDC and translator binaries (ehash-jdc, ehash-translator) |
-| **PioneerHash/cdk** | Cashu Development Kit with custom payment method support |
-| **PioneerHash/mujina** | Test miner for the development environment |
+| **EthnTuttle/stratum** | Sv2 protocol crates (binary_sv2, framing_sv2, codec_sv2, noise_sv2, parsers_sv2) |
+| **EthnTuttle/sv2-apps** | JDC and translator binaries (ehash-jdc, ehash-translator) |
+| **EthnTuttle/cdk** | Cashu Development Kit with custom payment method support |
+| **EthnTuttle/mujina** | Test miner for the development environment |
 
 Fork branches: `main` mirrors upstream, `ehash-dev` contains ehash-specific changes.

@@ -110,7 +110,7 @@
 
         # Mujina miner - open source Bitcoin mining software
         # Supports CPU mining for testing and Bitaxe hardware via USB
-        # https://github.com/PioneerHash/mujina (fork of 256foundation/mujina)
+        # https://github.com/EthnTuttle/mujina (fork of 256foundation/mujina)
         #
         # The source comes from the 'mujina' flake input, declared as the
         # relative path ./forks/mujina (the in-tree submodule) so flake.lock

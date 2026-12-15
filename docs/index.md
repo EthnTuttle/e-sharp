@@ -36,4 +36,4 @@ ehash issues [Cashu](https://cashu.tech/) ecash tokens to miners for their Strat
 
 ## Project status
 
-Roadmap and active work live on the [PioneerHash project board](https://github.com/orgs/PioneerHash/projects/2). Source code: [github.com/PioneerHash/e-sharp](https://github.com/PioneerHash/e-sharp).
+Roadmap and active work live on the [PioneerHash project board](https://github.com/orgs/PioneerHash/projects/2). Source code: [github.com/EthnTuttle/e-sharp](https://github.com/EthnTuttle/e-sharp).

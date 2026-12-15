@@ -80,10 +80,10 @@ The workspace patches several upstream crates to local forks under `forks/`:
 
 | Fork | Binaries | Purpose |
 |------|----------|---------|
-| [PioneerHash/stratum](https://github.com/PioneerHash/stratum) | — | Sv2 protocol crates (binary, framing, codec, noise, parsers) |
-| [sv2-apps](https://git.virginiafreedom.tech/EthnTuttle/sv2-apps) | `ehash-jdc`, `ehash-translator` | JDC (pool mining + solo fallback) and SV1→SV2 translator |
-| [PioneerHash/cdk](https://github.com/PioneerHash/cdk) | — | Cashu Development Kit with custom payment method support |
-| [PioneerHash/mujina](https://github.com/PioneerHash/mujina) | `mujina-minerd` | CPU/Bitaxe test miner for development |
+| [EthnTuttle/stratum](https://github.com/EthnTuttle/stratum) | — | Sv2 protocol crates (binary, framing, codec, noise, parsers) |
+| [EthnTuttle/sv2-apps](https://github.com/EthnTuttle/sv2-apps) | `ehash-jdc`, `ehash-translator` | JDC (pool mining + solo fallback) and SV1→SV2 translator |
+| [EthnTuttle/cdk](https://github.com/EthnTuttle/cdk) | — | Cashu Development Kit with custom payment method support |
+| [EthnTuttle/mujina](https://github.com/EthnTuttle/mujina) | `mujina-minerd` | CPU/Bitaxe test miner for development |
 
 ## Quick start
 

@@ -254,7 +254,7 @@ fun SettingsScreen(
                         )
                         TextButton(
                             onClick = {
-                                Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/PioneerHash/e-sharp")).also {
+                                Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/EthnTuttle/e-sharp")).also {
                                     context.startActivity(it)
                                 }
                             },
