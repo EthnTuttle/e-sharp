@@ -896,75 +896,88 @@ impl EhashMintDaemon {
     }
 
     /// Process incoming share reports.
+    ///
+    /// Share acceptance stays ordered, but issuance accounting is coalesced:
+    /// whatever is already queued (up to `SHARE_ISSUANCE_BATCH_SIZE`) is
+    /// recorded with one rotation-lock hold and one SQLite transaction.
     async fn process_shares(
         share_rx: async_channel::Receiver<sv2::listener::ShareReportEvent>,
         quote_manager: Arc<QuoteManager>,
         keyset_manager: Arc<KeysetLifecycleManager>,
     ) {
+        const SHARE_ISSUANCE_BATCH_SIZE: usize = 256;
+
         info!("Share processor started");
 
-        while let Ok(event) = share_rx.recv().await {
-            match quote_manager.process_share(&event.report).await {
-                Ok(ShareAccepted::Queued {
-                    amount,
-                    tranche_index,
-                }) => {
-                    debug!(
-                        connection_id = event.connection_id,
+        while let Ok(first_event) = share_rx.recv().await {
+            let mut events = Vec::with_capacity(SHARE_ISSUANCE_BATCH_SIZE);
+            events.push(first_event);
+
+            // Drain only what is already queued. Waiting for a full batch would
+            // add latency to the common low-volume case.
+            while events.len() < SHARE_ISSUANCE_BATCH_SIZE {
+                match share_rx.try_recv() {
+                    Ok(event) => events.push(event),
+                    Err(_) => break,
+                }
+            }
+
+            let mut credits: Vec<(usize, u64)> = Vec::with_capacity(events.len());
+
+            for event in &events {
+                match quote_manager.process_share(&event.report).await {
+                    Ok(ShareAccepted::Queued {
                         amount,
                         tranche_index,
-                        block_found = event.report.block_found,
-                        "Share queued in epoch"
-                    );
-
-                    if let Err(e) = keyset_manager
-                        .record_issued_for_tranche(tranche_index, amount)
-                        .await
-                    {
-                        warn!(
+                    }) => {
+                        debug!(
                             connection_id = event.connection_id,
+                            amount,
                             tranche_index,
-                            amount,
-                            error = %e,
-                            "Failed to record issued tokens in keyset manager"
+                            block_found = event.report.block_found,
+                            "Share queued in epoch"
+                        );
+                        credits.push((tranche_index, amount));
+                    }
+                    Ok(ShareAccepted::AccumulatedAndFlushed { amount }) => {
+                        debug!(
+                            connection_id = event.connection_id,
+                            amount, "Sub-floor threshold crossed, Iron entry queued"
+                        );
+                        credits.push((0, amount));
+                    }
+                    Ok(ShareAccepted::Accumulated) => {
+                        debug!(
+                            connection_id = event.connection_id,
+                            "Share accumulated in sub-floor buffer"
                         );
                     }
-                }
-                Ok(ShareAccepted::AccumulatedAndFlushed { amount }) => {
-                    debug!(
-                        connection_id = event.connection_id,
-                        amount, "Sub-floor threshold crossed, Iron entry queued"
-                    );
-
-                    if let Err(e) = keyset_manager.record_issued_for_tranche(0, amount).await {
+                    Err(Error::DuplicateShare(hash)) => {
                         warn!(
                             connection_id = event.connection_id,
-                            amount,
+                            share_hash = %hash,
+                            "Duplicate share rejected"
+                        );
+                    }
+                    Err(e) => {
+                        error!(
+                            connection_id = event.connection_id,
                             error = %e,
-                            "Failed to record sub-floor issued tokens"
+                            "Failed to process share"
                         );
                     }
                 }
-                Ok(ShareAccepted::Accumulated) => {
-                    debug!(
-                        connection_id = event.connection_id,
-                        "Share accumulated in sub-floor buffer"
-                    );
-                }
-                Err(Error::DuplicateShare(hash)) => {
-                    warn!(
-                        connection_id = event.connection_id,
-                        share_hash = %hash,
-                        "Duplicate share rejected"
-                    );
-                }
-                Err(e) => {
-                    error!(
-                        connection_id = event.connection_id,
-                        error = %e,
-                        "Failed to process share"
-                    );
-                }
+            }
+
+            if let Err(e) = keyset_manager
+                .record_issued_batch_for_tranches(&credits)
+                .await
+            {
+                warn!(
+                    credits = credits.len(),
+                    error = %e,
+                    "Failed to record issued tokens in keyset manager"
+                );
             }
         }
 
@@ -1143,5 +1156,89 @@ impl EhashMintDaemon {
         }
 
         info!("BOLT12 payment processor stopped");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{MintConfig, TrancheConfig};
+    use crate::sv2::listener::{ShareReportData, ShareReportEvent};
+
+    fn test_mint_config() -> MintConfig {
+        MintConfig {
+            listen_host: "127.0.0.1".to_string(),
+            listen_port: 8092,
+            name: "Test".to_string(),
+            description: "Test mint".to_string(),
+            base_reward: 100,
+            block_bonus_multiplier: 100,
+            quote_expiry_secs: 86400,
+            mint_seed: None,
+        }
+    }
+
+    fn test_tranches() -> Vec<TrancheConfig> {
+        vec![TrancheConfig {
+            floor: 0.0,
+            ceiling: 10.0,
+            base_reward: 100,
+            weight: 1,
+        }]
+    }
+
+    #[tokio::test]
+    async fn process_shares_batches_issuance_without_losing_credits() {
+        let mint_config = test_mint_config();
+        let tranches = test_tranches();
+        let expected_per_share = crate::calculate_ehash_amount(1.0, false, &tranches, &mint_config)
+            .expect("share amount")
+            .amount;
+
+        let quote_manager = Arc::new(QuoteManager::new(mint_config, tranches.clone()));
+        let store = Arc::new(KeysetStore::new_in_memory());
+        let keyset_manager = Arc::new(KeysetLifecycleManager::new(
+            KeysetLifecycleConfig::default(),
+            Arc::clone(&store),
+            tranches,
+        ));
+        keyset_manager
+            .initialize_active_keysets("keyset0".to_string())
+            .await
+            .unwrap();
+
+        let (share_tx, share_rx) = async_channel::unbounded();
+        let processor = tokio::spawn(EhashMintDaemon::process_shares(
+            share_rx,
+            Arc::clone(&quote_manager),
+            Arc::clone(&keyset_manager),
+        ));
+
+        const SHARES: u64 = 100;
+        for i in 0..SHARES {
+            let mut share_hash = [0u8; 32];
+            share_hash[..8].copy_from_slice(&i.to_le_bytes());
+            share_tx
+                .send(ShareReportEvent {
+                    connection_id: i,
+                    report: ShareReportData {
+                        pubkey: vec![0x02; 33],
+                        share_hash: share_hash.to_vec(),
+                        difficulty_ratio: 1.0,
+                        block_found: false,
+                    },
+                })
+                .await
+                .unwrap();
+        }
+        drop(share_tx);
+        processor.await.unwrap();
+
+        let active = store.get_active_for_tranche(0).await.unwrap();
+        assert_eq!(
+            active.total_issued_ehash,
+            SHARES * expected_per_share,
+            "every accepted share must be credited exactly once"
+        );
     }
 }

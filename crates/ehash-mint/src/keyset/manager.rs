@@ -251,6 +251,52 @@ impl KeysetLifecycleManager {
         Ok((active.keyset_id, total))
     }
 
+    /// Record ehash issued to several tranches with one rotation-lock hold and
+    /// one store transaction.
+    ///
+    /// Credits are aggregated by the keyset that is Active for each tranche at
+    /// the time the lock is acquired, so a batch can never straddle two
+    /// cohorts. Returns the new issuance total for each credited keyset.
+    pub async fn record_issued_batch_for_tranches(
+        &self,
+        credits: &[(usize, u64)],
+    ) -> Result<HashMap<KeysetId, u64>, ManagerError> {
+        if credits.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        let _guard = self.rotation_lock.lock().await;
+
+        let mut active_by_tranche: HashMap<usize, KeysetId> = HashMap::new();
+        for lifecycle in self.store.get_all_active().await {
+            active_by_tranche
+                .entry(lifecycle.tranche_index)
+                .or_insert(lifecycle.keyset_id);
+        }
+
+        let mut increments: HashMap<KeysetId, u64> = HashMap::new();
+        for (tranche_index, amount) in credits {
+            let keyset_id = active_by_tranche
+                .get(tranche_index)
+                .ok_or(ManagerError::NoActiveKeyset)?;
+            *increments.entry(keyset_id.clone()).or_default() += amount;
+        }
+
+        let increments: Vec<(KeysetId, u64)> = increments.into_iter().collect();
+        let totals = self.store.record_issued_batch(&increments).await?;
+
+        for (keyset_id, total) in &totals {
+            debug!(
+                keyset_id = %keyset_id,
+                total = total,
+                credits = credits.len(),
+                "Recorded batched issued ehash"
+            );
+        }
+
+        Ok(totals)
+    }
+
     /// Record ehash tokens issued against the first active keyset (backward compat).
     pub async fn record_issued(&self, amount: u64) -> Result<u64, ManagerError> {
         let _guard = self.rotation_lock.lock().await;
@@ -2073,6 +2119,99 @@ mod tests {
     async fn test_record_issued_no_active() {
         let manager = test_manager().await;
         let result = manager.record_issued(1000).await;
+        assert!(matches!(result, Err(ManagerError::NoActiveKeyset)));
+    }
+
+    #[tokio::test]
+    async fn test_record_issued_batch_for_tranches_aggregates() {
+        let manager = test_manager_multi_tranche().await;
+        manager
+            .initialize_active_keysets("keyset0".to_string())
+            .await
+            .unwrap();
+
+        let totals = manager
+            .record_issued_batch_for_tranches(&[(0, 100), (1, 200), (0, 50)])
+            .await
+            .unwrap();
+
+        let ks0 = manager.store.get_active_for_tranche(0).await.unwrap();
+        let ks1 = manager.store.get_active_for_tranche(1).await.unwrap();
+        assert_eq!(totals.get(&ks0.keyset_id), Some(&150));
+        assert_eq!(totals.get(&ks1.keyset_id), Some(&200));
+        assert_eq!(
+            manager
+                .store
+                .get(&ks0.keyset_id)
+                .await
+                .unwrap()
+                .total_issued_ehash,
+            150
+        );
+        assert_eq!(
+            manager
+                .store
+                .get(&ks1.keyset_id)
+                .await
+                .unwrap()
+                .total_issued_ehash,
+            200
+        );
+    }
+
+    #[tokio::test]
+    async fn test_record_issued_batch_respects_rotation_boundary() {
+        let manager = test_manager_multi_tranche().await;
+        manager
+            .initialize_active_keysets("keyset0".to_string())
+            .await
+            .unwrap();
+
+        let old_id = manager
+            .store
+            .get_active_for_tranche(0)
+            .await
+            .unwrap()
+            .keyset_id;
+        manager
+            .record_issued_batch_for_tranches(&[(0, 100), (0, 50)])
+            .await
+            .unwrap();
+
+        manager
+            .handle_block_found([0x11; 32], [0; 32], 10)
+            .await
+            .unwrap();
+
+        let new_id = manager
+            .store
+            .get_active_for_tranche(0)
+            .await
+            .unwrap()
+            .keyset_id;
+        assert_ne!(old_id, new_id);
+
+        manager
+            .record_issued_batch_for_tranches(&[(0, 25)])
+            .await
+            .unwrap();
+
+        assert_eq!(
+            manager.store.get(&old_id).await.unwrap().total_issued_ehash,
+            150,
+            "pre-rotation credits stay on the old cohort"
+        );
+        assert_eq!(
+            manager.store.get(&new_id).await.unwrap().total_issued_ehash,
+            25,
+            "post-rotation credits land on the new cohort"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_record_issued_batch_no_active() {
+        let manager = test_manager().await;
+        let result = manager.record_issued_batch_for_tranches(&[(0, 100)]).await;
         assert!(matches!(result, Err(ManagerError::NoActiveKeyset)));
     }
 

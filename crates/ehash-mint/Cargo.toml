@@ -88,6 +88,14 @@ default = ["iroh-transport"]
 test-utils = []
 iroh-transport = ["dep:ehash-iroh"]
 
+[dev-dependencies]
+criterion = { workspace = true }
+tempfile = "3"
+
+[[bench]]
+name = "issuance_batching"
+harness = false
+
 [dependencies.stratum-apps]
 workspace = true
 optional = true

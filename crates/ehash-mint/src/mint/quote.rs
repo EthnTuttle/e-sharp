@@ -427,17 +427,18 @@ impl QuoteManager {
         let cdk_mint = {
             let guard = self.cdk_mint.read().await;
             match guard.as_ref() {
-                Some(m) => Arc::clone(m.mint()),
+                Some(m) => Arc::clone(m),
                 None => return vec![],
             }
         };
 
-        // Parse the pubkey
-        let target_pubkey: Option<CdkPublicKey> = pubkey_hex.parse().ok();
+        // Parse the pubkey. An invalid key cannot own any quotes.
+        let target_pubkey: CdkPublicKey = match pubkey_hex.parse() {
+            Ok(pubkey) => pubkey,
+            Err(_) => return vec![],
+        };
 
-        // Get all quotes from CDK mint
-        let localstore = cdk_mint.localstore();
-        let quotes = match localstore.get_mint_quotes().await {
+        let quotes = match cdk_mint.get_quotes_by_pubkey(&target_pubkey).await {
             Ok(quotes) => quotes,
             Err(e) => {
                 warn!(error = %e, "Failed to get quotes from CDK mint");
@@ -445,17 +446,9 @@ impl QuoteManager {
             }
         };
 
-        // Filter by pubkey and convert to QuoteRecord
         quotes
-            .into_iter()
-            .filter(|q| {
-                // Match if pubkey matches or if we couldn't parse target pubkey
-                match (&q.pubkey, &target_pubkey) {
-                    (Some(qpk), Some(tpk)) => qpk == tpk,
-                    _ => false,
-                }
-            })
-            .map(|q| QuoteRecord::from_cdk_quote(&q))
+            .iter()
+            .map(QuoteRecord::from_cdk_quote)
             .collect()
     }
 

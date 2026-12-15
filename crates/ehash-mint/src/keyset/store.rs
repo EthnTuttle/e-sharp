@@ -21,6 +21,7 @@
 
 use super::state::{KeysetId, KeysetLifecycle, KeysetState, PayoutTrigger};
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use tracing::{debug, info};
@@ -223,6 +224,57 @@ impl KeysetStore {
             .map_err(StoreError::from_db)?;
 
         Ok(total)
+    }
+
+    /// Increment `total_issued_ehash` for several keysets in one transaction.
+    ///
+    /// Duplicate keyset IDs are aggregated before writing, so a batch of shares
+    /// in the same tranche costs one UPDATE + SELECT rather than one per share.
+    /// Returns the new total for each keyset. If any keyset is missing, the
+    /// whole batch is rolled back.
+    pub async fn record_issued_batch(
+        &self,
+        increments: &[(KeysetId, u64)],
+    ) -> Result<HashMap<KeysetId, u64>, StoreError> {
+        if increments.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        let mut aggregated: HashMap<KeysetId, u64> = HashMap::new();
+        for (keyset_id, amount) in increments {
+            *aggregated.entry(keyset_id.clone()).or_default() += amount;
+        }
+
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction().map_err(StoreError::from_db)?;
+        let mut totals = HashMap::with_capacity(aggregated.len());
+
+        for (keyset_id, amount) in &aggregated {
+            let rows = tx
+                .execute(
+                    "UPDATE ehash_keysets
+                     SET total_issued_ehash = total_issued_ehash + ?1
+                     WHERE keyset_id = ?2",
+                    params![amount, keyset_id],
+                )
+                .map_err(StoreError::from_db)?;
+
+            if rows == 0 {
+                return Err(StoreError::NotFound(keyset_id.clone()));
+            }
+
+            let total: u64 = tx
+                .query_row(
+                    "SELECT total_issued_ehash FROM ehash_keysets WHERE keyset_id = ?1",
+                    params![keyset_id],
+                    |r| r.get(0),
+                )
+                .map_err(StoreError::from_db)?;
+            totals.insert(keyset_id.clone(), total);
+        }
+
+        tx.commit().map_err(StoreError::from_db)?;
+        Ok(totals)
     }
 
     /// Atomically try to record a redemption. Returns Ok(true) if the liquidity
@@ -2179,6 +2231,78 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(total, 1500);
+    }
+
+    #[tokio::test]
+    async fn test_record_issued_batch_aggregates_duplicate_keysets() {
+        let store = in_memory_store();
+        store
+            .upsert(KeysetLifecycle::new_active("ks0".to_string(), 0))
+            .await
+            .unwrap();
+        store
+            .upsert(KeysetLifecycle::new_active("ks1".to_string(), 1))
+            .await
+            .unwrap();
+
+        let totals = store
+            .record_issued_batch(&[
+                ("ks0".to_string(), 100),
+                ("ks1".to_string(), 200),
+                ("ks0".to_string(), 50),
+            ])
+            .await
+            .unwrap();
+
+        assert_eq!(totals.get("ks0"), Some(&150));
+        assert_eq!(totals.get("ks1"), Some(&200));
+        assert_eq!(
+            store
+                .get(&"ks0".to_string())
+                .await
+                .unwrap()
+                .total_issued_ehash,
+            150
+        );
+        assert_eq!(
+            store
+                .get(&"ks1".to_string())
+                .await
+                .unwrap()
+                .total_issued_ehash,
+            200
+        );
+    }
+
+    #[tokio::test]
+    async fn test_record_issued_batch_rolls_back_on_missing_keyset() {
+        let store = in_memory_store();
+        store
+            .upsert(KeysetLifecycle::new_active("ks0".to_string(), 0))
+            .await
+            .unwrap();
+
+        let result = store
+            .record_issued_batch(&[("ks0".to_string(), 100), ("missing".to_string(), 50)])
+            .await;
+
+        assert!(matches!(result, Err(StoreError::NotFound(id)) if id == "missing"));
+        assert_eq!(
+            store
+                .get(&"ks0".to_string())
+                .await
+                .unwrap()
+                .total_issued_ehash,
+            0,
+            "a failed batch must not partially credit earlier keysets"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_record_issued_batch_empty_is_noop() {
+        let store = in_memory_store();
+        let totals = store.record_issued_batch(&[]).await.unwrap();
+        assert!(totals.is_empty());
     }
 
     /// Regression for the payout-zero lost update: a state transition written

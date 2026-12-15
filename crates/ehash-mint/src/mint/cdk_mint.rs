@@ -22,13 +22,13 @@ use cdk::nuts::{CurrencyUnit, PaymentMethod, PublicKey};
 use cdk_common::mint::MintQuote;
 use cdk_common::nuts::Id as CdkKeysetId;
 use cdk_common::payment::PaymentIdentifier;
-use cdk_common::Amount;
+use cdk_common::{Amount, QuoteId};
 use cdk_signatory::db_signatory::DbSignatory;
 use cdk_sqlite::MintSqliteDatabase;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use tracing::{info, warn};
 
 /// The ehash payment method identifier.
@@ -90,6 +90,39 @@ fn denominations() -> Vec<u64> {
     (0..32).map(|i| 1u64 << i).collect()
 }
 
+/// In-memory index of mint quote IDs by locking pubkey.
+///
+/// NUT-28 polls are frequent, so scanning every quote on each poll is wasteful.
+/// The index stores only IDs; quote state is always read back from CDK, so a
+/// cached ID can never serve stale quote state. `seen` keeps insertion
+/// idempotent when a quote is indexed more than once.
+#[derive(Default)]
+struct QuotePubkeyIndex {
+    by_pubkey: HashMap<String, Vec<QuoteId>>,
+    seen: HashSet<QuoteId>,
+}
+
+impl QuotePubkeyIndex {
+    fn insert(&mut self, quote: &MintQuote) {
+        if !self.seen.insert(quote.id.clone()) {
+            return;
+        }
+        if let Some(pubkey) = &quote.pubkey {
+            self.by_pubkey
+                .entry(pubkey.to_string())
+                .or_default()
+                .push(quote.id.clone());
+        }
+    }
+
+    fn quote_ids(&self, pubkey: &PublicKey) -> Vec<QuoteId> {
+        self.by_pubkey
+            .get(&pubkey.to_string())
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
 /// CDK-based ehash mint.
 ///
 /// This wraps the CDK Mint to provide ehash-specific functionality
@@ -108,6 +141,8 @@ pub struct EhashCdkMint {
     tranche_count: usize,
     /// Lifecycle view used by the signatory and the swap guard
     cohort_gate: Arc<CohortGate>,
+    /// Pubkey -> quote IDs for NUT-28 lookups (state is read from CDK by ID)
+    quote_index: RwLock<QuotePubkeyIndex>,
 }
 
 impl EhashCdkMint {
@@ -235,6 +270,18 @@ impl EhashCdkMint {
 
         let mint = Arc::new(mint);
 
+        // Build the NUT-28 pubkey index once at startup. Quote state is always
+        // read back from CDK by ID, so the index never serves stale state.
+        let mut quote_index = QuotePubkeyIndex::default();
+        for quote in mint
+            .localstore()
+            .get_mint_quotes()
+            .await
+            .map_err(|e| Error::Database(e.to_string()))?
+        {
+            quote_index.insert(&quote);
+        }
+
         // Melts are checked against the keysets of the proofs they burn.
         melt_processor
             .set_melt_inputs(Arc::new(super::melt::LocalstoreMeltInputs(mint.localstore())))
@@ -267,6 +314,7 @@ impl EhashCdkMint {
             keys_db: db,
             tranche_count,
             cohort_gate,
+            quote_index: RwLock::new(quote_index),
         })
     }
 
@@ -391,12 +439,36 @@ impl EhashCdkMint {
             "Created ehash quote"
         );
 
-        Ok((acquired_quote.inner(), issuance))
+        let quote = acquired_quote.inner();
+        self.quote_index.write().unwrap().insert(&quote);
+
+        Ok((quote, issuance))
     }
 
     /// Get the underlying CDK mint for HTTP API integration.
     pub fn mint(&self) -> &Arc<Mint> {
         &self.mint
+    }
+
+    /// Get current quotes for a locking pubkey without scanning the whole
+    /// mint quote table.
+    ///
+    /// The in-memory index supplies quote IDs; CDK remains the source of truth
+    /// for quote state, so results reflect minting/expiry updates immediately.
+    pub async fn get_quotes_by_pubkey(&self, pubkey: &PublicKey) -> Result<Vec<MintQuote>> {
+        let quote_ids = self.quote_index.read().unwrap().quote_ids(pubkey);
+        if quote_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let quotes = self
+            .mint
+            .localstore()
+            .get_mint_quotes_by_ids(&quote_ids)
+            .await
+            .map_err(|e| Error::Database(e.to_string()))?;
+
+        Ok(quotes.into_iter().flatten().collect())
     }
 
     /// Get mint info for display.
@@ -533,6 +605,13 @@ impl EhashCdkMint {
         tx.commit()
             .await
             .map_err(|e| Error::Database(e.to_string()))?;
+
+        {
+            let mut index = self.quote_index.write().unwrap();
+            for quote in &quotes {
+                index.insert(quote);
+            }
+        }
 
         info!(
             count = quotes.len(),
@@ -994,6 +1073,56 @@ mod tests {
         if let Err(e) = &result {
             eprintln!("Test skipped (expected in some environments): {}", e);
         }
+    }
+
+    #[tokio::test]
+    async fn test_quote_index_filters_by_pubkey_and_survives_reopen() {
+        let dir = temp_dir("quote-index");
+        let tranches = crate::config::default_tranches();
+
+        let alice = SecretKey::from_slice(&[1u8; 32]).unwrap().public_key();
+        let bob = SecretKey::from_slice(&[2u8; 32]).unwrap().public_key();
+        let carol = SecretKey::from_slice(&[3u8; 32]).unwrap().public_key();
+
+        let alice_quote = {
+            let mint = open_mint(&dir).await;
+            let report = ShareReportData {
+                pubkey: alice.to_bytes().to_vec(),
+                share_hash: vec![0x11; 32],
+                difficulty_ratio: 0.001,
+                block_found: false,
+            };
+            let (quote, _) = mint.process_share(&report, &tranches).await.unwrap();
+
+            let bob_report = ShareReportData {
+                pubkey: bob.to_bytes().to_vec(),
+                share_hash: vec![0x22; 32],
+                difficulty_ratio: 0.001,
+                block_found: false,
+            };
+            mint.process_share(&bob_report, &tranches).await.unwrap();
+
+            let alice_quotes = mint.get_quotes_by_pubkey(&alice).await.unwrap();
+            assert_eq!(alice_quotes.len(), 1);
+            assert_eq!(alice_quotes[0].id, quote.id);
+            assert!(mint
+                .get_quotes_by_pubkey(&carol)
+                .await
+                .unwrap()
+                .is_empty());
+
+            quote.id
+        };
+
+        // Reopen: the index is rebuilt from CDK, so the same quote is found
+        // without relying on the pre-restart in-memory state.
+        let mint = open_mint(&dir).await;
+        let alice_quotes = mint.get_quotes_by_pubkey(&alice).await.unwrap();
+        assert_eq!(alice_quotes.len(), 1);
+        assert_eq!(alice_quotes[0].id, alice_quote);
+        assert!(mint.get_quotes_by_pubkey(&carol).await.unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
