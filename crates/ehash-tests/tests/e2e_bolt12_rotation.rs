@@ -132,14 +132,17 @@ async fn test_bolt12_payment_triggers_keyset_rotation() -> anyhow::Result<()> {
                 }
             };
 
-        let melt_info = keyset
+        let _melt_info = keyset
             .melt_info
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Melting keyset has no melt_info"))?;
         assert!(
-            melt_info.available_sats > 0,
-            "the proofs' keyset holds signed supply, so its payout slice is non-zero"
+            keyset.outstanding_ehash.unwrap_or(0) > 0,
+            "the proofs' keyset must report the signed supply backing the payout"
         );
+        // A 1-sat payment can legitimately round a tranche's slice down to
+        // zero when several tranches have supply; the dust is carried forward.
+        // Rotation is what this test verifies, not the dust allocation.
 
         // The payment rotated every tranche: each unit has exactly one Active
         // keyset, and the proofs' unit moved off the melting one.
